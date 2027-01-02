@@ -1404,3 +1404,210 @@ fn a_text_row_only_nix_can_change_is_not_typed_into() {
     let _ = p.focus_row("keyboard:other", &ctx);
     assert_eq!(p.edit, None);
 }
+
+/// The displays page with a new layout on screen and "keep these settings?" asked.
+fn asked_to_keep(ctx: &Ctx) -> Settings {
+    let mut p = Settings::new(ctx.config.clone());
+    let _ = p.set_open(true, ctx);
+    (p.home, p.page, p.zone) = (false, "displays".into(), Zone::Page);
+    let now = std::time::Instant::now();
+    p.orrery.screens = vec![orrery::test_screen("DP-1", 2560, 1440, 0, 0)];
+    p.orrery.draft = p.orrery.screens.clone();
+    p.orrery.loaded = true;
+    p.orrery.pending = Some(orrery::Pending {
+        before: p.orrery.screens.clone(),
+        paths: vec![],
+        started: now,
+        deadline: now + Duration::from_secs(15),
+        generation: 1,
+        answered: false,
+    });
+    p.orrery.busy = true;
+    let _ = p.update(Message::Orrery(orrery::Msg::Applied(Ok(()))), ctx);
+    p
+}
+
+fn enter_down() -> Message {
+    use keyboard::key::{Code, Physical};
+    Message::KeyDown(
+        Key::Named(Named::Enter),
+        keyboard::Modifiers::empty(),
+        false,
+        Physical::Code(Code::Enter),
+        false,
+    )
+}
+
+/// The Enter that applied a layout repeats while the screens change, and the toolkit's repeats say
+/// `repeat: false`. Kept unseen, a layout no screen shows would be remembered.
+#[test]
+fn a_held_enter_keeps_no_new_layout() {
+    let ctx = ctx();
+    let mut p = asked_to_keep(&ctx);
+    for _ in 0..5 {
+        let _ = p.update(enter_down(), &ctx);
+    }
+    assert!(!p.orrery.pending.as_ref().unwrap().answered);
+    // going back needs no wait
+    press(&mut p, Key::Named(Named::Escape), &ctx);
+    assert!(p.orrery.pending.as_ref().unwrap().answered);
+}
+
+/// The wait counts from when the question shows, and a new press after it keeps.
+#[test]
+fn a_layout_is_kept_once_it_was_seen() {
+    let ctx = ctx();
+    let drawn = |p: &mut Settings| {
+        let said = {
+            let mut ui = haiiro_iced::testing::Ui::sized(orrery::view::body(p), iced::Size::new(1200., 800.));
+            let mut said = ui.send(&[haiiro_iced::testing::redraw()]);
+            said.extend(ui.send(&[haiiro_iced::testing::redraw()]));
+            said
+        };
+        for m in said {
+            let _ = p.update(m, &ctx);
+        }
+    };
+    let enter = keyboard::key::Physical::Code(keyboard::key::Code::Enter);
+    for click in [false, true] {
+        let mut p = asked_to_keep(&ctx);
+        let _ = p.update(enter_down(), &ctx);
+        drawn(&mut p);
+        std::thread::sleep(Duration::from_millis(2100));
+        drawn(&mut p);
+        let _ = p.update(Message::Orrery(orrery::Msg::Keep), &ctx);
+        let _ = p.update(enter_down(), &ctx);
+        assert!(!p.orrery.pending.as_ref().unwrap().answered, "still held");
+        std::thread::sleep(Duration::from_millis(1100));
+        let _ = p.update(Message::KeyUp(enter), &ctx);
+        if click {
+            let _ = p.update(Message::Orrery(orrery::Msg::Keep), &ctx);
+        } else {
+            let _ = p.update(enter_down(), &ctx);
+        }
+        assert!(p.orrery.pending.as_ref().unwrap().answered, "click {click}");
+    }
+}
+
+#[test]
+fn a_click_at_once_keeps_no_new_layout() {
+    let ctx = ctx();
+    let mut p = asked_to_keep(&ctx);
+    let _ = p.update(Message::Orrery(orrery::Msg::Keep), &ctx);
+    assert!(!p.orrery.pending.as_ref().unwrap().answered);
+}
+
+/// "90210" is a place, and a row that holds text keeps it as text.
+#[test]
+fn what_a_row_writes_keeps_its_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(Arc::new(Config::default()));
+    p.config_path = dir.path().join("config.json");
+    for text in ["90210", "true"] {
+        p.write_cfg("bar.weather.city", json!(text));
+        let file: Value = serde_json::from_slice(&std::fs::read(&p.config_path).unwrap()).unwrap();
+        assert_eq!(file["bar"]["weather"]["city"], json!(text));
+    }
+    p.write_cfg("launcher.aliases", json!({ "7": "7" }));
+    let file: Value = serde_json::from_slice(&std::fs::read(&p.config_path).unwrap()).unwrap();
+    assert_eq!(file["launcher"]["aliases"]["7"], json!("7"));
+}
+
+/// A row writes 80 and the config reads it as 80.0: the same, so the row follows the file again.
+#[test]
+fn a_whole_number_is_taken_back_from_the_config() {
+    let mut p = Settings::new(Arc::new(Config::default()));
+    p.shadow.insert("audio.protection.maxAllowed".into(), json!(80));
+    let mut cfg = Config::default();
+    cfg.audio.protection.max_allowed = 80.0;
+    p.sync(&Ctx::new(Arc::new(cfg)));
+    assert!(p.shadow.is_empty(), "{:?}", p.shadow);
+}
+
+/// Left waiting, the next keys pressed on any page would be taken for the shortcut.
+#[test]
+fn leaving_the_shortcuts_page_stops_the_wait_for_a_chord() {
+    let ctx = ctx();
+    let waiting = || {
+        let mut p = Settings::new(ctx.config.clone());
+        let _ = p.set_open(true, &ctx);
+        (p.home, p.page, p.zone) = (false, "shortcuts".into(), Zone::Page);
+        p.clients.listen = Some(("app".into(), "id".into()));
+        p
+    };
+    for away in [
+        Message::Go(true),
+        Message::Select("about".into()),
+        Message::Open("sound"),
+        Message::Close,
+    ] {
+        let mut p = waiting();
+        let _ = p.update(away.clone(), &ctx);
+        assert_eq!(p.clients.listen, None, "{away:?}");
+    }
+    let mut p = waiting();
+    let _ = p.event(&Event::Enabled(false), &ctx);
+    assert_eq!(p.clients.listen, None, "switched off");
+    // while the page is up it waits
+    let mut p = waiting();
+    let _ = p.update(Message::Nothing, &ctx);
+    assert!(p.clients.listen.is_some());
+}
+
+/// Held, Enter would flip a switch as often as the keyboard repeats.
+#[test]
+fn a_held_enter_flips_a_switch_once() {
+    let ctx = ctx();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Settings::new(ctx.config.clone());
+    p.config_path = dir.path().join("config.json");
+    let _ = p.set_open(true, &ctx);
+    (p.home, p.page, p.zone) = (false, "bar".into(), Zone::Page);
+    let (id, key) = items::walk(&p.columns())
+        .into_iter()
+        .find_map(|s| match (&s.ctl, &s.op) {
+            (Control::Toggle { .. }, Op::Cfg(key)) if s.enabled => Some((s.id.clone(), key.clone())),
+            _ => None,
+        })
+        .unwrap();
+    p.cursor = id;
+    let before = p.get(&key);
+    for _ in 0..4 {
+        let _ = p.update(enter_down(), &ctx);
+    }
+    assert_eq!(p.get(&key), json!(!before.as_bool().unwrap()));
+    let up = Message::KeyUp(keyboard::key::Physical::Code(keyboard::key::Code::Enter));
+    let _ = p.update(up, &ctx);
+    let _ = p.update(enter_down(), &ctx);
+    assert_eq!(p.get(&key), before);
+}
+
+/// The file also holds where every widget stands.
+#[test]
+fn a_profile_is_not_written_over_a_broken_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state/desktop-widgets.json");
+    write_profile(&path, "elf", "bard").unwrap();
+    std::fs::write(&path, r#"{"places":{"clock":[1,2]}}"#).unwrap();
+    write_profile(&path, "elf", "bard").unwrap();
+    let st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(st["places"]["clock"], json!([1, 2]));
+    assert_eq!(st["profile"]["race"], json!("elf"));
+    for broken in ["", "{\"places\":", "[]"] {
+        std::fs::write(&path, broken).unwrap();
+        assert!(write_profile(&path, "elf", "bard").is_err(), "{broken:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+    }
+}
+
+/// Opening the settings twice while the first answers are out asks nothing again.
+#[test]
+fn the_machine_is_asked_one_at_a_time() {
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    assert_eq!((p.fetch_info().units(), p.fetch_cakeos().units()), (1, 1));
+    assert_eq!((p.fetch_info().units(), p.fetch_cakeos().units()), (0, 0));
+    let _ = p.update(Message::SystemInfo(Default::default()), &ctx);
+    let _ = p.update(Message::Cakeos(None), &ctx);
+    assert_eq!((p.fetch_info().units(), p.fetch_cakeos().units()), (1, 1));
+}

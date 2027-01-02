@@ -37,9 +37,15 @@ use std::time::{Duration, Instant};
 
 use haiiro_iced::Ink;
 use haiiro_iced::iced::Task;
+use haiiro_iced::iced::keyboard::{
+    Key,
+    key::{Named, Physical},
+};
 use hecate_ipc::{MirrorScaling, OutputProfiles, OutputProfilesStatus, Payload, Request, Unset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::core::arm::Arm;
 
 #[cfg(test)]
 use layout::{Mode, Transform};
@@ -47,6 +53,8 @@ use layout::{Picture, Rect, Screen, SnapLine, Vrr};
 
 /// How long "keep these settings?" waits before it goes back.
 pub const KEEP_FOR: Duration = Duration::from_secs(15);
+/// A screen that changes its mode is dark for a while: no yes before it can show the question.
+const SETTLE: Duration = Duration::from_secs(2);
 /// How long the identify labels stay up.
 pub const IDENTIFY_FOR: Duration = Duration::from_millis(2500);
 /// Scales offered: whole steps keep the pixels square.
@@ -160,6 +168,8 @@ pub enum Msg {
     Applied(Result<(), String>),
     Tick,
     Deadline(u64),
+    /// "keep these settings?" is on screen, for the change of this number.
+    Drawn(u64),
     Keep,
     Back,
     Kept(Result<OutputProfilesStatus, String>),
@@ -171,7 +181,7 @@ pub enum Msg {
     Recovered(Option<String>),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Orrery {
     /// The screens as hecate has them.
     pub screens: Vec<Screen>,
@@ -186,6 +196,8 @@ pub struct Orrery {
     pub drag: Option<Drag>,
     pointer: Option<(f64, f64, Fit)>,
     pub pending: Option<Pending>,
+    /// Until when "keep these settings?" takes no yes.
+    arm: Arm,
     pub busy: bool,
     generation: u64,
     pub identify: Option<u64>,
@@ -221,6 +233,10 @@ impl Orrery {
                 let selected = self.draft.get(self.selected).map(|s| s.name.clone());
                 self.screens = snap.screens;
                 if !edited || !same_set || self.draft.is_empty() {
+                    // a drag knows its screen by its place in the draft
+                    if names(&self.draft) != names(&self.screens) {
+                        self.drag = None;
+                    }
                     self.draft = self.screens.clone();
                 }
                 self.desk = snap.desk;
@@ -340,6 +356,9 @@ impl Orrery {
             match field {
                 Field::Mode => {
                     let sizes = s.sizes();
+                    if sizes.is_empty() {
+                        return;
+                    }
                     let cur = s.current_mode().map(|m| (m.w, m.h));
                     let at = cur.and_then(|c| sizes.iter().position(|z| *z == c)).unwrap_or(0) as i32;
                     let next = (at + dir).clamp(0, sizes.len() as i32 - 1) as usize;
@@ -616,6 +635,7 @@ impl Orrery {
                     p.deadline = now + KEEP_FOR;
                     self.generation += 1;
                     p.generation = self.generation;
+                    self.arm.start();
                     let generation = self.generation;
                     return Task::perform(crate::panels::common::sleep(KEEP_FOR), move |_| {
                         Msg::Deadline(generation)
@@ -627,6 +647,35 @@ impl Orrery {
                 self.note = Some((format!("couldn't apply: {e}; went back"), Ink::Love));
                 self.back()
             }
+        }
+    }
+
+    /// The screens have had time to show the new layout.
+    fn settled(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| !self.busy && p.started.elapsed() >= SETTLE)
+    }
+
+    /// Whether the button may keep.
+    pub fn may_keep(&self) -> bool {
+        self.settled() && self.arm.may_click()
+    }
+
+    /// Whether this key may keep. Every key of the question goes through here, so that typing on
+    /// answers nothing.
+    pub(super) fn may_keep_by(&mut self, key: &Key, (physical, held): (Physical, bool)) -> bool {
+        let answers = self.settled() && matches!(key, Key::Named(Named::Enter));
+        let may = self.arm.answer(key, &physical, held, answers);
+        // the window keeps the holds
+        self.arm.release(&physical);
+        answers && may.yes
+    }
+
+    /// The bar is on screen with the words of the question.
+    fn drawn(&mut self, generation: u64) {
+        if !self.busy && self.pending.as_ref().is_some_and(|p| p.generation == generation) {
+            self.arm.drawn();
         }
     }
 
@@ -801,7 +850,12 @@ impl Orrery {
                 Some(p) if p.generation == g && !p.answered => self.back(),
                 _ => Task::none(),
             },
-            Msg::Keep => self.keep(),
+            Msg::Drawn(g) => {
+                self.drawn(g);
+                Task::none()
+            }
+            Msg::Keep if self.may_keep() => self.keep(),
+            Msg::Keep => Task::none(),
             Msg::Back => self.back(),
             Msg::Kept(r) => self.kept(r),
             Msg::Reverted(r) => self.reverted(r),

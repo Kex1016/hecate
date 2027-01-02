@@ -9,6 +9,7 @@ use haiiro_iced::testing::press_stays;
 use super::grants::Entry;
 use super::*;
 use crate::config::Config;
+use crate::core::panel::Panel;
 
 struct Rig {
     page: State,
@@ -97,6 +98,19 @@ impl Rig {
 
     fn view(&self) -> Element<'_, Msg> {
         view::page(&self.page, &self.settings, &self.ctx)
+    }
+
+    /// The page as the window draws it, and what its widgets say then.
+    fn draw(&mut self) {
+        let said = {
+            let mut ui = haiiro_iced::testing::Ui::new(self.view());
+            let mut said = ui.send(&[haiiro_iced::testing::redraw()]);
+            said.extend(ui.send(&[haiiro_iced::testing::redraw()]));
+            said
+        };
+        for msg in said {
+            let _ = self.page.update(&mut self.settings, msg, &self.ctx);
+        }
     }
 
     fn ready(&mut self) {
@@ -458,4 +472,56 @@ fn a_switch_that_only_half_worked_shows_where_it_stands_and_says_why() {
     );
     assert!(matches!(&rig.page.recent, Some(Ok(r)) if !r.remember));
     assert_eq!(rig.page.error.as_deref(), Some("Nix sets kdeglobals."));
+}
+
+/// Nobody marks the question as drawn for this one: the page has to hear it from its own view.
+#[test]
+fn a_question_on_screen_can_be_answered() {
+    for click in [false, true] {
+        let mut rig = Rig::new();
+        rig.ask();
+        rig.draw();
+        rig.typed("f");
+        assert!(rig.page.ask.is_some(), "too soon");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // drawing it again doesn't start the wait over
+        rig.draw();
+        if click {
+            let _ = rig.page.update(&mut rig.settings, Msg::Yes, &rig.ctx);
+        } else {
+            rig.typed("f");
+        }
+        assert!(rig.page.ask.is_none(), "click {click}");
+    }
+}
+
+/// A program can't ask here, but the x that asks is a letter of the line too.
+#[test]
+fn typing_on_answers_no_question() {
+    let mut rig = Rig::new();
+    rig.settings.open = true;
+    rig.settings.home = false;
+    rig.settings.page = "privacy".into();
+    rig.ask();
+    rig.draw();
+    std::mem::swap(&mut rig.settings.slots.privacy, &mut rig.page);
+    for (key, physical) in crate::core::arm::line() {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let down = super::super::Message::KeyDown(key, Modifiers::empty(), false, physical, false);
+        let _ = rig.settings.route(down, &rig.ctx);
+        let _ = rig
+            .settings
+            .route(super::super::Message::KeyUp(physical), &rig.ctx);
+    }
+    assert!(rig.settings.slots.privacy.ask.is_some());
+}
+
+#[test]
+fn the_lock_drops_the_question() {
+    let mut rig = Rig::new();
+    rig.ask();
+    std::mem::swap(&mut rig.settings.slots.privacy, &mut rig.page);
+    rig.ctx.locking = true;
+    let _ = rig.settings.event(&crate::core::panel::Event::Outputs, &rig.ctx);
+    assert!(rig.settings.slots.privacy.ask.is_none());
 }
