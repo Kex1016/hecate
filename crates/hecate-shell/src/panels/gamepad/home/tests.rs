@@ -10,6 +10,7 @@ use super::launch::{self, Launches, Owner, Phase, TileState};
 use super::model::{self, Dir, Filter, Model, Page, Sort};
 use super::*;
 use crate::config::Config;
+use crate::core::surfaces::SurfaceKey;
 use crate::services::gamepad;
 use crate::services::games::{ArtFiles, Game, GameId, Launch, Source};
 
@@ -629,4 +630,22 @@ fn a_home_opened_by_hand_takes_keys_at_once() {
     let _ = h.shortcut("padHomeOpen", true, &ctx);
     esc(&mut h, &ctx);
     assert!(!h.open);
+}
+
+/// Another root widget is a new tree: the window would lose its open and close animation.
+#[test]
+fn the_view_keeps_its_widgets_when_the_wait_ends() {
+    let ctx = ctx();
+    let mut h = opened_itself(&ctx);
+    let key = SurfaceKey {
+        panel: "padHome",
+        key: "main".into(),
+        output: None,
+    };
+    let waiting = h.view(&key, &ctx).as_widget().tag();
+    let _ = h.update(Message::Drawn, &ctx);
+    h.wait.as_mut().unwrap().arm.backdate();
+    esc(&mut h, &ctx);
+    assert!(h.wait.is_none());
+    assert!(h.view(&key, &ctx).as_widget().tag() == waiting);
 }
