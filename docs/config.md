@@ -90,6 +90,7 @@ mode = "1920x1080@60"
 position = [0, 0]
 # mirror = "DP-1"              # show DP-1's picture instead of a desktop of its own (false: don't)
 # mirror_scaling = "fit"       # "fit" (whole, black bars) | "stretch"
+# enable = false               # off; the last connected monitor stays on whatever this says
 
 [output_state]
 enable = true                  # profiles per set of connected monitors, kept at runtime (the settings

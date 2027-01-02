@@ -189,6 +189,9 @@ pub struct Hecate {
     pub virtual_outputs: crate::virtual_output::VirtualOutputs,
     /// Outputs changed; output-management needs to resend heads.
     pub output_heads_dirty: bool,
+    /// The monitor that stays on although the config switches it off, because no other output
+    /// would be left (`keep_one_output`).
+    pub kept_on: Option<String>,
     /// The output state file's profiles (`config::output_state`).
     pub output_profiles: crate::config::output_state::OutputProfiles,
     /// Outputs that show another output's picture (`outputs.<name>.mirror`).
@@ -681,6 +684,7 @@ impl Hecate {
             output_state: HashMap::new(),
             virtual_outputs: Default::default(),
             output_heads_dirty: true,
+            kept_on: None,
             satellite: None,
             satellite_pids: Default::default(),
             wake_outputs_on_input: false,

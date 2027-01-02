@@ -100,6 +100,40 @@ impl HeadInfo {
     }
 }
 
+impl Hecate {
+    /// Whether the connected monitor `name` is to be lit: the config says so, or it is the one
+    /// kept on.
+    pub fn output_wanted(&self, name: &str) -> bool {
+        self.config.outputs.get(name).and_then(|o| o.enable) != Some(false)
+            || self.kept_on.as_deref() == Some(name)
+    }
+
+    /// `enable = false` never leaves the session, or the login screen, without an output: when
+    /// it switches off every one of the `connected` monitors, one stays on, the one that is on
+    /// now if there is one. A virtual output counts as one that is on. Backends call this with
+    /// what is connected before they look at [`output_wanted`](Self::output_wanted). Returns
+    /// whether the answer changed.
+    pub fn keep_one_output(&mut self, connected: &[String]) -> bool {
+        let old = self.kept_on.take();
+        let kept = if connected.iter().any(|n| self.output_wanted(n)) {
+            None
+        } else if old.as_ref().is_some_and(|n| connected.contains(n)) {
+            old.clone()
+        } else if self.virtual_outputs.iter().next().is_some() {
+            None
+        } else {
+            let lit = connected.iter().find(|n| self.output_named(n).is_some());
+            lit.or(connected.first()).cloned()
+        };
+        let changed = kept != old;
+        if changed && let Some(name) = &kept {
+            tracing::warn!("output {name} stays on: the config switches off every connected output");
+        }
+        self.kept_on = kept;
+        changed
+    }
+}
+
 /// Pick a mode for a config `mode` string from `(width, height, refresh mHz)` triples.
 /// Falls back to `preferred` when unset or nothing matches the size.
 pub fn pick_mode_index(modes: &[(i32, i32, i32)], preferred: usize, wanted: Option<&str>) -> usize {
@@ -265,6 +299,18 @@ impl Backend {
         hecate.update_pointer_bars();
         if on {
             hecate.queue_redraw(output);
+        }
+    }
+
+    /// Light the monitor that stays on, if the config now leaves none (`Hecate::keep_one_output`).
+    pub fn keep_one_output(&mut self, hecate: &mut Hecate) {
+        let changed = match self {
+            Backend::Tty(b) => b.keep_one_output(hecate),
+            Backend::Headless(b) => b.keep_one_output(hecate),
+            Backend::Winit(_) => false,
+        };
+        if changed {
+            self.apply_output_config(hecate);
         }
     }
 
