@@ -390,6 +390,10 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
         ctx.fault(Point::Write, dst)?;
         if rfs::ioctl_ficlone(&out, &input).is_ok() {
             cloned = true;
+            // it may have grown since it was looked at: the same bytes as without a clone
+            if out.metadata().ctx(Op::Stat, dst)?.len() > size {
+                rfs::ftruncate(&out, size).map_err(|e| Error::errno(Op::Write, dst, e))?;
+            }
             ctx.progress.add_bytes(size);
         }
     }
