@@ -15,7 +15,12 @@
   gitMinimal,
   nushell,
   carapace,
+  stdenv,
 }:
+let
+  # The nushell CakeOS has, for Seance's suggestions: the one above is older, and both are tested.
+  cakeos = import ./tests/seance-suggestions/nushell.nix { inherit (stdenv.hostPlatform) system; };
+in
 {
   clippy = craneLib.cargoClippy (
     common.workspaceArgs
@@ -52,7 +57,7 @@
       src = common.lintSrc;
       # The D-Bus services' tests start a private bus, and the wallpaper tests run `magick`;
       # without them they return early. The Repos widget's tests run git, and fail without it.
-      # Seance's suggestions are tested against nushell and carapace.
+      # Seance's suggestions are tested against nushell and carapace, and a second nushell.
       nativeBuildInputs = common.workspaceArgs.nativeBuildInputs ++ [
         dbus
         imagemagick
@@ -71,6 +76,7 @@
         wayland
       ];
       HECATE_NO_SESSION = "1";
+      SEANCE_TEST_NU = "${cakeos.nushell}/bin/nu";
     }
   );
 

@@ -314,6 +314,8 @@
           vm-portal-services = import ./nix/tests/portal-services.nix { inherit self pkgs; };
           # The everyday desktop in a real session: logging out and in, the lock, alarms, sleep, sound.
           vm-desktop-gaps = import ./nix/tests/vm-desktop-gaps.nix { inherit self pkgs; };
+          # Suggestions while typing in Seance, with a real nushell, git and make.
+          vm-seance-suggestions = import ./nix/tests/vm-seance-suggestions.nix { inherit self pkgs; };
         }
       );
 
