@@ -127,6 +127,8 @@ pub enum Page {
     Main,
     Session,
     Notifications,
+    /// Only "quit game", for the held A: a square cell has no hold of its own.
+    Quit,
     /// Wisp's overlay: pick an app, end it, change its priority.
     Wisp,
 }
@@ -276,6 +278,7 @@ impl ShellMenu {
             Page::Main => Self::items(ctx).len(),
             Page::Session => SESSION.len(),
             Page::Notifications => self.notes.list.len().min(6),
+            Page::Quit => 1,
             Page::Wisp => 0,
         }
     }
@@ -687,6 +690,7 @@ impl ShellMenu {
         match self.page {
             Page::Main => Self::items(ctx).get(i) == Some(&Action::QuitGame),
             Page::Session => SESSION.get(i).is_some_and(|c| needs_hold(*c)),
+            Page::Quit => i == 0,
             Page::Notifications | Page::Wisp => false,
         }
     }
@@ -740,6 +744,7 @@ impl ShellMenu {
                 }
                 Task::none()
             }
+            Page::Quit => self.act(Action::QuitGame, ctx),
             Page::Notifications | Page::Wisp => Task::none(),
         }
     }
@@ -1212,7 +1217,14 @@ impl Panel for ShellMenu {
     }
 
     fn shortcuts(&self) -> &'static [&'static str] {
-        &["padMenu", "padMenuOpen", "padMenuClose", "padWisp", "padCapture"]
+        &[
+            "padMenu",
+            "padMenuOpen",
+            "padMenuClose",
+            "padWisp",
+            "padQuitGame",
+            "padCapture",
+        ]
     }
 
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
@@ -1232,6 +1244,16 @@ impl Panel for ShellMenu {
             "padMenuClose" => self.set_open(false, ctx),
             // the page that is Wisp's overlay, from a bind, a chord or the IPC
             "padWisp" => self.act(Action::Wisp, ctx),
+            // "quit game" in a square cell
+            "padQuitGame" => {
+                let opened = self.set_open(true, ctx);
+                if self.open {
+                    self.page = Page::Quit;
+                    self.current = 0;
+                    self.hold = None;
+                }
+                opened
+            }
             // A pad's Capture button that its dongle sends as Super+Print (GameSir's, in
             // XInput mode): a whole-output screenshot, like Capture on a Switch.
             "padCapture" => {
@@ -1394,6 +1416,17 @@ fn menu<'a>(s: &'a ShellMenu, ctx: &'a Ctx) -> Element<'a, Message> {
                 }
                 rows = rows.push(mouse_area(Element::from(r)).on_enter(Message::Hover(i)));
             }
+        }
+        Page::Quit => {
+            label = "shell menu: quit game";
+            let r = ListRow::new(actions::label(&Action::QuitGame))
+                .label_ink(Ink::Love)
+                .selected(true)
+                .tab_stop(false)
+                .on_press(Message::Choose(0))
+                .meta("hold")
+                .push(haiiro_iced::body(ring(hold_progress(s, 0))).ink(Ink::Love));
+            rows = rows.push(Element::from(r));
         }
         // drawn by `wisp_page`, never here
         Page::Wisp => label = "shell menu: wisp",

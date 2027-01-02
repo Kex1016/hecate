@@ -215,11 +215,12 @@ impl Range {
 }
 
 /// Whether a node's `ABS_Z` and `ABS_RZ` are its right stick, as many HID pads report it,
-/// rather than its triggers. `has_right`: it has `ABS_RX` and `ABS_RY`, a right stick elsewhere.
-/// `rests`: where its Z axis was, 0 to 1 of its range, when it was opened. A trigger rests at
-/// one end of its range and a stick in the middle.
-pub fn z_is_stick(has_right: bool, rests: Option<f32>) -> bool {
-    rests.is_some_and(|v| !has_right || (v - 0.5).abs() < 0.15)
+/// rather than its triggers. `z` and `rz`: where each was, 0 to 1 of its range, when the node
+/// was opened. A stick rests in the middle and a trigger at one end, so one trigger half pulled
+/// at that moment doesn't make a stick of the pair.
+pub fn z_is_stick(z: Option<f32>, rz: Option<f32>) -> bool {
+    let middle = |v: Option<f32>| v.is_some_and(|v| (v - 0.5).abs() < 0.15);
+    middle(z) && middle(rz)
 }
 
 /// Turns one node's raw events into button events: keys as they are, the D-pad hat and the
@@ -797,14 +798,15 @@ fn open_node(node: &Node, deadzone: f32) -> Option<Open> {
             values.insert(code, (info[0], range));
         }
     }
-    let has_right = ranges.contains_key(&ABS_RX) && ranges.contains_key(&ABS_RY);
-    let rests = values.get(&ABS_Z).map(|(v, r)| {
-        // 0 to 1 whatever the sign of the range
-        let up = r.norm(*v);
-        if r.min < 0 { (up + 1.0) / 2.0 } else { up }
-    });
+    // 0 to 1 whatever the sign of the range
+    let rest = |axis| {
+        values.get(&axis).map(|(v, r)| {
+            let up = r.norm(*v);
+            if r.min < 0 { (up + 1.0) / 2.0 } else { up }
+        })
+    };
     let mut decoder = Decoder::new(ranges, deadzone);
-    decoder.z_stick = z_is_stick(has_right, rests);
+    decoder.z_stick = z_is_stick(rest(ABS_Z), rest(ABS_RZ));
     decoder.remap(node);
     Some(Open {
         node: node.clone(),

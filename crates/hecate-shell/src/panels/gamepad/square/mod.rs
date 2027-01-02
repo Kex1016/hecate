@@ -205,6 +205,8 @@ pub enum Runs {
     Region,
     /// The shortcut of the pad's notifications list.
     Notifications,
+    /// The shell menu's held A: a cell runs as the button is let go, with nothing to hold.
+    QuitGame,
     /// As a chord or the shell menu's row would.
     Action(Action),
 }
@@ -215,7 +217,10 @@ pub fn runs(action: &str) -> Option<Runs> {
         "home" => Runs::Home,
         "screenshot" => Runs::Region,
         "notifications" => Runs::Notifications,
-        other => Runs::Action(actions::parse(other)?),
+        other => match actions::parse(other)? {
+            Action::QuitGame => Runs::QuitGame,
+            a => Runs::Action(a),
+        },
     })
 }
 
@@ -231,6 +236,7 @@ pub fn run(action: &str, ctx: &Ctx) {
         Some(Runs::Region) => shell(&["region", "screenshot"]),
         // G6's pad notifications list
         Some(Runs::Notifications) => shell(&["shortcut", "trigger", "notificationsOpen"]),
+        Some(Runs::QuitGame) => shell(&["shortcut", "trigger", "padQuitGame"]),
         Some(Runs::Action(a)) => actions::run(&a, &ctx.config, ctx.compositor.focused_output.as_deref()),
         None => tracing::warn!("padSquare: no action named {action:?}"),
     }

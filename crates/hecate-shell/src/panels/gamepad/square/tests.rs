@@ -116,8 +116,15 @@ fn shortcuts_drive_it() {
 fn every_offered_action_runs() {
     use crate::panels::gamepad::menu::actions::{self, Action};
     for &name in actions::NAMES.iter().filter(|n| **n != "menu") {
-        assert!(runs(name).is_some(), "{name}");
+        let got = runs(name);
+        assert!(got.is_some(), "{name}");
+        // the two `actions::run` leaves to the shell menu
+        assert!(
+            !matches!(got, Some(Runs::Action(Action::Menu | Action::QuitGame))),
+            "{name} does nothing in a cell"
+        );
     }
+    assert_eq!(runs("quit-game"), Some(Runs::QuitGame));
     assert_eq!(runs("record"), Some(Runs::Action(Action::Record)));
     assert_eq!(runs("volume +5"), Some(Runs::Action(Action::VolumeBy(5))));
     assert_eq!(runs("sh:true"), Some(Runs::Action(Action::Sh("true".into()))));

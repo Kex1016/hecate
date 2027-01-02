@@ -1553,14 +1553,15 @@ fn a_device_with_absurd_ranges_does_not_panic() {
 #[test]
 fn a_right_stick_on_z_and_rz_is_not_a_held_trigger() {
     use evdev::z_is_stick;
-    // no right stick anywhere else, or resting in the middle: it is the stick
-    assert!(z_is_stick(false, Some(128. / 255.)));
-    assert!(z_is_stick(false, Some(1.)));
-    assert!(z_is_stick(true, Some(0.5)));
-    // xpad and the rest: a trigger rests at an end
-    assert!(!z_is_stick(true, Some(0.)));
-    assert!(!z_is_stick(true, Some(1.)));
-    assert!(!z_is_stick(false, None));
+    let byte_rest = Some(128. / 255.);
+    assert!(z_is_stick(byte_rest, byte_rest));
+    // xpad and the rest: a trigger rests at an end, with or without a second stick
+    assert!(!z_is_stick(Some(0.), Some(0.)));
+    // one trigger half pulled as the pad is opened is still a trigger
+    assert!(!z_is_stick(byte_rest, Some(0.)));
+    assert!(!z_is_stick(Some(0.), byte_rest));
+    assert!(!z_is_stick(byte_rest, None));
+    assert!(!z_is_stick(None, None));
 
     let byte = Range { min: 0, max: 255 };
     let mut d = Decoder::new([(0x02, byte), (0x05, byte)].into_iter().collect(), 0.35);
@@ -1569,6 +1570,30 @@ fn a_right_stick_on_z_and_rz_is_not_a_held_trigger() {
         assert!(d.decode(1, 0x03, code, value).is_empty());
     }
     assert!(!d.any_down());
+}
+
+/// A square cell runs as the shell button is let go, so it can't hold A itself: it asks for a
+/// row that takes the held A, in any `gamepad.menu`.
+#[test]
+fn quit_game_from_the_square_takes_a_held_a() {
+    let _pads = test_pads();
+    let mut ctx = ctx_with(true);
+    let mut config = Config::default();
+    config.gamepad.menu = vec!["volume".to_owned()];
+    ctx.config = Arc::new(config);
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Enabled(true), &ctx);
+    let _ = m.update(Message::Pad(Input::Pads(vec![pad_node()])), &ctx);
+    assert!(m.shortcuts().contains(&"padQuitGame"));
+    let _ = m.shortcut("padQuitGame", true, &ctx);
+    assert!(m.open && m.row_needs_hold(m.current, &ctx), "nothing to hold");
+    feed(&mut m, Button::A, true, &ctx);
+    assert!(m.open, "a tap quit the game");
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(30));
+        let _ = m.update(Message::Tick, &ctx);
+    }
+    assert!(!m.open, "the held A did not quit");
 }
 
 #[test]
