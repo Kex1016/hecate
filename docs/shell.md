@@ -399,6 +399,18 @@ config file wins over it). The full key list, with its values and defaults, is i
 [config.md](config.md#seances-own-settings). Defaults: the margin command marks are on, and the status line shows only when a mode or a question
 needs it (`status_line = "needed"`).
 
+### Suggestions
+
+In nushell inside Seance, a list of what fits opens under the word being typed, in place of nushell's own
+menu. Tab takes a row, Down moves into the list and Escape closes it. Enter takes the row only once you
+moved in the list; before that it runs the line as typed. Ctrl+Space opens the list, and in an open list
+shows or folds the details beside it. Other terminals, SSH and a shell started inside the shell keep
+nushell's menu, and bash, zsh and fish keep their own completion.
+
+Settings › terminal chooses when the list opens (as you type, only when asked, or never), whether the
+details are open at first, and what Enter does. "never" is for new tabs: a tab that is already open acts
+as with "when asked" (see [config.md](config.md#seances-own-settings)).
+
 Seance sends a desktop notice only for a tab nobody is looking at, and at most one per tab and kind,
 at most one every two seconds. There are three kinds:
 

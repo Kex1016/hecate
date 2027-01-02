@@ -71,6 +71,21 @@ in
             "home"
           ] "The folder a new tab opens in: the same one, or your home.";
           command_marks = key lib.types.bool true "Mark each command in the margin (nushell).";
+          suggestions = key (lib.types.enum [
+            "typing"
+            "asked"
+            "never"
+          ]) "typing" ''
+            Suggestions while a nushell command is typed: as you type, only when asked with Tab or
+            Ctrl+Space, or never, which leaves nushell its own menu. `never` is for new tabs: one
+            that is already open then acts like `asked`.'';
+          suggestion_details =
+            key lib.types.bool true
+              "The details beside the suggestions are open at first; Ctrl+Space shows or folds them.";
+          suggestion_enter = one [
+            "chosen"
+            "run"
+          ] "Enter in the suggestions: `chosen` takes the row once you moved in the list, `run` always runs the line.";
           scrollback = key (lib.types.ints.between 0 1000000) 10000 "Lines kept for each tab, in memory.";
           toast =
             key lib.types.bool true
