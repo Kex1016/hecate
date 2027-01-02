@@ -1548,28 +1548,70 @@ fn a_device_with_absurd_ranges_does_not_panic() {
     assert!(r.norm(5).is_finite());
 }
 
-/// Many HID pads have their right stick on `ABS_Z` and `ABS_RZ`, resting at 128 of 255: read as
-/// triggers that is LT and RT held for ever, no grab and no chords.
+/// A pad as `open_node` leaves it, with `ABS_Z` and `ABS_RZ` of this range and value.
+fn z_pad(min: i32, max: i32, z: i32, rz: i32, more: &[u16]) -> Decoder {
+    let range = Range { min, max };
+    let codes = [0x02, 0x05].iter().chain(more);
+    let mut d = Decoder::new(codes.map(|c| (*c, range)).collect(), 0.35);
+    d.opened_at(Some(z), Some(rz));
+    d
+}
+
+/// One report that sets these axes, and what it came to.
+fn report(d: &mut Decoder, axes: &[(u16, i32)]) -> Vec<(Button, bool)> {
+    let mut got = Vec::new();
+    for &(code, value) in axes {
+        got.extend(d.decode(1, 3, code, value));
+    }
+    got.extend(d.decode(1, 0, 0, 0));
+    got.into_iter().map(|e| (e.button, e.pressed)).collect()
+}
+
+/// Many HID pads have their right stick on `ABS_Z` and `ABS_RZ`, resting in the middle: read
+/// as triggers that is LT and RT held for ever, no grab and no chords. Until such a pad has
+/// reported, the kernel says 0 for both.
 #[test]
 fn a_right_stick_on_z_and_rz_is_not_a_held_trigger() {
-    use evdev::z_is_stick;
-    let byte_rest = Some(128. / 255.);
-    assert!(z_is_stick(byte_rest, byte_rest));
-    // xpad and the rest: a trigger rests at an end, with or without a second stick
-    assert!(!z_is_stick(Some(0.), Some(0.)));
-    // one trigger half pulled as the pad is opened is still a trigger
-    assert!(!z_is_stick(byte_rest, Some(0.)));
-    assert!(!z_is_stick(Some(0.), byte_rest));
-    assert!(!z_is_stick(byte_rest, None));
-    assert!(!z_is_stick(None, None));
-
-    let byte = Range { min: 0, max: 255 };
-    let mut d = Decoder::new([(0x02, byte), (0x05, byte)].into_iter().collect(), 0.35);
-    d.z_stick = true;
-    for (code, value) in [(0x02, 128), (0x05, 200), (0x05, 255)] {
-        assert!(d.decode(1, 0x03, code, value).is_empty());
+    // just plugged in, and already reporting
+    for (z, rz) in [(0, 0), (128, 128)] {
+        let mut d = z_pad(0, 255, z, rz, &[]);
+        assert!(report(&mut d, &[(0x02, 128), (0x05, 128)]).is_empty(), "{z} {rz}");
+        assert!(report(&mut d, &[(0x05, 255)]).is_empty());
+        assert!(!d.any_down());
     }
+    // with a signed range 0 is the middle
+    let mut d = z_pad(-32768, 32767, 0, 0, &[]);
+    assert!(report(&mut d, &[(0x02, 20000)]).is_empty());
     assert!(!d.any_down());
+    // the triggers are the pedals: no need to wait
+    let mut d = z_pad(0, 255, 0, 0, &[0x09, 0x0a]);
+    assert!(report(&mut d, &[(0x02, 255)]).is_empty());
+}
+
+#[test]
+fn triggers_on_z_and_rz_still_pull() {
+    // untouched (xpad, or no second stick): the first pull is not lost
+    let mut d = z_pad(0, 255, 0, 0, &[]);
+    assert_eq!(report(&mut d, &[(0x05, 200)]), [(Button::RT, true)]);
+    assert_eq!(
+        report(&mut d, &[(0x02, 200), (0x05, 0)]),
+        [(Button::LT, true), (Button::RT, false)]
+    );
+    // one that creeps in
+    let mut d = z_pad(0, 255, 0, 0, &[]);
+    assert!(report(&mut d, &[(0x02, 3)]).is_empty());
+    assert_eq!(report(&mut d, &[(0x02, 200)]), [(Button::LT, true)]);
+    // half pulled as it is opened
+    for (z, rz) in [(128, 0), (0, 128)] {
+        let mut d = z_pad(0, 255, z, rz, &[]);
+        assert_eq!(report(&mut d, &[(0x05, 255)]), [(Button::RT, true)], "{z} {rz}");
+    }
+    // a signed range rests at its low end
+    let mut d = z_pad(-32768, 32767, 0, 0, &[]);
+    assert_eq!(
+        report(&mut d, &[(0x02, -32768), (0x05, 32767)]),
+        [(Button::RT, true)]
+    );
 }
 
 /// A square cell runs as the shell button is let go, so it can't hold A itself: it asks for a
@@ -1587,6 +1629,10 @@ fn quit_game_from_the_square_takes_a_held_a() {
     assert!(m.shortcuts().contains(&"padQuitGame"));
     let _ = m.shortcut("padQuitGame", true, &ctx);
     assert!(m.open && m.row_needs_hold(m.current, &ctx), "nothing to hold");
+    // and from the Wisp page, which is put away
+    let _ = m.shortcut("padWisp", true, &ctx);
+    let _ = m.shortcut("padQuitGame", true, &ctx);
+    assert!(m.wisp.is_none() && m.page == Page::Quit);
     feed(&mut m, Button::A, true, &ctx);
     assert!(m.open, "a tap quit the game");
     for _ in 0..40 {

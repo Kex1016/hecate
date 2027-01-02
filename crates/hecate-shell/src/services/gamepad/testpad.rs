@@ -30,6 +30,8 @@ pub enum Model {
     /// A HID pad with its right stick on `ABS_Z` and `ABS_RZ` (0 to 255, resting at 128) and no
     /// `ABS_RX`, as many pads in DirectInput mode report.
     DInput,
+    /// The same pad just plugged in: no report yet, so the kernel says 0 on every axis.
+    DInputFresh,
 }
 
 /// A uinput pad. Removed when dropped.
@@ -44,7 +46,7 @@ impl TestPad {
         let (name, vendor, product) = match model {
             Model::X360 => ("Microsoft X-Box 360 pad", 0x045e, 0x028e),
             Model::SteamVirtual => ("Microsoft X-Box 360 pad 0", 0x28de, 0x11ff),
-            Model::DInput => ("USB gamepad", 0x0079, 0x0006),
+            Model::DInput | Model::DInputFresh => ("USB gamepad", 0x0079, 0x0006),
         };
         let mut keys = AttributeSet::<KeyCode>::new();
         for k in [
@@ -80,11 +82,11 @@ impl TestPad {
             (AbsoluteAxisCode::ABS_HAT0X, hat),
             (AbsoluteAxisCode::ABS_HAT0Y, hat),
         ];
-        if model == Model::DInput {
+        if matches!(model, Model::DInput | Model::DInputFresh) {
             axes.retain(|(c, _)| *c != AbsoluteAxisCode::ABS_RX && *c != AbsoluteAxisCode::ABS_RY);
             for (c, info) in &mut axes {
                 if *c == AbsoluteAxisCode::ABS_Z || *c == AbsoluteAxisCode::ABS_RZ {
-                    *info = centred;
+                    *info = if model == Model::DInput { centred } else { trigger };
                 }
             }
         }
@@ -146,6 +148,16 @@ impl TestPad {
             Button::Right => abs(AbsoluteAxisCode::ABS_HAT0X, v),
         };
         self.dev.emit(&[ev])
+    }
+
+    /// A `DInput` pad's first report: both axes of its resting right stick in one frame.
+    #[cfg(test)]
+    pub fn first_report(&mut self) -> io::Result<()> {
+        let at_rest = |c: AbsoluteAxisCode| InputEvent::new(EventType::ABSOLUTE.0, c.0, 128);
+        self.dev.emit(&[
+            at_rest(AbsoluteAxisCode::ABS_Z),
+            at_rest(AbsoluteAxisCode::ABS_RZ),
+        ])
     }
 
     /// Sticks -1..1 (y down), triggers 0..1.

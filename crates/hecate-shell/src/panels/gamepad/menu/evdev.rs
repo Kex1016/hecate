@@ -46,6 +46,7 @@ const BTN_GAMEPAD: usize = 0x130;
 
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
+const EV_SYN: u16 = 0x00;
 const ABS_Z: u16 = 0x02;
 const ABS_RX: u16 = 0x03;
 const ABS_RY: u16 = 0x04;
@@ -214,13 +215,17 @@ impl Range {
     }
 }
 
-/// Whether a node's `ABS_Z` and `ABS_RZ` are its right stick, as many HID pads report it,
-/// rather than its triggers. `z` and `rz`: where each was, 0 to 1 of its range, when the node
-/// was opened. A stick rests in the middle and a trigger at one end, so one trigger half pulled
-/// at that moment doesn't make a stick of the pair.
-pub fn z_is_stick(z: Option<f32>, rz: Option<f32>) -> bool {
-    let middle = |v: Option<f32>| v.is_some_and(|v| (v - 0.5).abs() < 0.15);
-    middle(z) && middle(rz)
+/// What a node's `ABS_Z` and `ABS_RZ` are. Many HID pads report their right stick there, and a
+/// HID descriptor does not tell that from two triggers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZAxes {
+    #[default]
+    Triggers,
+    Stick,
+    /// The pad has reported neither yet: the kernel says 0 for both, which is where nothing of
+    /// a stick need rest. The raw values as they come in; the first report that moves one
+    /// decides.
+    Unread(i32, i32),
 }
 
 /// Turns one node's raw events into button events: keys as they are, the D-pad hat and the
@@ -239,8 +244,7 @@ pub struct Decoder {
     /// The directions as last sent (D-pad and stick together).
     dirs: BTreeSet<Button>,
     triggers: BTreeSet<Button>,
-    /// `ABS_Z` and `ABS_RZ` are the right stick, not the triggers ([`z_is_stick`]).
-    pub z_stick: bool,
+    pub z_axes: ZAxes,
     x: f32,
     y: f32,
 }
@@ -281,6 +285,47 @@ impl Decoder {
             deadzone,
             ..Decoder::default()
         }
+    }
+
+    /// Take what `ABS_Z` and `ABS_RZ` are from what the device declares and, where that says
+    /// nothing, from their raw values as it was opened.
+    pub fn opened_at(&mut self, z: Option<i32>, rz: Option<i32>) {
+        let pedals = [ABS_GAS, ABS_BRAKE].iter().any(|c| self.ranges.contains_key(c));
+        self.z_axes = match (z, rz) {
+            // its triggers are the pedals
+            (Some(_), Some(_)) if pedals => ZAxes::Stick,
+            (Some(z), Some(rz)) => ZAxes::Unread(z, rz),
+            _ => ZAxes::Triggers,
+        };
+        // what is already down as it opens is not a press: as before, the next report says
+        self.settle_z(0);
+        self.triggers.clear();
+    }
+
+    /// Decide an unread pair once either axis has a value. A stick then has both away from the
+    /// low end. A trigger rests there, so one pulled by itself leaves the other.
+    fn settle_z(&mut self, pad: u32) -> Vec<PadEvent> {
+        let ZAxes::Unread(z, rz) = self.z_axes else {
+            return vec![];
+        };
+        if (z, rz) == (0, 0) {
+            return vec![];
+        }
+        // 0 to 1 whatever the sign of the range
+        let up = |code, value| {
+            let r = self.range(code);
+            let v = r.norm(value);
+            if r.min < 0 { (v + 1.0) / 2.0 } else { v }
+        };
+        if up(ABS_Z, z) > 0.25 && up(ABS_RZ, rz) > 0.25 {
+            self.z_axes = ZAxes::Stick;
+            return vec![];
+        }
+        self.z_axes = ZAxes::Triggers;
+        let (lt, rt) = (self.range(ABS_Z).norm(z), self.range(ABS_RZ).norm(rz));
+        let mut out = self.trigger_level(pad, Button::LT, lt);
+        out.extend(self.trigger_level(pad, Button::RT, rt));
+        out
     }
 
     /// Take the node's current map. The D-pad is a hat when the device says so, whether gilrs
@@ -358,7 +403,13 @@ impl Decoder {
                         self.stick_dirs();
                         self.directions(pad)
                     }
-                    ABS_Z | ABS_RZ if self.z_stick => vec![],
+                    ABS_Z | ABS_RZ if self.z_axes == ZAxes::Stick => vec![],
+                    ABS_Z | ABS_RZ if matches!(self.z_axes, ZAxes::Unread(..)) => {
+                        if let ZAxes::Unread(z, rz) = &mut self.z_axes {
+                            *(if code == ABS_Z { z } else { rz }) = value;
+                        }
+                        vec![]
+                    }
                     ABS_Z | ABS_BRAKE => {
                         let v = r.norm(value);
                         self.trigger_level(pad, Button::LT, v)
@@ -370,6 +421,8 @@ impl Decoder {
                     _ => vec![],
                 }
             }
+            // the end of a report: both axes have their values
+            EV_SYN => self.settle_z(pad),
             _ => vec![],
         }
     }
@@ -795,18 +848,12 @@ fn open_node(node: &Node, deadzone: f32) -> Option<Open> {
                 max: info[2],
             };
             ranges.insert(code, range);
-            values.insert(code, (info[0], range));
+            values.insert(code, info[0]);
         }
     }
-    // 0 to 1 whatever the sign of the range
-    let rest = |axis| {
-        values.get(&axis).map(|(v, r)| {
-            let up = r.norm(*v);
-            if r.min < 0 { (up + 1.0) / 2.0 } else { up }
-        })
-    };
     let mut decoder = Decoder::new(ranges, deadzone);
-    decoder.z_stick = z_is_stick(rest(ABS_Z), rest(ABS_RZ));
+    let raw = |axis| values.get(&axis).copied();
+    decoder.opened_at(raw(ABS_Z), raw(ABS_RZ));
     decoder.remap(node);
     Some(Open {
         node: node.clone(),
@@ -1046,14 +1093,40 @@ mod uinput {
     #[test]
     #[ignore = "needs /dev/uinput"]
     fn the_kernel_says_which_pads_have_a_stick_on_z() {
-        for (model, stick) in [(Model::DInput, true), (Model::X360, false)] {
+        // the centred pad is decided as it opens, the other once it says something
+        for (model, axes) in [(Model::DInput, ZAxes::Stick), (Model::X360, ZAxes::Unread(0, 0))] {
             let pad = TestPad::new(model).expect("a uinput pad");
             let node = pad_nodes_in(Path::new("/sys/class/input"), Path::new("/dev/input"), true)
                 .into_iter()
                 .find(|n| n.path == pad.node())
                 .expect("the pad is listed");
             let open = open_node(&node, 0.35).expect("the node opens");
-            assert_eq!(open.decoder.z_stick, stick, "{model:?}");
+            assert_eq!(open.decoder.z_axes, axes, "{model:?}");
         }
+    }
+
+    /// A pad nobody has touched reads 0 everywhere, which is not where its stick rests.
+    #[test]
+    #[ignore = "needs /dev/uinput"]
+    fn a_freshly_plugged_pad_keeps_its_right_stick() {
+        let mut pad = TestPad::new(Model::DInputFresh).expect("a uinput pad");
+        let node = pad_nodes_in(Path::new("/sys/class/input"), Path::new("/dev/input"), true)
+            .into_iter()
+            .find(|n| n.path == pad.node())
+            .expect("the pad is listed");
+        let mut open = open_node(&node, 0.35).expect("the node opens");
+        pad.first_report().expect("the pad reports");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut buf = [0u8; EVENT_SIZE * 16];
+        // SAFETY: a valid fd and a buffer of that length.
+        let got = unsafe { libc::read(open.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        assert!(got > 0, "no events");
+        for ev in buf[..got as usize].as_chunks::<EVENT_SIZE>().0 {
+            let kind = u16::from_ne_bytes([ev[16], ev[17]]);
+            let code = u16::from_ne_bytes([ev[18], ev[19]]);
+            let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+            assert!(open.decoder.decode(node.id, kind, code, value).is_empty());
+        }
+        assert!(!open.decoder.any_down(), "the resting stick reads as triggers");
     }
 }

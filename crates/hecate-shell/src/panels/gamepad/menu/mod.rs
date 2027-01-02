@@ -1248,6 +1248,7 @@ impl Panel for ShellMenu {
             "padQuitGame" => {
                 let opened = self.set_open(true, ctx);
                 if self.open {
+                    self.leave_wisp();
                     self.page = Page::Quit;
                     self.current = 0;
                     self.hold = None;
