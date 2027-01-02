@@ -646,10 +646,8 @@ impl Panel for PadHome {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        if self.wait.is_some() {
-            return common::drawn(view::view(self, ctx), self.opened, Message::Drawn);
-        }
-        view::view(self, ctx)
+        // always: a root that comes and goes would start the window's animation over
+        common::drawn(view::view(self, ctx), self.opened, Message::Drawn)
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
