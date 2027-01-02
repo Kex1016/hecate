@@ -140,6 +140,9 @@ fn the_sessions_widget_shows_the_command_it_allows() {
     };
     let (one, many) = (with("rm -rf a"), with(&["rm -rf a"; 9].join("\n")));
     assert!(height(&many) > height(&one) + 100.);
+    let mut cut = with("rm -rf a");
+    Arc::make_mut(cut.claude.bridge.as_mut().unwrap()).requests[0].detail_cut = true;
+    assert!(height(&cut) > height(&one), "it says that there was more");
 }
 
 /// One came in after the question was asked: it was never looked at.

@@ -18,7 +18,7 @@ use iced::{Alignment, Element, Length, Padding};
 
 use super::{Message, Notify, age, clip_body, is_critical, is_permission, plain};
 use crate::core::panel::Ctx;
-use crate::panels::claude::{format, sessions::code_lines};
+use crate::panels::claude::{format, format::Rest, sessions::code_lines};
 use crate::panels::common;
 use crate::panels::pad as pp;
 use crate::services::claude::bridge::Request;
@@ -68,13 +68,13 @@ fn request<'a>(n: &'a Notify, note: &Notification) -> Option<&'a Request> {
         .find(|r| !note.request_id.is_empty() && r.id == note.request_id)
 }
 
-/// The lines of a request's command and how many are left out, as the sessions panel has them.
-fn command(r: &Request) -> (Vec<String>, usize) {
+/// The lines of a request's command and what is left out, as the sessions panel has them.
+fn command(r: &Request) -> (Vec<String>, Rest) {
     let source = [&r.detail, &r.subject, &r.tool]
         .into_iter()
         .find(|x| !x.is_empty())
         .map_or("", String::as_str);
-    format::shown(source, COMMAND_CHARS, COMMAND_CELLS)
+    format::shown(source, r.detail_cut, COMMAND_CHARS, COMMAND_CELLS)
 }
 
 pub fn press<'a>(n: &'a Notify, note: &'a Notification) -> Press<'a> {
@@ -83,7 +83,7 @@ pub fn press<'a>(n: &'a Notify, note: &'a Notification) -> Press<'a> {
     }
     if !note.request_id.is_empty() {
         return if note.actions.iter().any(|a| a.identifier == LOOK) {
-            Press::Look(request(n, note).filter(|r| command(r).1 == 0))
+            Press::Look(request(n, note).filter(|r| command(r).1 == Rest::Nothing))
         } else {
             Press::Open
         };
@@ -143,17 +143,13 @@ pub fn actions(n: &Notify) -> Actions {
 fn request_lines<'a>(r: &Request) -> Column<'a, Message> {
     let verb = if r.verb.is_empty() { "use" } else { &r.verb };
     let intro = format!("{} wants to {verb}:", format::repo(&r.dir, &r.cwd));
-    let (lines, more) = command(r);
+    let (lines, rest) = command(r);
     let mut col = Column::new()
         .spacing(10.)
         .push(haiiro_iced::body(intro).size(pp::MD).wrap().width(Length::Fill))
         .push(code_block(code_lines(lines)));
-    if more > 0 {
-        let more = format!(
-            "{}: answer in the terminal to see all of it",
-            format::more_lines(more)
-        );
-        col = col.push(haiiro_iced::body(more).ink(Ink::Gold).wrap().width(Length::Fill));
+    if let Some(rest) = rest.in_the_terminal() {
+        col = col.push(haiiro_iced::body(rest).ink(Ink::Gold).wrap().width(Length::Fill));
     }
     col
 }

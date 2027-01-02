@@ -522,6 +522,16 @@ fn a_hold_answers_only_the_question_that_was_there() {
     assert_eq!(answers(&n), ["show"]);
 }
 
+/// What the bridge cut, or padded out of sight, can be looked at and not allowed.
+#[test]
+fn a_command_that_was_cut_can_only_be_looked_at() {
+    let (ask, mut n) = asking("echo hi");
+    Arc::make_mut(&mut n.bridge).requests[0].detail_cut = true;
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+    let (ask, n) = asking(&format!("echo hi{}; rm -rf ~", " ".repeat(300)));
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+}
+
 #[test]
 fn a_no_is_never_the_gold_button() {
     assert!(refuses("Deny") && refuses("no") && !refuses("look") && !refuses("allow"));

@@ -290,24 +290,17 @@ fn sessions<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
         } else {
             &r.detail
         };
-        let (shown, more) = format::shown(whole, 400, CELLS);
+        let (shown, rest) = format::shown(whole, r.detail_cut, 400, CELLS);
         if !shown.is_empty() {
             ask.push(code_block(code_lines(shown)));
         }
-        if more > 0 {
+        if let Some(rest) = rest.in_the_terminal() {
             ask.push(
-                ln(
-                    free,
-                    Role::Caption,
-                    format!(
-                        "{}: answer in the terminal to see all of it",
-                        format::more_lines(more)
-                    ),
-                )
-                .ink(Ink::Gold)
-                .width(Length::Fill)
-                .wrap()
-                .into(),
+                ln(free, Role::Caption, rest)
+                    .ink(Ink::Gold)
+                    .width(Length::Fill)
+                    .wrap()
+                    .into(),
             );
         }
         ask.push(buttons(vec![

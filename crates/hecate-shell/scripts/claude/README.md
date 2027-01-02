@@ -126,6 +126,7 @@ One message per connection, sent first:
              "tool_input": { "command": "nix build .#nixosConfigurations.cakeos.config.system.build.toplevel" },
              "permission_suggestions": [ { "type": "addRules", "rules": [ { "toolName": "Bash", "ruleContent": "nix build:*" } ],
                                            "behavior": "allow", "destination": "localSettings" } ] },
+  "cut": false,
   "client": { "pid": 5120, "claude_pid": 5100, "time": 1795161073678, "tty": "/dev/pts/3",
               "ancestors": [ [5100, "claude"], [5001, "nu"], [4242, ".kitty-wrapped"] ],
               "headless": false, "input_hash": "0f3c9a51d2e84b7a6c5d4e3f2a1b0c9d" }
@@ -137,6 +138,7 @@ One message per connection, sent first:
   is `false` and the hook closes the connection right after the line.
 - `input`: Claude Code's hook input as it arrived on stdin, without `tool_response` and with
   strings over 4096 characters cut.
+- `cut`: whether the tool call in `input` lost anything to that, or to the limit of 200 entries a list.
 - `client`: who is asking. `claude_pid` is the Claude Code process, `tty` its terminal,
   `ancestors` its parents as `[pid, name]` (the bridge finds the terminal emulator among them),
   `time` when the hook started in ms, `headless` whether it runs with `-p`, and `input_hash`
@@ -234,7 +236,8 @@ so a handler of `permissionRequested` already finds the request in the list. The
 request objects are described field by field in `src/services/claude/parse/`. A request that
 can be allowed for good has the whole rule in `alwaysLabel` and where it is written down in `alwaysWhere` (`session`,
 `localSettings`, `projectSettings` or `userSettings`); the button says which. An offer whose rules take more than 300
-characters is passed over, because nobody could read what they agree to. In everything that is shown beside an answer, characters that
+characters is passed over, because nobody could read what they agree to. `detailCut` says that there was more to the
+call than `detail` has; whoever shows it has to say so, and must not take it for all of it. In everything that is shown beside an answer, characters that
 don't draw as themselves (controls, direction marks, zero-width ones) are spelled out, like `\u{202e}`. `outcome` is `allow`,
 `allowAlways` or `deny` (answered from the shell), `terminal` (answered there, or the hook went
 away), `handedBack` or `expired`.

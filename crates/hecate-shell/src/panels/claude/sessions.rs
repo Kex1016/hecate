@@ -21,7 +21,7 @@ use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{Column, Row, Space, column, container, mouse_area, opaque, row, stack};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
 
-use super::format;
+use super::format::{self, Rest};
 use super::tint::{self, Target, Tint};
 use super::toasts::{self, Kind, Toasts};
 use crate::core::arm::Arm;
@@ -596,18 +596,10 @@ fn session_card<'a>(
                 .find(|x| !x.is_empty())
                 .cloned()
                 .unwrap_or_default();
-            let (shown, more) = format::shown(&source, 600, PANEL_CELLS);
+            let (shown, rest) = format::shown(&source, r.detail_cut, 600, PANEL_CELLS);
             body = body.push(code_block(code_lines(shown)));
-            if more > 0 {
-                body = body.push(
-                    caption(format!(
-                        "{}: answer in the terminal to see all of it",
-                        format::more_lines(more)
-                    ))
-                    .ink(Ink::Gold)
-                    .wrap()
-                    .width(Length::Fill),
-                );
+            if let Some(rest) = rest.in_the_terminal() {
+                body = body.push(caption(rest).ink(Ink::Gold).wrap().width(Length::Fill));
             }
         }
         let mut buttons = Row::new().spacing(8);
@@ -796,7 +788,7 @@ impl ClaudeSessions {
         let key = e.key.clone();
         match e.kind {
             Kind::Permission => {
-                let (cmd, more) = toast_command(e);
+                let (cmd, rest) = toast_command(e);
                 let mut t = Toast::new("claude").urgency(Urgency::Needed).title_segs([
                     seg(e.repo.clone(), Ink::Foam),
                     seg(format!(" wants to {} ", e.verb), Ink::Text),
@@ -805,16 +797,8 @@ impl ClaudeSessions {
                 if !cmd.is_empty() {
                     t = t.push(code_block(code_lines(cmd)));
                 }
-                if more > 0 {
-                    t = t.push(
-                        caption(format!(
-                            "{}, the panel shows more of it (Mod+Shift+/)",
-                            format::more_lines(more)
-                        ))
-                        .ink(Ink::Gold)
-                        .wrap()
-                        .width(Length::Fill),
-                    );
+                if let Some(rest) = rest.in_the_panel() {
+                    t = t.push(caption(rest).ink(Ink::Gold).wrap().width(Length::Fill));
                 }
                 if e.can_always && !e.always_label.is_empty() {
                     t = t.push(always_rule(&e.always_label));
@@ -890,13 +874,13 @@ impl ClaudeSessions {
     }
 }
 
-/// The lines a toast shows of its command, none when the title says it all, and how many it
-/// leaves out.
-fn toast_command(e: &toasts::Entry) -> (Vec<String>, usize) {
-    if e.command.trim() == e.subject {
-        return (vec![], 0);
+/// The lines a toast shows of its command, none when the title says it all, and what it leaves
+/// out.
+fn toast_command(e: &toasts::Entry) -> (Vec<String>, Rest) {
+    if !e.command_cut && e.command.trim() == e.subject {
+        return (vec![], Rest::Nothing);
     }
-    format::shown(&e.command, TOAST_CHARS, TOAST_CELLS)
+    format::shown(&e.command, e.command_cut, TOAST_CHARS, TOAST_CELLS)
 }
 
 /// How tall a toast draws: the frame (40px), the title, the command, the buttons.
@@ -904,12 +888,12 @@ pub fn toast_height(e: &toasts::Entry) -> f32 {
     let mut h = 40. + 18.;
     match e.kind {
         Kind::Permission => {
-            let (cmd, more) = toast_command(e);
+            let (cmd, rest) = toast_command(e);
             if !cmd.is_empty() {
                 // the title wraps in 380px (47 cells); a command block is 14px lines
                 h += cmd.len() as f32 * 18. + 12. + 8.;
             }
-            if more > 0 {
+            if rest != Rest::Nothing {
                 h += 2. * 18. + 6.;
             }
             if e.can_always && !e.always_label.is_empty() {

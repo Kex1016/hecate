@@ -40,6 +40,8 @@ pub struct Entry {
     pub verb: String,
     pub subject: String,
     pub command: String,
+    /// The command was cut before it got here.
+    pub command_cut: bool,
     pub summary: String,
     pub error: String,
     pub can_always: bool,
@@ -96,6 +98,7 @@ impl Toasts {
                             r.subject.clone()
                         },
                         command: r.detail.clone(),
+                        command_cut: r.detail_cut,
                         summary: String::new(),
                         error: String::new(),
                         can_always: r.can_always,
@@ -128,6 +131,7 @@ impl Toasts {
                 verb: String::new(),
                 subject: String::new(),
                 command: String::new(),
+                command_cut: false,
                 summary: format::first_line(&s.summary, 90),
                 error: s.error.clone(),
                 can_always: false,

@@ -15,6 +15,7 @@ fn entry(kind: Kind) -> Entry {
         verb: "run".into(),
         subject: "ls".into(),
         command: String::new(),
+        command_cut: false,
         summary: String::new(),
         error: String::new(),
         can_always: false,
@@ -291,6 +292,39 @@ fn a_toast_grows_with_the_rule_it_offers() {
     let one = toast_height(&e);
     e.always_label = "Bash(nix build:*), Bash(cargo test:*), Bash(git push --force:*)".into();
     assert!(toast_height(&e) > one);
+}
+
+/// Cut in the padding, a command can look like all of it, or like the title.
+#[test]
+fn a_toast_says_that_its_command_was_cut() {
+    let mut e = entry(Kind::Permission);
+    e.command = "ls -la".into();
+    let whole = toast_height(&e);
+    e.command_cut = true;
+    assert_eq!(toast_command(&e), (vec!["ls -la".into()], Rest::Cut));
+    assert!(toast_height(&e) > whole);
+    e.command = "ls".into();
+    assert_eq!(toast_command(&e).1, Rest::Cut);
+}
+
+#[test]
+fn the_panel_says_that_a_command_was_cut() {
+    let ctx = still();
+    let height = |cut: bool| {
+        let mut s = (*asked("one")).clone();
+        s.requests[0].detail = "echo hi".into();
+        s.requests[0].detail_cut = cut;
+        let mut p = ClaudeSessions {
+            open: true,
+            ..Default::default()
+        };
+        let _ = p.on_bridge(s.into(), &ctx);
+        let size = haiiro_iced::iced::Size::new(WIDTH, 900.);
+        haiiro_iced::testing::Ui::sized(p.window(&ctx), size)
+            .taken()
+            .height
+    };
+    assert!(height(true) > height(false));
 }
 
 /// Eleven short lines fit in the characters, not in the block.

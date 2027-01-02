@@ -317,6 +317,37 @@ class Requests(Harness):
         self.assertIn(("permissionResolved", "terminal"), self.events())
         self.assertFalse(self.store.rejected(rid))
 
+    def test_a_request_says_that_its_detail_was_cut(self):
+        def cut(tool, tool_input, **extra):
+            _, (_, request) = self.ask(tool_name=tool, tool_input=tool_input, **extra)
+            self.store.rejected(request["id"])
+            return request["detailCut"]
+
+        pad = " " * 3000
+        whole = [
+            ("Bash", {"command": "nix build"}), ("Bash", {"command": "x" * sessions.MAX_DETAIL}),
+            ("Read", {"file_path": "/etc/hosts"}), ("Grep", {"pattern": "a  b", "path": CWD}),
+            ("WebFetch", {"url": "https://example.org"}), ("WebSearch", {"query": "rose pine"}),
+            ("Agent", {"subagent_type": "Explore", "description": "find it"}), ("mcp__a__b", {"x": 1}), ("Odd", {}),
+        ]
+        for tool, tool_input in whole:
+            self.assertIs(cut(tool, tool_input), False, (tool, str(tool_input)[:40]))
+        short = [
+            ("Bash", {"command": "echo hi" + pad + "; rm -rf ~"}), ("Bash", {"command": "\n" * 3000 + "rm -rf ~"}),
+            ("Bash", {"command": "x" * (sessions.MAX_DETAIL + 1)}), ("Write", {"file_path": "/" + "d/" * 1500}),
+            ("Grep", {"pattern": "x" * 61}), ("Glob", {"pattern": "a" + pad + "b"}),
+            ("WebFetch", {"url": "https://example.org/" + "x" * 3000}), ("WebSearch", {"query": "x" * 201}),
+            ("Agent", {"description": "x" * 201}), ("Agent", {"subagent_type": "x" * 41}),
+            ("mcp__a__b", {"x": "y" * 3000}), ("mcp__a__" + "b" * 60, {}), ("Odd", {"x": "y" * 3000}), ("O" * 61, {}),
+        ]
+        for tool, tool_input in short:
+            self.assertIs(cut(tool, tool_input), True, (tool, str(tool_input)[:40]))
+
+    def test_a_cut_on_the_way_to_the_bridge_is_kept(self):
+        message = self.message("PermissionRequest", tool_name="mcp__a__b", tool_input={"x": [1]})
+        message["cut"] = True
+        self.assertTrue(self.store.handle(message)[1]["detailCut"])
+
     def test_a_request_shows_what_it_hides(self):
         _, (_, request) = self.ask("echo ok \u202e# ; rm x\r\u200b", session_title="a\u202eb")
         self.assertEqual(request["detail"], "echo ok \\u{202e}# ; rm x\\u{d}\\u{200b}")
