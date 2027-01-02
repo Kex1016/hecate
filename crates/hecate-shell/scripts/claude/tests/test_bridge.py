@@ -211,19 +211,21 @@ class Answers(Case):
         self.assertEqual(self.finish(proc)["hookSpecificOutput"]["decision"], {"behavior": "deny", "message": "not on battery"})
         self.assertEqual(self.resolved(request), "deny")
 
-    def test_allow_from_the_toast(self):
+    def test_the_toast_cannot_allow(self):
         proc, request = self.ask(command="echo '<b>' && true")
         args = self.bridge.note_args(request["id"])
         self.assertIn("--category=permission", args)
         self.assertIn("--app-name=claude", args)
         self.assertIn("--urgency=normal", args)
-        self.assertIn("--action=allow=allow", args)
-        self.assertIn("--action=deny=deny", args)
+        self.assertEqual([a for a in args if a.startswith("--action=")], ["--action=deny=deny", "--action=look=look"])
         self.assertIn("--hint=string:x-hecate-claude-request:" + request["id"], args)
         self.assertEqual(args[-3:], ["--", "/home/cakes/src/cakeos wants to run echo …", "echo '&lt;b&gt;' &amp;&amp; true"])
-        self.bridge.click(request["id"], "allow")
-        self.assertEqual(self.finish(proc), ALLOW)
-        self.assertEqual(self.resolved(request), "allow")
+        self.bridge.click(request["id"], "allow")  # said all the same: not an answer
+        time.sleep(0.3)
+        self.assertIsNone(proc.poll())
+        self.bridge.say(type="decide", id=request["id"], behavior="deny")
+        self.assertEqual(self.finish(proc)["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        self.assertEqual(self.resolved(request), "deny")
 
     def test_deny_from_the_toast(self):
         proc, request = self.ask()
