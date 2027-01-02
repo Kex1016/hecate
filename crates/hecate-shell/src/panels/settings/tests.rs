@@ -1397,6 +1397,16 @@ fn a_held_enter_flips_no_switch_twice_on_pages_that_draw_themselves() {
     }
 }
 
+/// An answer to a panel that is off is dropped, so it is asked for again.
+#[test]
+fn the_machine_is_asked_again_after_the_panel_was_off() {
+    let ctx = ctx();
+    let mut p = Settings::new(ctx.config.clone());
+    assert_eq!((p.fetch_info().units(), p.fetch_cakeos().units()), (1, 1));
+    let _ = p.event(&Event::Enabled(false), &ctx);
+    assert_eq!((p.fetch_info().units(), p.fetch_cakeos().units()), (1, 1));
+}
+
 /// The screens may still be black: seen or not, nothing keeps in the first two seconds.
 #[test]
 fn a_layout_is_not_kept_while_the_screens_change() {

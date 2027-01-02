@@ -2021,6 +2021,8 @@ impl Panel for Settings {
             Event::Enabled(false) => {
                 self.open = false;
                 self.mapped = false;
+                // the answers won't reach a panel that is off
+                (self.info_out, self.cakeos_out) = (false, false);
                 self.slot_follow(ctx);
                 Task::none()
             }

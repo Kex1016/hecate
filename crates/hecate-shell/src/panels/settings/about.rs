@@ -46,13 +46,25 @@ fn output(cmd: &mut Command, within: Duration) -> Option<Output> {
         let _ = pipe.read_to_end(&mut stdout);
         let _ = tx.send(stdout);
     });
+    let until = std::time::Instant::now() + within;
     let said = rx.recv_timeout(within).ok();
-    if said.is_none() {
+    // one that has said all it will can still be running
+    let mut ended = false;
+    while said.is_some() && !ended {
+        ended = child.try_wait().ok()?.is_some();
+        if std::time::Instant::now() >= until {
+            break;
+        }
+        if !ended {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if !ended {
         tracing::warn!("about: {:?} took too long", cmd.get_program());
         // SAFETY: the group of our own child, which has not been waited for, so its pid is still its.
         unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     }
-    let status = child.wait().ok()?;
+    let status = child.wait().ok().filter(|_| ended)?;
     Some(Output {
         status,
         stdout: said?,
@@ -257,6 +269,15 @@ pub fn msg(target: &str, function: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_says_all_and_lives_on_is_stopped() {
+        let began = std::time::Instant::now();
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", "echo hi; exec >&-; sleep 20"]);
+        assert!(output(&mut cmd, Duration::from_millis(300)).is_none());
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn distro_and_cpu_names() {
