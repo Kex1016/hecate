@@ -13,6 +13,7 @@
   dbus,
   imagemagick,
   gitMinimal,
+  haiiro-fonts,
 }:
 {
   clippy = craneLib.cargoClippy (
@@ -27,7 +28,8 @@
   fmt = craneLib.cargoFmt { inherit (common) src; };
 
   # The committed Cantrip files are what the drawings in resources/fonts/haiiro/src build, and
-  # the Cider theme carries those files.
+  # the Cider theme carries those files. The compositor's table for window labels is built from
+  # the same drawings.
   cantrip =
     runCommand "cantrip-check"
       {
@@ -41,6 +43,15 @@
       ''
         export PYTHONDONTWRITEBYTECODE=1
         python3 ${../resources/fonts/haiiro}/src/check.py --copies ${./haiiro/cider/main.css}
+        python3 ${
+          lib.fileset.toSource {
+            root = ../.;
+            fileset = lib.fileset.unions [
+              ../resources/fonts/haiiro/src
+              ../crates/hecate/src/render/fonts
+            ];
+          }
+        }/crates/hecate/src/render/fonts/gen.py --check
         touch $out
       '';
 
@@ -66,6 +77,8 @@
         wayland
       ];
       HECATE_NO_SESSION = "1";
+      # Without them the tests of what is drawn from which font return early.
+      HAIIRO_FONTS_DIR = "${haiiro-fonts}";
     }
   );
 
