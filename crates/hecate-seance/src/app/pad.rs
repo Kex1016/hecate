@@ -12,6 +12,7 @@ use haiiro_iced::pad::route::Routed;
 use haiiro_iced::pad::{Actions, Cmd, Dir, Kind, Look, hints, item, keyboard};
 use haiiro_iced::{Ink, Role, card, pixel_art, text, veil};
 use hecate_keys::Action as Named_;
+use hecate_seance::suggest;
 use hecate_seance::widget::{Action, Input, KeyPress, Mouse, MouseAct, Spot, Zoom};
 
 use super::close::Msg;
@@ -580,7 +581,8 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .clip(true);
-        let mut layers = stack![grid];
+        let list = self.list_view(tab, self.pad.zoom, lift, covered, true);
+        let mut layers = stack![grid, list];
         if let Some(question) = self.close_pad(id, win, kind) {
             layers = layers.push(opaque(veil(true))).push(question);
         } else if let Some(at) = self.pad.menu {
@@ -606,7 +608,11 @@ impl App {
         let words = |words: String, ink: Ink| text(Role::Body, words).size(24.).ink(ink);
         let name = tab.name(&self.dirs.home);
         let front = tab.said.front.as_ref().map_or(name.short, |f| f.name.clone());
-        let (mode, tone) = if tab.ended.is_some() {
+        let list = tab.hand().and_then(hand::Hand::suggested);
+        let list = list.filter(|_| self.pad.menu.is_none());
+        let (mode, tone) = if list.is_some() {
+            (suggest::view::MODE, Ink::Pine)
+        } else if tab.ended.is_some() {
             ("HELD", Ink::Love)
         } else {
             ("TERM", Ink::Pine)
@@ -630,6 +636,8 @@ impl App {
                 .moves("move, and change the size")
                 .a("choose")
                 .b("back to the grid")
+        } else if let Some(shown) = list {
+            suggest::view::actions(&shown.list, self.config.suggestions.enter)
         } else if matches!(tab.body, Body::Failed(_)) {
             Actions::new().b("close")
         } else if tab.ended.is_some() {

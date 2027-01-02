@@ -46,6 +46,27 @@ pub struct Seen {
     pub selected: Option<Selected>,
     /// The lowest row in view that has a link with letters.
     pub lowest: Option<u16>,
+    /// What stands before the cursor, while the newest line is in view and no program has the screen.
+    pub before: Option<Before>,
+}
+
+/// The end of the line on the screen, up to the cursor. It may be what somebody types, so it goes to no log.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Before {
+    pub text: String,
+    /// The cursor is on the last column, where it can also stand on the letter that was just written.
+    pub edge: bool,
+}
+
+impl Before {
+    /// This many cells are read.
+    const MOST: usize = 48;
+}
+
+impl std::fmt::Debug for Before {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Before")
+    }
 }
 
 /// The command under scroll mode's row.
@@ -892,6 +913,10 @@ impl Reader {
                 .iter()
                 .filter_map(|l| row_in_view(self.ledger.row(l.link.cells.last()?.0)?))
                 .max(),
+            before: (!self.alternate && top + rows >= total)
+                .then(|| rows::before(core.vt(), Before::MOST).ok())
+                .flatten()
+                .map(|(text, edge)| Before { text, edge }),
         }
     }
 }

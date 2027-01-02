@@ -1,11 +1,11 @@
 //! What is drawn around the grid (the SeanceTabs and SeanceStates boards).
 
 use haiiro_iced::iced::widget::{Row, center, column, container, mouse_area, opaque, row, space, stack};
-use haiiro_iced::iced::{self, Alignment, Background, Border, Element, Length, padding, window};
+use haiiro_iced::iced::{self, Alignment, Background, Border, Element, Length, Point, padding, window};
 use haiiro_iced::text::cells;
 use haiiro_iced::{Ink, Role, Seg, by_id, card, deco, draw, keycap, rich, seg, text, veil};
 use hecate_seance::foot::{self, Answer, Question, Status};
-use hecate_seance::widget::{Exit, Progress, plain};
+use hecate_seance::widget::{Exit, Grid, Progress, plain};
 
 use super::keys::{TERM, cap_of};
 use super::{App, Message, Over, Win, hand};
@@ -167,7 +167,23 @@ impl App {
         let Some(tab) = win.tab() else {
             return nothing();
         };
-        let grid = self.grid_view(win, tab, self.zoom_of(id, win));
+        let zoom = self.zoom_of(id, win);
+        let grid = self.grid_view(win, tab, zoom);
+        // what covers the bottom, and how far the grid goes up for it
+        let line = |there: bool| if there { foot::STATUS } else { 0. };
+        let says = tab.hand().is_some_and(hand::Hand::says);
+        let tabs = if self.has_tab_line(win) { TABS } else { 0. };
+        let lift = match tab.term().map(|t| t.frame()) {
+            Some(frame) if says => {
+                let below = frame.cursor.as_ref().map_or(0, |c| c.row + 1);
+                let below = Grid::at(Point::ORIGIN, zoom).cells(below, 0..1);
+                let height = win.size.height - 2. * EDGE - tabs;
+                (below.y + foot::STATUS - height).clamp(0., (below.y - below.height).max(0.))
+            }
+            _ => 0.,
+        };
+        let covered = line(says || self.config.status_always || win.notice.is_some());
+        let list = self.list_view(tab, zoom, lift, covered, false);
         // a program's own question waits, out of the way, under the one about closing
         let behind = if win.closing.is_some() && tab.hand().is_some_and(|h| h.asks()) {
             opaque(veil(true))
@@ -184,7 +200,7 @@ impl App {
             (Some(_), Some(term)) => size_view(term.frame().size.cols, term.frame().size.rows),
             _ => nothing(),
         };
-        stack![grid, behind, foot, help, size]
+        stack![grid, list, behind, foot, help, size]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -218,6 +234,29 @@ impl App {
         let view = hand.view(term, look).map(move |m| Message::Hand(tab, m));
         // by its number, so that what is held down in one tab isn't in the next
         by_id([(tab, view)]).into()
+    }
+
+    /// The suggestions over the grid.
+    pub(super) fn list_view<'a>(
+        &'a self,
+        tab: &'a Tab,
+        zoom: hecate_seance::widget::Zoom,
+        lift: f32,
+        covered: f32,
+        pad: bool,
+    ) -> El<'a> {
+        let Body::Open { hand, .. } = &tab.body else {
+            return nothing();
+        };
+        let around = hand::Around {
+            zoom,
+            lift,
+            covered,
+            pad,
+            home: &self.dirs.home,
+        };
+        let tab = tab.id;
+        by_id([(tab, hand.suggestions(around).map(move |m| Message::Hand(tab, m)))]).into()
     }
 
     /// What Seance says for itself: why a tab is over, a notice, or how things are.

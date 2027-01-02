@@ -62,6 +62,7 @@ mod preview;
 mod reader;
 mod rows;
 mod stage;
+mod suggest;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -78,6 +79,7 @@ use haiiro_iced::iced::mouse::Button;
 use haiiro_iced::iced::{Task, clipboard};
 use haiiro_iced::pad;
 
+use crate::suggest::{self as suggestions, Act, Listener};
 use crate::widget::{
     self, Action, Clipboard, Event, Folder, Guest, Input, KeyPress, Mouse, MouseAct, Spot, Term, Zoom,
 };
@@ -91,6 +93,8 @@ use links::{Link, Opens, Target};
 use preview::{Clean, Part, Preview};
 pub use reader::{Along, Kind, Step};
 use reader::{Reader, Seen, Told};
+pub use suggest::{Around, Env, Shown};
+use suggest::{Owner, Suggest};
 
 /// How long the foot says what happened.
 const SAID: Duration = Duration::from_secs(3);
@@ -238,6 +242,8 @@ pub enum Own {
     Track(f32),
     #[doc(hidden)]
     Failed(String),
+    #[doc(hidden)]
+    Suggest(Act),
 }
 
 /// What was on the clipboard.
@@ -329,10 +335,11 @@ pub struct Hand {
     ticks: Option<u64>,
     /// The key that went past [`Hand::takes`] and if it was up before.
     fresh: Option<(Physical, bool)>,
-    /// The keys that went down at the prompt, and those of the find line: only there they repeat, and the
-    /// program hears of its own (`true`) when they come up. A key that answered a question and is still
-    /// held must not go on in the program.
-    down: Vec<(Physical, bool)>,
+    /// The keys that went down at the prompt, and those of the find line and of the suggestions: only there
+    /// they repeat, and the program hears of its own when they come up. A key that answered a question and
+    /// is still held must not go on in the program.
+    down: Vec<(Physical, Owner)>,
+    suggest: Option<Suggest>,
     asks: VecDeque<Ask>,
     /// Pastes on their way to the terminal's thread.
     pastes: HashMap<u64, (Clean, bool)>,
@@ -412,6 +419,7 @@ impl Hand {
             ticks: None,
             fresh: None,
             down: Vec::new(),
+            suggest: None,
             asks: VecDeque::new(),
             pastes: HashMap::new(),
             line: Line::default(),
@@ -452,6 +460,50 @@ impl Hand {
         }
     }
 
+    /// Suggestions for a shell that tells its line to what this returns. `env` is what it was started with.
+    pub fn suggest(&mut self, term: &Term, settings: suggestions::Settings, env: Env) -> Arc<dyn Listener> {
+        let suggest = Suggest::new(term.writer(), settings, env);
+        self.suggest.insert(suggest).listener()
+    }
+
+    /// The settings of the suggestions changed. A terminal without any stays without.
+    pub fn set_suggestions(&mut self, settings: suggestions::Settings) {
+        if let Some(suggest) = &mut self.suggest {
+            suggest.set(settings);
+        }
+    }
+
+    /// Whether the terminal was opened with suggestions.
+    pub fn suggests(&self) -> bool {
+        self.suggest.is_some()
+    }
+
+    /// The suggestions as they are drawn.
+    pub fn suggested(&self) -> Option<&Shown> {
+        self.suggest.as_ref()?.shown()
+    }
+
+    /// Nothing but the program has the keys.
+    fn free(&self) -> bool {
+        !self.hidden && self.mode == Mode::Prompt && !self.asks() && self.menu.is_none()
+    }
+
+    /// Call this after everything that happened, before the next key: the suggestions go where something
+    /// else came up.
+    pub fn settles(&mut self, term: &Term) {
+        let free = self.free();
+        if let Some(suggest) = &mut self.suggest {
+            suggest.look(&term.frame(), free);
+        }
+    }
+
+    /// The window has another size: what was typed is somewhere else in a moment.
+    pub fn resized(&mut self) {
+        if let Some(suggest) = &mut self.suggest {
+            suggest.hide();
+        }
+    }
+
     /// Something is asked. In a tab that isn't in front it waits until that is.
     pub fn asks(&self) -> bool {
         !self.asks.is_empty()
@@ -461,6 +513,9 @@ impl Hand {
     /// [`Hand::comes_back`].
     pub fn hides(&mut self) {
         self.hidden = true;
+        if let Some(suggest) = &mut self.suggest {
+            suggest.hide();
+        }
         self.hover = None;
         self.aimed = (0, false);
         self.ask_anew();
@@ -571,7 +626,10 @@ impl Hand {
                 _ if self.menu.is_some() => Task::none(),
                 Mode::Prompt => {
                     self.typed(term);
-                    term.text(text);
+                    match &mut self.suggest {
+                        Some(suggest) => suggest.other(term, || term.text(text)),
+                        None => term.text(text),
+                    }
                     Task::none()
                 }
                 Mode::Find => {
@@ -593,7 +651,7 @@ impl Hand {
             }
             self.arm.release(&key.physical);
             if let Some(at) = self.down.iter().position(|(k, _)| *k == key.physical)
-                && self.down.swap_remove(at).1
+                && self.down.swap_remove(at).1 == Owner::Program
             {
                 term.key(key);
             }
@@ -612,22 +670,43 @@ impl Hand {
         if ctrl && !std::mem::replace(&mut self.ctrl, true) {
             self.hover(term);
         }
+        let mut held = None;
         if matches!(self.mode, Mode::Prompt | Mode::Find) {
-            let program = self.mode == Mode::Prompt;
             let at = self.down.iter().position(|(k, _)| *k == key.physical);
-            match at {
-                Some(at) if fresh => self.down[at].1 = program,
-                Some(at) if self.down[at].1 == program => {}
-                None if fresh => self.down.push((key.physical, program)),
-                _ => return Task::none(),
+            held = at.map(|at| self.down[at].1).filter(|_| !fresh);
+            let here = match held {
+                Some(Owner::Line) => self.mode == Mode::Find,
+                Some(Owner::Program | Owner::List) => self.mode == Mode::Prompt,
+                None => fresh,
+            };
+            if !here {
+                return Task::none();
             }
+            self.down.retain(|(k, _)| *k != key.physical);
+            let first = if self.mode == Mode::Find {
+                Owner::Line
+            } else {
+                Owner::Program
+            };
+            self.down.push((key.physical, held.unwrap_or(first)));
         }
         match self.mode {
             Mode::Prompt => {
-                if !key.is_modifier() {
-                    self.typed(term);
+                if key.is_modifier() {
+                    term.key(key);
+                    return Task::none();
                 }
-                term.key(key);
+                self.typed(term);
+                let free = self.free();
+                let Some(suggest) = &mut self.suggest else {
+                    term.key(key);
+                    return Task::none();
+                };
+                let physical = key.physical;
+                let owner = suggest.key(term, free, key, held);
+                if let Some(down) = self.down.iter_mut().find(|(k, _)| *k == physical) {
+                    down.1 = owner;
+                }
                 Task::none()
             }
             Mode::Links => self.link_key(term, &key, fresh),
@@ -818,7 +897,14 @@ impl Hand {
                 Some(told) => self.told(term, told.clone()),
                 None => Task::none(),
             },
+            Event::Command(command) => {
+                if let Some(suggest) = &mut self.suggest {
+                    suggest.command(command);
+                }
+                Task::none()
+            }
             Event::Exit(_) => {
+                self.suggest = None;
                 // nobody is left who could get an answer
                 self.asks.clear();
                 self.pastes.clear();
@@ -831,6 +917,12 @@ impl Hand {
     }
 
     fn frame(&mut self, term: &Term) -> Task<Message> {
+        let out = self.framed(term);
+        self.settles(term);
+        out
+    }
+
+    fn framed(&mut self, term: &Term) -> Task<Message> {
         let frame = term.frame();
         for ask in &mut self.asks {
             view::fit(&frame, ask);
@@ -995,6 +1087,15 @@ impl Hand {
                 Task::none()
             }
             Own::Failed(why) => self.say("SEANCE", why, true),
+            Own::Suggest(act) => {
+                let free = self.free();
+                if let Some(suggest) = &mut self.suggest
+                    && suggest.act(term, free, act)
+                {
+                    self.typed(term);
+                }
+                Task::none()
+            }
         }
     }
 }

@@ -330,6 +330,10 @@ impl Hand {
 
     pub(super) fn send(&mut self, term: &Term, text: String, anyway: bool) -> u64 {
         let id = self.id();
+        // counted before it is on its way, as a key is: a paste that is asked about first counts once more
+        if let Some(suggest) = &mut self.suggest {
+            suggest.other(term, || {});
+        }
         self.tell(term, move |r, core| r.paste(core, id, &text, anyway));
         id
     }

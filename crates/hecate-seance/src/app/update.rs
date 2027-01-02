@@ -173,6 +173,11 @@ impl App {
             }
             window::Event::Resized(size) => {
                 let before = std::mem::replace(&mut win.size, size);
+                if before != size
+                    && let Some((_, hand)) = win.tab_mut().and_then(Tab::open)
+                {
+                    hand.resized();
+                }
                 if before != size && win.closing.is_some() {
                     self.rearm(id);
                 }
@@ -521,6 +526,7 @@ impl App {
                     continue;
                 };
                 hand.set(config.hand());
+                hand.set_suggestions(config.suggestions);
                 let (cursor, limits) = (config.cursor, config.limits());
                 term.with(move |core| {
                     if let Err(e) = core.set_cursor(cursor).and_then(|()| core.set_limits(limits)) {

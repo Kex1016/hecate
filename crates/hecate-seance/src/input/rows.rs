@@ -80,6 +80,40 @@ pub fn typed(vt: &Terminal<'static>, rows: Range<u64>) -> String {
     out.trim().to_owned()
 }
 
+/// The last `most` cells before the cursor, over the edge into the rows that its line began in, and if the
+/// cursor is on the last column.
+pub fn before(vt: &Terminal<'static>, most: usize) -> VtResult<(String, bool)> {
+    let cols = cols(vt);
+    let (mut col, mut row) = (
+        vt.cursor_x()?,
+        vt.scrollback_rows()? as u64 + u64::from(vt.cursor_y()?),
+    );
+    let edge = col + 1 == cols;
+    let mut letters = ['\0'; 32];
+    // from the cursor to the left
+    let mut out: Vec<String> = Vec::with_capacity(most);
+    while out.len() < most {
+        if col == 0 {
+            if row == 0 || !goes_on(vt, row - 1) {
+                break;
+            }
+            (col, row) = (cols, row - 1);
+        }
+        col -= 1;
+        let at = vt.grid_ref(screen(col, row))?;
+        let cell = at.cell()?;
+        if matches!(cell.wide()?, CellWide::SpacerTail | CellWide::SpacerHead) {
+            continue;
+        }
+        out.push(match at.graphemes(&mut letters) {
+            Ok(n) if n > 0 && letters[0] != '\0' => letters[..n].iter().collect(),
+            _ => cell.codepoint().ok().filter(|c| *c != '\0').unwrap_or(' ').into(),
+        });
+    }
+    out.reverse();
+    Ok((out.concat(), edge))
+}
+
 /// A line of text and where on the grid each letter of it is.
 #[derive(Debug)]
 pub struct Text {
