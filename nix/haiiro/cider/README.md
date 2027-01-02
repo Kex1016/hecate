@@ -1,7 +1,7 @@
 # haiiro for Cider
 
-The haiiro theme for the Cider Apple Music client (Flatpak `sh.cider.Cider`): Rosé Pine, the IBM VGA
-8x16 face with Jacquard 24 for page titles (always lowercase), square corners, no blur, no easing.
+The haiiro theme for the Cider Apple Music client (Flatpak `sh.cider.Cider`): Rosé Pine, the Cantrip
+face with Jacquard 24 for page titles (always lowercase), square corners, no blur, no easing.
 Cider is a Flatpak the flake does not manage, so this folder is not installed by the Home Manager
 module. Copy it by hand or wire it from your own configuration.
 

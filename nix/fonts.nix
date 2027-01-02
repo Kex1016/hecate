@@ -1,5 +1,6 @@
-# The haiiro fonts, for the whole system: IBM VGA 8x16 (regular, and the double-width 2x face
-# as its bold), Jacquard 24, and GNU Unifont + Unifont Upper as the glyph fallback. The shell
+# The haiiro fonts, for the whole system: Cantrip (regular, bold, italic and bold italic),
+# Jacquard 24, and GNU Unifont + Unifont Upper as the glyph fallback. IBM VGA 8x16, which
+# Cantrip replaces, stays while something still names it. The shell
 # loads its own copies; this package is what lets every other program use the same faces, and
 # what puts the fallback order into fontconfig. See resources/fonts/haiiro/README.md.
 #
@@ -43,7 +44,7 @@ stdenvNoCC.mkDerivation {
   meta = {
     description = "The fonts hecate's haiiro shell is set in, with their fontconfig fallback order";
     homepage = "https://github.com/Kex1016/hecate";
-    # IBM VGA 8x16: CC BY-SA 4.0. Jacquard 24: OFL 1.1. Unifont: OFL 1.1, or GPL 2+ with the
+    # Cantrip: OFL 1.1. IBM VGA 8x16: CC BY-SA 4.0. Jacquard 24: OFL 1.1. Unifont: OFL 1.1, or GPL 2+ with the
     # font embedding exception.
     license = with lib.licenses; [
       cc-by-sa-40

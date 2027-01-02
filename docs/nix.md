@@ -137,8 +137,8 @@ Settings › terminal writes wins over it. The keys are in [config.md](config.md
 
 ## Haiiro fonts and hecate-mcp
 
-- `packages.<system>.haiiro-fonts` (from `nix/fonts.nix`): IBM VGA 8x16,
-  Jacquard 24 and GNU Unifont, with their fontconfig fallback order.
+- `packages.<system>.haiiro-fonts` (from `nix/fonts.nix`): Cantrip,
+  Jacquard 24, GNU Unifont and the older IBM VGA 8x16, with their fontconfig fallback order.
   `programs.hecate.fonts.enable` (NixOS) installs them system-wide. The Home
   Manager module adds them to the shell's font fallbacks.
 - `packages.<system>.hecate-mcp`: the MCP server alone, with `grim` and
@@ -182,7 +182,7 @@ Settings › terminal writes wins over it. The keys are in [config.md](config.md
 ### Fixed haiiro templates
 
 Nothing is coloured from the wallpaper. Programs the shell does not draw get fixed haiiro
-templates from `nix/haiiro/` (Rosé Pine colours, IBM VGA 8x16 at 16px with Unifont behind it,
+templates from `nix/haiiro/` (Rosé Pine colours, Cantrip at 16px with Unifont behind it,
 square corners):
 
 - **kitty, foot** (`theming.apps`): `~/.config/kitty/haiiro.conf` and
@@ -196,8 +196,8 @@ square corners):
   (adw-gtk3-dark reads the same for GTK 3) and square corners. The GTK theme, dark style and
   the haiiro fonts go into dconf once, while those keys are unset. Don't enable Home Manager's
   `gtk` module with it: both write `gtk.css`.
-- **monospace** (`theming.apps`): `~/.config/fontconfig/conf.d/50-haiiro-mono.conf` puts IBM
-  VGA 8x16, Unifont and Unifont Upper first.
+- **monospace** (`theming.apps`): `~/.config/fontconfig/conf.d/50-haiiro-mono.conf` puts
+  Cantrip, Unifont and Unifont Upper first.
 - **Qt** (`theming.qt`): `QT_QPA_PLATFORMTHEME=kde` (plasma-integration, through Home
   Manager's `qt` module) with the Darkly style and `~/.local/share/color-schemes/Haiiro.colors`.
   `~/.config/kdeglobals` is seeded once (writable) from `nix/haiiro/kdeglobals`, or again if it
@@ -238,8 +238,8 @@ square corners):
   ```
 
   The theme cuts Discord's CSS animations and its JavaScript springs itself, so Discord's own
-  Reduce Motion setting can stay off. It names the VGA faces through `local()` (the 2x cut is its
-  bold), so the haiiro fonts must be installed.
+  Reduce Motion setting can stay off. It names Cantrip by family, so the
+  haiiro fonts must be installed.
 
 - **zellij and starship** (not installed by the module): `nix/haiiro/zellij/haiiro.kdl` defines
   the themes `haiiro` (zellij 0.42+) and `haiiro-legacy` (older zellij), and
@@ -250,7 +250,7 @@ square corners):
   xdg.configFile."zellij/themes/haiiro.kdl".source = "${hecate}/nix/haiiro/zellij/haiiro.kdl";
   programs.zellij.settings = {
     theme = "haiiro"; # "haiiro-legacy" before zellij 0.42
-    simplified_ui = true; # the powerline arrows are not in IBM VGA or Unifont
+    simplified_ui = true; # the powerline arrows are not in Cantrip or Unifont
     ui.pane_frames.rounded_corners = false;
   };
   programs.starship.settings = import "${hecate}/nix/haiiro/starship/starship.nix";

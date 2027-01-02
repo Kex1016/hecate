@@ -474,6 +474,10 @@ in
             }/' ${./haiiro/kdeglobals} > "$kdeglobals"
             chmod u+w "$kdeglobals"
           fi
+          # A kdeglobals seeded before Cantrip still names the old face.
+          if [ -f "$kdeglobals" ] && [ ! -L "$kdeglobals" ] && [[ ! -v DRY_RUN ]]; then
+            sed -i -E 's/^(fixed|font|menuFont|smallestReadableFont|toolBarFont)=IBM VGA 8x16,/\1=Cantrip,/' "$kdeglobals"
+          fi
         '';
       })
 
@@ -481,7 +485,9 @@ in
         let
           dconf = lib.getExe pkgs.dconf;
           dbusRun = "${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon";
-          font = "IBM VGA 8x16 12";
+          font = "Cantrip 12";
+          # The default this module wrote before; replaced, since nobody chose it.
+          oldFont = "IBM VGA 8x16 12";
           # Set once while unset, so a choice made in the shell's settings later stays.
           gsettings = {
             "/org/gnome/desktop/interface/gtk-theme" = "'adw-gtk3-dark'";
@@ -533,7 +539,8 @@ in
             ''
             + lib.concatStrings (
               lib.mapAttrsToList (key: value: ''
-                if [ -z "$(${dconf} read ${key} 2>/dev/null)" ]; then
+                current="$(${dconf} read ${key} 2>/dev/null || true)"
+                if [ -z "$current" ] || [ "$current" = ${lib.escapeShellArg "'${oldFont}'"} ]; then
                   run hecate_dconf write ${key} ${lib.escapeShellArg value} || true
                 fi
               '') gsettings

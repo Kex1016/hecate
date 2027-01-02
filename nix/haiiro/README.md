@@ -1,7 +1,7 @@
 # haiiro app templates
 
 The fixed haiiro look for programs the shell does not draw: kitty, foot, GTK 3/4 and Qt (KDE
-colour scheme), plus fontconfig's `monospace`. Rosé Pine (main) colours, the IBM VGA 8x16 face at
+colour scheme), plus fontconfig's `monospace`. Rosé Pine (main) colours, the Cantrip face at
 16px (12pt) with Unifont behind it, square corners. Nothing here is generated from a wallpaper.
 
 The Home Manager module installs them with `shell.theming.apps` (on by default), see
