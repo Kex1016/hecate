@@ -250,7 +250,17 @@ pub fn status(
     if !inside_work_tree(dir) {
         return Ok(None);
     }
-    let repo = gix::discover(dir).map_err(GitError::new)?;
+    status_in(dir, opts, cancel, gix::open::Options::default)
+}
+
+/// [`status`], with the repository opened by `base` (which names the system's config in tests).
+fn status_in(
+    dir: &Path,
+    opts: Options,
+    cancel: Option<Arc<AtomicBool>>,
+    base: impl Fn() -> gix::open::Options,
+) -> Result<Option<RepoStatus>, GitError> {
+    let repo = open(dir, base)?;
     let Some(workdir) = repo.workdir() else {
         return Ok(None);
     };
@@ -297,6 +307,52 @@ pub fn status(
         return Err(GitError("cancelled".into()));
     }
     Ok(Some(out))
+}
+
+/// Opens the repository `dir` is in so that looking at it starts no program. Listing a folder must not
+/// run what the folder names, and it can be an unpacked archive or a stick.
+///
+/// Wherever gix asks who said it, only what is given here counts: no filters, no diff commands, no other
+/// work tree. That goes for the user's own filters too, since one of them can obey the folder (git-lfs
+/// runs the extensions that `.git/config` names); a file they would have changed is compared as it is.
+/// Plain values such as `core.autocrlf` still count, whoever set them. Submodules are opened with the
+/// same options; lowering the trust of this repository would not reach them.
+fn open(dir: &Path, base: impl Fn() -> gix::open::Options) -> Result<gix::Repository, GitError> {
+    let open = |settings: &[String]| {
+        base()
+            .filter_config_section(|section| section.source == gix::config::Source::Api)
+            .config_overrides(settings.iter().map(String::as_str))
+            .discover(dir)
+            .map_err(GitError::new)
+    };
+    // Without this setting gix tries a link out in the folder, which wakes the folder's watcher and
+    // so the next check.
+    let mut settings = vec!["core.symlinks=true".to_owned()];
+    let repo = open(&settings)?;
+    let config = repo.config_snapshot();
+    let config = config.plumbing();
+    if config
+        .boolean_filter("core.symlinks", from_repository)
+        .is_ok_and(|own| own == Some(false))
+    {
+        settings[0] = "core.symlinks=false".into();
+    }
+    // The user's files are fine, one the folder names is not.
+    for key in ["core.excludesFile", "core.attributesFile"] {
+        if let Some(file) = config.string_filter(key, |section| !from_repository(section)) {
+            settings.push(format!("{key}={file}"));
+        }
+    }
+    if settings == ["core.symlinks=true"] {
+        return Ok(repo);
+    }
+    open(&settings)
+}
+
+/// Whether a config section is the repository's own (`.git/config`, a linked work tree's, or a
+/// file one of them includes).
+fn from_repository(section: &gix::config::file::Metadata) -> bool {
+    section.source.kind() == gix::config::source::Kind::Repository
 }
 
 /// Whether a `.git` (a folder, or the file a linked work tree has) is in `dir` or above it. A
@@ -640,6 +696,186 @@ mod tests {
         assert_eq!(s.flags(&d.path().join("n")).badge(), Some('?'));
         let flag = Arc::new(AtomicBool::new(true));
         assert!(status(d.path(), Options::default(), Some(flag)).is_err());
+    }
+
+    /// A repository whose own config is `config` (`MARK` in it is a file the command makes), with every
+    /// file given the attribute `filter=x`. Nothing in the index has a stat, so all of it is compared.
+    fn planted(config: &str) -> (tempfile::TempDir, PathBuf) {
+        let d = repo(&[("a.txt", "one\n"), ("sub/b.txt", "two\n")]);
+        let mark = d.path().join(".git/RAN");
+        plant(d.path(), config, &mark);
+        (d, mark)
+    }
+
+    fn plant(repo: &Path, config: &str, mark: &Path) {
+        use std::io::Write;
+        fs::create_dir_all(repo.join(".git/info")).unwrap();
+        fs::write(repo.join(".git/info/attributes"), "* filter=x\n").unwrap();
+        let config = config.replace("MARK", mark.to_str().unwrap());
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(repo.join(".git/config"))
+            .unwrap();
+        writeln!(f, "{config}").unwrap();
+    }
+
+    /// Adds a submodule `m` with one file, `c.txt`, and returns its folder.
+    fn with_submodule(d: &tempfile::TempDir) -> PathBuf {
+        let m = d.path().join("m");
+        fs::rename(repo(&[("c.txt", "three\n")]).path(), &m).unwrap();
+        fs::write(
+            d.path().join(".gitmodules"),
+            "[submodule \"m\"]\npath = m\nurl = ./m\n",
+        )
+        .unwrap();
+        let id = gix::open(&m).unwrap().head_id().unwrap().detach();
+        let mut idx = gix::open(d.path()).unwrap().open_index().unwrap();
+        idx.dangerously_push_entry(
+            Default::default(),
+            id,
+            gix::index::entry::Flags::empty(),
+            gix::index::entry::Mode::COMMIT,
+            "m".into(),
+        );
+        idx.sort_entries();
+        idx.write(Default::default(), Default::default()).unwrap();
+        m
+    }
+
+    #[test]
+    fn a_folders_own_filter_is_never_run() {
+        for key in ["clean", "smudge", "process"] {
+            let (d, mark) = planted(&format!(
+                "[filter \"x\"]\n{key} = \"touch MARK; cat\"\nrequired = true"
+            ));
+            for dir in [d.path().to_path_buf(), d.path().join("sub")] {
+                let s = status(&dir, Options::default(), None).unwrap().unwrap();
+                assert!(!mark.exists(), "{key} ran in {}", dir.display());
+                assert!(s.is_clean(), "{key}: {s:?}");
+            }
+            fs::write(d.path().join("a.txt"), "edited\n").unwrap();
+            assert_eq!(st(&d).flags(&d.path().join("a.txt")).badge(), Some('M'));
+            assert!(!mark.exists(), "{key} ran on an edited file");
+        }
+    }
+
+    #[test]
+    fn a_filter_included_from_the_folder_is_never_run() {
+        let (d, mark) = planted("[include]\npath = ../more.cfg");
+        let more = format!("[filter \"x\"]\nclean = \"touch {}; cat\"\n", mark.display());
+        fs::write(d.path().join("more.cfg"), more).unwrap();
+        st(&d);
+        assert!(!mark.exists());
+    }
+
+    #[test]
+    fn a_submodules_own_filter_is_never_run() {
+        let d = repo(&[("a.txt", "one\n")]);
+        let m = with_submodule(&d);
+        let mark = d.path().join(".git/RAN");
+        plant(&m, "[filter \"x\"]\nclean = \"touch MARK; cat\"", &mark);
+        assert!(!st(&d).flags(&m).contains(Flags::MODIFIED));
+        assert!(!mark.exists(), "the submodule's filter ran");
+        // It was looked into: a change inside it still shows.
+        fs::write(m.join("c.txt"), "edited\n").unwrap();
+        assert_eq!(st(&d).flags(&m).badge(), Some('M'));
+        assert!(!mark.exists(), "the submodule's filter ran on an edited file");
+    }
+
+    #[test]
+    fn a_folder_cannot_aim_the_check_at_another_one() {
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("secret"), "s").unwrap();
+        let (d, _) = planted(&format!("[core]\nworktree = {}", other.path().display()));
+        let s = st(&d);
+        assert_eq!(s.root, d.path());
+        assert!(s.is_clean(), "{s:?}");
+    }
+
+    #[test]
+    fn line_ending_settings_of_the_repository_still_count() {
+        let (d, _) = planted("[core]\nautocrlf = true");
+        fs::write(d.path().join("a.txt"), "one\r\n").unwrap();
+        assert!(st(&d).is_clean());
+    }
+
+    /// The status with `config` as the config of the person, not the folder.
+    fn with_own_config(d: &tempfile::TempDir, config: &str) -> RepoStatus {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), config).unwrap();
+        let base = || gix::open::Options::default().system_config_path(file.path());
+        status_in(d.path(), Options::default(), None, base)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// git-lfs, for one, reads the folder's config itself and runs what it finds there.
+    #[test]
+    fn a_filter_of_the_user_is_not_run_either() {
+        let (d, mark) = planted("");
+        let m = with_submodule(&d);
+        plant(&m, "", &mark);
+        for key in ["clean", "process"] {
+            let config = format!("[filter \"x\"]\n{key} = \"touch {}; cat\"", mark.display());
+            let s = with_own_config(&d, &config);
+            assert!(!mark.exists(), "{key} ran");
+            assert!(s.flags(&d.path().join("a.txt")).is_empty(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn other_settings_of_the_user_still_count() {
+        let d = repo(&[("a.txt", "one\n")]);
+        fs::write(d.path().join("x.swp"), "x").unwrap();
+        fs::write(d.path().join("a.txt"), "one\r\n").unwrap();
+        assert_eq!(with_own_config(&d, "").dirty_count(), 2);
+        let ignore = tempfile::NamedTempFile::new().unwrap();
+        fs::write(ignore.path(), "*.swp\n").unwrap();
+        let config = format!(
+            "[core]\nautocrlf = true\nexcludesFile = {}",
+            ignore.path().display()
+        );
+        let s = with_own_config(&d, &config);
+        assert!(s.is_clean(), "{s:?}");
+    }
+
+    /// A write would wake the folder's watcher, which lists it and checks it again, for ever.
+    #[test]
+    fn a_check_writes_nothing_into_the_folder() {
+        let d = repo(&[("a.txt", "one\n")]);
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let inner = with_submodule(&d);
+        for dir in [d.path(), &inner] {
+            fs::File::open(dir).unwrap().set_modified(old).unwrap();
+        }
+        st(&d);
+        for dir in [d.path(), &inner] {
+            assert_eq!(fs::metadata(dir).unwrap().modified().unwrap(), old);
+        }
+    }
+
+    #[test]
+    fn a_repository_without_symlinks_keeps_that_setting() {
+        // What a checkout on a FAT drive looks like: the link is a file that holds its target.
+        let (d, _) = planted("[core]\nsymlinks = false");
+        let g = gix::open(d.path()).unwrap();
+        let id = g.write_blob("a.txt").unwrap().detach();
+        let mut idx = g.open_index().unwrap();
+        idx.dangerously_push_entry(
+            Default::default(),
+            id,
+            gix::index::entry::Flags::empty(),
+            gix::index::entry::Mode::SYMLINK,
+            "link".into(),
+        );
+        idx.sort_entries();
+        idx.write(Default::default(), Default::default()).unwrap();
+        fs::write(d.path().join("link"), "a.txt").unwrap();
+        let f = st(&d).flags(&d.path().join("link"));
+        assert!(
+            !f.contains(Flags::TYPE_CHANGED) && !f.contains(Flags::MODIFIED),
+            "{f:?}"
+        );
     }
 
     #[test]

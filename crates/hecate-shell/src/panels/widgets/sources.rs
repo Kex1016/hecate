@@ -15,6 +15,8 @@ use tokio::process::Command;
 use super::state::{home, state_dir};
 use super::time::Ms;
 
+mod git;
+
 // ── files ───────────────────────────────────────────────────────────────────────────────────
 
 /// `Directories.todoPath`.
@@ -690,59 +692,63 @@ pub fn repos_dir(config: &crate::config::Config) -> String {
     }
 }
 
-/// `Repos.qml`'s script: one tab-separated line per checkout under `$1` (and one level down
-/// for directories that aren't checkouts), or `nodir`; with `fetch`, fetches every remote.
-const REPOS_SCRIPT: &str = r#"
-dir=$1; mode=$2
-[ -d "$dir" ] || { echo nodir; exit 0; }
-list() {
-    for d in "$dir"/*/; do
-        d=${d%/}
-        if [ -e "$d/.git" ]; then echo "$d"
-        else for e in "$d"/*/; do e=${e%/}; [ -e "$e/.git" ] && echo "$e"; done
-        fi
-    done
+/// Every checkout under `dir`, and one level down in the folders that aren't checkouts.
+fn checkouts(dir: &Path) -> Vec<PathBuf> {
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    let is_checkout = |p: &PathBuf| p.join(".git").exists();
+    let mut found = Vec::new();
+    for d in folders(dir) {
+        if is_checkout(&d) {
+            found.push(d);
+        } else {
+            found.extend(folders(&d).into_iter().filter(is_checkout));
+        }
+    }
+    found
 }
-list | while IFS= read -r d; do
-    if [ "$mode" = fetch ]; then
-        GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
-            timeout 30 git -C "$d" fetch --quiet --no-tags --no-recurse-submodules </dev/null >/dev/null 2>&1
-        continue
-    fi
-    git -C "$d" --no-optional-locks status --porcelain=v2 --branch 2>/dev/null | awk -v d="$d" '
-        /^# branch.head / { head = $3 }
-        /^# branch.upstream / { up = $3 }
-        /^# branch.ab / { a = substr($3, 2); b = substr($4, 2) }
-        /^[^#]/ { n++ }
-        END { if (head != "") printf "%s\t%s\t%d\t%d\t%d\t%s\n", d, head, n, a, b, up }'
-done
-"#;
 
-pub fn parse_repos(out: &str, dir: &str) -> Vec<Repo> {
-    let mut repos: Vec<Repo> = out
-        .lines()
-        .filter_map(|line| {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() < 6 {
-                return None;
-            }
-            let name = f[0].strip_prefix(&format!("{dir}/")).unwrap_or(f[0]).to_owned();
-            Some(Repo {
-                path: f[0].to_owned(),
-                name,
-                branch: if f[1] == "(detached)" {
-                    "detached".into()
-                } else {
-                    f[1].to_owned()
-                },
-                changed: f[2].parse().unwrap_or(0),
-                ahead: f[3].parse().unwrap_or(0),
-                behind: f[4].parse().unwrap_or(0),
-            })
-        })
-        .collect();
+/// Reads `git status --porcelain=v2 --branch` of the checkout `path` under `dir`.
+pub fn parse_status(out: &str, path: &str, dir: &str) -> Option<Repo> {
+    let header = |name: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix("# branch.")?.strip_prefix(name)?.strip_prefix(' '))
+    };
+    let head = header("head")?;
+    let (ahead, behind) = header("ab").and_then(|ab| ab.split_once(' ')).unwrap_or_default();
+    let count = |n: &str| n.get(1..).and_then(|n| n.parse().ok()).unwrap_or(0);
+    Some(Repo {
+        path: path.to_owned(),
+        name: path
+            .strip_prefix(dir)
+            .unwrap_or(path)
+            .trim_start_matches('/')
+            .to_owned(),
+        branch: if head == "(detached)" {
+            "detached".into()
+        } else {
+            head.to_owned()
+        },
+        changed: out
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .count() as u32,
+        ahead: count(ahead),
+        behind: count(behind),
+    })
+}
+
+/// The ones that need you first, then by name.
+pub fn sort_repos(repos: &mut [Repo]) {
     repos.sort_by(|a, b| a.rank().cmp(&b.rank()).then_with(|| a.name.cmp(&b.name)));
-    repos
 }
 
 /// The repos every minute (fetching every 30 minutes when `fetch` is on), sending a list only
@@ -773,27 +779,36 @@ pub fn repos_watch(dir: String, fetch: bool) -> impl futures::Stream<Item = Vec<
     )
 }
 
-/// The checkouts' status; `fetch` first fetches their remotes (never prompting).
+/// The checkouts' status; `fetch` first fetches their remotes (never prompting). Runs no command
+/// that a checkout's own config or hooks name ([`git`]).
 pub async fn repos(dir: String, fetch: bool) -> Vec<Repo> {
-    if fetch {
-        let _ = Command::new("sh")
-            .args(["-c", REPOS_SCRIPT, "repos", &dir, "fetch"])
-            .env("LANG", "C")
-            .env("LC_ALL", "C")
-            .output()
-            .await;
+    repos_with(dir, fetch, &[]).await
+}
+
+/// [`repos`], with `env` added to every git.
+async fn repos_with(dir: String, fetch: bool, env: &[(&'static str, std::ffi::OsString)]) -> Vec<Repo> {
+    let root = PathBuf::from(&dir);
+    let found = tokio::task::spawn_blocking(move || checkouts(&root))
+        .await
+        .unwrap_or_default();
+    let mut repos = Vec::new();
+    for path in found {
+        let Some(checkout) = git::Checkout::open(&path, env).await else {
+            continue;
+        };
+        if fetch {
+            checkout.fetch().await;
+        }
+        if let Some(out) = checkout.status().await {
+            repos.extend(parse_status(
+                &String::from_utf8_lossy(&out),
+                &path.to_string_lossy(),
+                &dir,
+            ));
+        }
     }
-    let out = Command::new("sh")
-        .args(["-c", REPOS_SCRIPT, "repos", &dir, "status"])
-        .env("LANG", "C")
-        .env("LC_ALL", "C")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .await;
-    match out {
-        Ok(o) => parse_repos(&String::from_utf8_lossy(&o.stdout), &dir),
-        Err(_) => Vec::new(),
-    }
+    sort_repos(&mut repos);
+    repos
 }
 
 /// Opens the user's terminal in `path` (`Repos.openTerminal`).
