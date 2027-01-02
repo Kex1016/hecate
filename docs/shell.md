@@ -89,6 +89,10 @@ newline-delimited JSON, one request line and one response line:
   while the session is locked (`core/portal.rs`; the contract is
   `crates/hecate-crossroads/src/shell.rs`). `hecate-shell msg portal ask '<json>'` waits for
   the answer, so the dialogs can be tried from a terminal.
+- These dialogs, the sharing picker, an app's screenshot and the Bluetooth pairing question can come
+  up while you type, so no key says yes until the dialog has been on screen for a second and nothing
+  was typed for a second. A button waits half a second, and a second after typing. Esc refuses at once
+  (`core/arm.rs`).
 
 hecate's own socket and event stream are described in [ipc.md](ipc.md).
 
@@ -210,7 +214,8 @@ Switch name in brackets where it differs from the panel's module.
   several, the pointer and "remember" switches.
 - **region** (`region`): the region selector: screenshot, OCR, search, ask, record, translate,
   pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
-  removed once used.
+  removed once used. Search uploads the region to uguu.se, a public file host, and opens the image
+  search (`search.imageSearch.imageSearchEngineBaseUrl`, Google Lens by default) with its address.
 - **settings** (`settings`): the dashboard (Mod+Esc) and its pages. `settings open <page>` (or
   `settings page <page>`) opens it on one page. The page list has four groups (shell, system,
   input, hecate), and only the group of the page you are on is open. Ley is two of the pages:

@@ -329,6 +329,37 @@ fn typing_on_shares_nothing() {
     }
 }
 
+/// Behind the lock screen it isn't seen, so its wait starts at the unlock.
+#[test]
+fn a_picker_behind_the_lock_waits_to_be_seen() {
+    let c = ctx();
+    let mut locked = ctx();
+    locked.locking = true;
+    let mut s = share(false);
+    let _ = s.event(&Event::Outputs, &locked);
+    assert!(s.surfaces(&locked).is_empty());
+    assert_eq!(s.surfaces(&c).len(), 1, "unlocked");
+    let yes = || Message::Share("o:DP-1".into());
+    let _ = s.update(yes(), &c);
+    assert!(s.open(), "it isn't back on screen yet");
+    let _ = s.update(Message::Drawn, &c);
+    let _ = s.update(Message::Seen(true), &c);
+    let _ = s.update(yes(), &c);
+    assert!(s.open(), "it has only just come back");
+    s.arm.age(std::time::Duration::from_millis(1100));
+    let _ = s.update(yes(), &c);
+    assert!(!s.open());
+}
+
+#[test]
+fn a_windows_own_title_stays_a_line() {
+    let w = "\u{202e}one\n\n\ntwo";
+    let a = Ask::from_question("/x", &json!({ "app_name": w, "again": w }));
+    for t in [a.app_name, a.again] {
+        assert!(!t.contains(['\n', '\u{202e}']), "{t:?}");
+    }
+}
+
 /// Up, Up, Enter was meant for a terminal, but an arrow on a picker that was read picks.
 #[test]
 fn recalling_a_command_shares_nothing_and_an_arrow_still_picks() {

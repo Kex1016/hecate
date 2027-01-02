@@ -707,6 +707,189 @@ fn closing_a_program_waits_like_a_yes() {
     assert!(!p.active);
 }
 
+/// Everything a program writes stays a line of its own, in every kind of question.
+#[test]
+fn a_programs_words_cannot_rearrange_the_dialog() {
+    let bad = format!("\u{202e}one{}two", "\n".repeat(300));
+    let long = "x".repeat(5000);
+    let kinds = |w: &str| {
+        [
+            json!({"kind": "access", "app_name": w, "title": w, "subtitle": w, "body": w,
+                "grant_label": w, "deny_label": w,
+                "choices": [{"id": "c", "label": w, "options": [{"id": "o", "label": w}], "default": "o"}]}),
+            json!({"kind": "app_chooser", "app_name": w, "filename": w, "uri": w, "content_type": w,
+                "apps": [{"id": "a", "name": w, "comment": w}]}),
+            json!({"kind": "shortcuts", "app_name": w,
+                "shortcuts": [{"id": "r", "description": w, "asked": w, "error": w}]}),
+            json!({"kind": "background", "app_name": w, "comment": w}),
+            json!({"kind": "wallpaper", "app_name": w, "path": "/p/a.png", "name": w}),
+        ]
+    };
+    let shown = |q: &Value| {
+        let q = question::Question::read("/w/1", q, &[]).unwrap();
+        let mut all = vec![q.title(), q.app.name.clone()];
+        match q.kind {
+            Kind::Access(a) => {
+                all.extend([a.title, a.subtitle, a.body, a.grant, a.deny]);
+                for c in a.choices {
+                    all.push(c.label);
+                    all.extend(c.options.into_iter().map(|(_, l)| l));
+                }
+            }
+            Kind::Chooser(c) => {
+                all.extend([c.filename, c.uri, c.link, c.content_type]);
+                for a in c.apps {
+                    all.extend([a.name, a.comment]);
+                }
+            }
+            Kind::Shortcuts(s) => {
+                for r in s.rows {
+                    all.extend([r.description, r.asked, r.error]);
+                }
+            }
+            Kind::Background(b) => all.push(b.comment),
+            Kind::Wallpaper(w) => all.push(w.name),
+            _ => {}
+        }
+        all
+    };
+    for q in kinds(&bad) {
+        for w in shown(&q) {
+            assert!(!w.contains(['\n', '\u{202e}']), "{w:?} on {}", q["kind"]);
+        }
+    }
+    for q in kinds(&long) {
+        for w in shown(&q) {
+            assert!(w.chars().count() <= 1000, "{} on {}", w.len(), q["kind"]);
+        }
+    }
+}
+
+/// What stands before an `@` is not where a link goes.
+#[test]
+fn a_link_is_named_by_its_host() {
+    let title = |uri: &str| {
+        question::Question::read("/w/1", &json!({"kind": "app_chooser", "uri": uri}), &[])
+            .unwrap()
+            .title()
+    };
+    assert_eq!(
+        title(&format!(
+            "https://bank.example{}@thief.example/login",
+            "a".repeat(300)
+        )),
+        "open: thief.example"
+    );
+    assert_eq!(
+        title("https://thief.example\\@bank.example/"),
+        "open: thief.example"
+    );
+    assert_eq!(title("https://a.example?x@bank.example"), "open: a.example");
+    // as a browser reads them
+    for uri in [
+        "https:/bank.example@evil.example/",
+        "https:\\\\evil.example\\@bank.example",
+        "https:evil.example",
+        "ht\ntps://evil.example/",
+        " HTTPS://u:p@EVIL.example:8443/https://bank.example",
+    ] {
+        assert_eq!(title(uri), "open: evil.example", "{uri}");
+    }
+    assert_eq!(title("https://b\u{e4}nk.example/"), "open: xn--bnk-qla.example");
+    assert_eq!(title("https://[::1]/"), "open: [::1]");
+}
+
+/// Where there is no site, or none that is sure, none is named.
+#[test]
+fn a_link_without_a_sure_host_names_none() {
+    for (uri, title, unsure) in [
+        (
+            "javascript:alert(1)//https://bank.example",
+            "open: a javascript link",
+            false,
+        ),
+        ("mailto:me@a.example", "open: a mailto link", false),
+        ("steam://bank.example/run", "open: a steam link", false),
+        ("https://bank.example:x@/", "open: a link", true),
+        ("https://bank example/", "open: a link", true),
+        ("bank.example", "open: a link", true),
+    ] {
+        let q = json!({"kind": "app_chooser", "uri": uri, "content_type": "x-scheme-handler/x"});
+        let q = question::Question::read("/w/1", &q, &[]).unwrap();
+        assert_eq!(q.title(), title, "{uri}");
+        let Kind::Chooser(c) = &q.kind else { panic!() };
+        assert_eq!(c.unsure, unsure, "{uri}");
+        assert_eq!(c.uri, uri, "the address is shown with it");
+    }
+}
+
+/// A yes went to the marked app; when that one goes, the person looks again.
+#[test]
+fn a_list_that_loses_the_marked_app_waits_again() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let _ = ask(
+        &mut p,
+        "/o/9",
+        &json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]}),
+        &c,
+    );
+    let _ = p.portal_update("/o/9", &json!({"apps": [{"id": "b"}]}), &c);
+    let _ = p.update(Message::Yes, &c);
+    assert!(take(&mut p, "/o/9").is_empty(), "b was not what was marked");
+    p.arm.backdate();
+    let _ = p.update(Message::Yes, &c);
+    assert_eq!(take(&mut p, "/o/9")[0]["choice"], "b");
+}
+
+/// The end of one question's work says nothing about the next one's.
+#[test]
+fn late_work_does_not_free_the_next_question() {
+    let c = ctx();
+    let q = json!({"kind": "wallpaper", "app_name": "Fox", "path": "/p/a.png"});
+    let mut p = Portal::default();
+    let _ = ask(&mut p, "/wp/1", &q, &c);
+    let _ = p.update(Message::Yes, &c);
+    let job = p.job.clone().expect("its work");
+    let _ = p.portal_close("/wp/1", &c);
+    assert!(job.is_aborted(), "nobody waits for it any more");
+    let _ = ask(&mut p, "/wp/2", &q, &c);
+    let _ = p.update(Message::Yes, &c);
+    assert!(p.busy);
+    let _ = p.update(Message::Applied("/wp/1".into(), Ok(())), &c);
+    assert!(p.busy && p.active, "its own work still runs");
+}
+
+/// Behind the lock screen it isn't seen, so its wait starts at the unlock.
+#[test]
+fn a_question_behind_the_lock_waits_to_be_seen() {
+    let c = ctx();
+    let mut locked = ctx();
+    locked.locking = true;
+    let y = || ch("y");
+    let mut p = Portal::default();
+    let q = json!({"kind": "access", "app_name": "Zen", "title": "Use the camera?"});
+    let _ = ask(&mut p, "/l/1", &q, &c);
+    let _ = p.event(&Event::Outputs, &locked);
+    assert!(p.surfaces(&locked).is_empty());
+    assert_eq!(p.surfaces(&c).len(), 1, "unlocked");
+    let _ = press(&mut p, y(), &c);
+    assert!(p.active, "it isn't back on screen yet");
+    let _ = p.update(Message::Drawn, &c);
+    let _ = p.update(Message::Seen(true), &c);
+    let _ = press(&mut p, y(), &c);
+    assert!(p.active, "it has only just come back");
+    pause(&mut p);
+    let _ = press(&mut p, y(), &c);
+    assert_eq!(take(&mut p, "/l/1").len(), 1);
+
+    // over while the session was locked: nothing is left to draw
+    let _ = ask(&mut p, "/l/2", &q, &c);
+    let _ = p.portal_close("/l/2", &locked);
+    let _ = p.event(&Event::Outputs, &locked);
+    assert!(p.surfaces(&c).is_empty());
+}
+
 /// Up, Up, Enter was meant for a terminal and opens no file.
 #[test]
 fn recalling_a_command_opens_nothing() {

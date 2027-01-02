@@ -295,6 +295,69 @@ fn typing_on_hands_nothing_over() {
     assert!(!r.open && r.portal.is_none());
 }
 
+/// Two screens' captures as files, in a folder of the test's own.
+fn captured(name: &str, r: &mut Region, action: Action) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("region-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    open(r, action);
+    r.shots = ["DP-1", "DP-2"]
+        .map(|o| {
+            let mut s = shot(o);
+            let path = dir.join(format!("{o}.png"));
+            std::fs::write(&path, "").unwrap();
+            s.path = path.display().to_string();
+            s
+        })
+        .into();
+    dir
+}
+
+#[test]
+fn an_action_leaves_only_the_capture_it_takes() {
+    for (action, kept) in [(Action::Ocr, true), (Action::Pick, true), (Action::Record, false)] {
+        let mut r = Region::default();
+        let dir = captured("taken", &mut r, action);
+        let s = r.shots[0].clone();
+        let _ = r.snip(&s, Rect::new(0., 0., 10., 10.), false, &ctx());
+        let left = (dir.join("DP-1.png").exists(), dir.join("DP-2.png").exists());
+        // the next board doesn't spare anything of this one's
+        assert!(r.taken.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(left, (kept, false), "{action:?}");
+    }
+}
+
+#[test]
+fn search_names_where_the_picture_goes() {
+    assert!(Action::Search.note().contains(actions::SEARCH_HOST));
+}
+
+#[test]
+fn a_portal_board_behind_the_lock_waits_to_be_seen() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let enter = || {
+        let code = Physical::Code(Code::Enter);
+        Message::KeyDown(Key::Named(Named::Enter), Default::default(), code, false)
+    };
+    let mut locked = ctx();
+    locked.locking = true;
+    let mut r = Region::default();
+    portal(&mut r, "region-portal-lock", "/tmp/never.png");
+    r.pointer = Some(("DP-1".into(), Point::new(10., 10.)));
+    let _ = r.update(Message::Drawn, &ctx());
+    r.arm.backdate();
+    let _ = r.event(&Event::Outputs, &locked);
+    assert!(r.surfaces(&locked).is_empty());
+    assert_eq!(r.surfaces(&ctx()).len(), 1, "unlocked");
+    let _ = r.update(enter(), &ctx());
+    assert!(r.portal.is_some(), "not back on screen yet");
+    let _ = r.update(Message::KeyUp(Physical::Code(Code::Enter)), &ctx());
+    let _ = r.update(Message::Drawn, &ctx());
+    let _ = r.update(enter(), &ctx());
+    assert!(r.portal.is_some(), "only just back");
+    let _ = r.portal_close("region-portal-lock", &ctx());
+}
+
 /// Up, Up, Enter was meant for a terminal. The arrows do nothing here, so they always count.
 #[test]
 fn recalling_a_command_hands_nothing_over() {
