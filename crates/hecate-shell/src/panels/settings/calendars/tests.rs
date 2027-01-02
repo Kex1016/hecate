@@ -112,3 +112,34 @@ fn a_failed_save_leaves_the_file_and_says_so() {
     assert!(save_to(&path, &[Account::default()]).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), to_toml(&[]));
 }
+
+#[test]
+fn a_webcal_address_is_asked_for_over_https() {
+    assert_eq!(
+        web_address(" WebCal://a.example/x.ics "),
+        "https://a.example/x.ics"
+    );
+    assert_eq!(web_address("http://a.example/x"), "http://a.example/x");
+    assert_eq!(web_address("webcal:/ö"), "webcal:/ö");
+}
+
+/// JSON leaves DEL bare and TOML refuses it: the whole file would be unreadable.
+#[test]
+fn a_pasted_del_character_keeps_the_file_readable() {
+    let account = Account {
+        id: "a".into(),
+        kind: "ics".into(),
+        name: "x\u{7f}y".into(),
+        calendars: vec![Calendar {
+            components: vec!["V\u{7f}".into()],
+            ..Calendar::default()
+        }],
+        ..Account::default()
+    };
+    let text = to_toml(&[account]);
+    let doc: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(doc["account"][0]["name"].as_str(), Some("x\u{7f}y"));
+    let (accounts, whole) = read(&text);
+    assert!(whole);
+    assert_eq!(accounts[0].name, "x\u{7f}y");
+}

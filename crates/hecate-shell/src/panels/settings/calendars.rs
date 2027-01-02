@@ -183,8 +183,8 @@ fn read(text: &str) -> (Vec<Account>, bool) {
     (accounts, whole)
 }
 
-fn j(v: &str) -> String {
-    serde_json::to_string(v).unwrap_or_default()
+fn j(v: impl serde::Serialize) -> String {
+    super::hecate::toml_string(&v)
 }
 
 /// `CalendarAccounts.toToml`.
@@ -212,7 +212,7 @@ pub fn to_toml(accounts: &[Account]) -> String {
             out.push_str(&format!("refresh = {}\n", a.refresh));
         }
         for c in &a.calendars {
-            let comps = serde_json::to_string(&c.components).unwrap_or_default();
+            let comps = j(&c.components);
             out.push_str(&format!(
                 "\n[[account.calendar]]\nhref = {}\nname = {}\ncolor = {}\nshown = {}\nwritable = {}\ncomponents = {}\n",
                 j(&c.href),
@@ -975,13 +975,18 @@ pub async fn add_caldav(
     })
 }
 
+/// `webcal://` is https in a calendar's clothes.
+fn web_address(url: &str) -> String {
+    let url = url.trim();
+    match url.split_at_checked(9) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("webcal://") => format!("https://{rest}"),
+        _ => url.to_owned(),
+    }
+}
+
 pub async fn add_ics(name: String, url: String) -> Result<Account, String> {
     let id = new_id("ics");
-    let lower = url.trim().to_owned();
-    let u = match lower.split_at_checked(9) {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("webcal://") => format!("https://{rest}"),
-        _ => lower,
-    };
+    let u = web_address(&url);
     let (code, body) = fetch(&u).await;
     if !(200..300).contains(&code) || !body.contains("BEGIN:VCALENDAR") {
         return Err(if code == 0 {

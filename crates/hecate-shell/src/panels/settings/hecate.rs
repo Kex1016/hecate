@@ -242,7 +242,8 @@ impl Settings {
         replace(&toml, to_toml(&self.edits).as_bytes()).map_err(|e| {
             let back = match old {
                 Some(old) => replace(&json, &old),
-                None => std::fs::remove_file(&json),
+                // what was made, which is not the link to it
+                None => std::fs::canonicalize(&json).and_then(std::fs::remove_file),
             };
             if let Err(e) = back {
                 tracing::warn!("settings: {}", words(&json, e));
@@ -308,7 +309,7 @@ fn toml_key(k: &str) -> String {
 }
 
 /// JSON's escapes are TOML's, but JSON leaves DEL bare and TOML refuses it.
-fn toml_string(s: &str) -> String {
+pub(super) fn toml_string(s: &(impl serde::Serialize + ?Sized)) -> String {
     serde_json::to_string(s)
         .unwrap_or_default()
         .replace('\u{7f}', "\\u007F")
@@ -584,6 +585,21 @@ mod change_tests {
         s.load();
         s.nix = Nix::of(nix);
         (s, dir)
+    }
+
+    /// A change that can't be saved is undone, and a link set up for the file stays one.
+    #[test]
+    fn undoing_a_first_write_keeps_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("conf");
+        std::fs::create_dir_all(conf.join("shell.toml/in-the-way")).unwrap();
+        std::fs::create_dir(dir.path().join("dots")).unwrap();
+        std::os::unix::fs::symlink("../dots/new.json", conf.join("shell.json")).unwrap();
+        let mut s = Settings::new(conf.clone());
+        s.edits.insert("cursor.size".into(), json!(32));
+        assert!(s.save().is_err());
+        assert!(conf.join("shell.json").is_symlink());
+        assert!(!dir.path().join("dots/new.json").exists());
     }
 
     #[test]
