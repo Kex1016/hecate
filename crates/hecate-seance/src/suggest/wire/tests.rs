@@ -1,3 +1,6 @@
+use std::io;
+use std::sync::{Arc, Mutex};
+
 use super::*;
 use crate::suggest::Typed;
 
@@ -178,7 +181,7 @@ fn a_cursor_outside_the_line_or_inside_a_letter_is_refused() {
     }
     assert!(matches!(line(1), Err(Wrong::Cursor)));
     assert!(matches!(line(3), Err(Wrong::Cursor)));
-    assert!(matches!(line(-1), Err(Wrong::Json(_))));
+    assert!(matches!(line(-1), Err(Wrong::Json(..))));
 }
 
 #[test]
@@ -206,4 +209,70 @@ fn a_reply_is_what_the_script_expects() {
         ..Reply::default()
     };
     assert_eq!(write(&asked), br#"{"number":0,"rest":null,"look":"asked"}"#);
+}
+
+/// What is logged meanwhile, at every level.
+fn logged(what: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Log {
+        fn write(&mut self, some: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(some);
+            Ok(some.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let log = Log::default();
+    let writer = log.clone();
+    let all = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(all, what);
+    let log = log.0.lock().unwrap().clone();
+    String::from_utf8(log).unwrap()
+}
+
+#[test]
+fn what_was_typed_is_in_no_log_and_in_no_message() {
+    let secret = "hunter2";
+    // parts that make no sense cost only themselves, and that is logged
+    for (path, body) in [
+        (
+            LIST,
+            serde_json::json!({"number": 1, "rows": [secret, {"value": {secret: 1}, "span": secret}]}),
+        ),
+        (
+            LIST,
+            serde_json::json!({"number": 1, "rows": [], "place": secret, "signature": secret}),
+        ),
+        (
+            HELLO,
+            serde_json::json!({"nushell": "0.117.0", "history": [{"line": "ls", "when": secret}, [secret]]}),
+        ),
+    ] {
+        let log = logged(|| assert!(read(path, body.to_string().as_bytes()).is_ok()));
+        assert!(log.contains("passed over"), "{body}: {log}");
+        assert!(!log.contains(secret), "{log}");
+    }
+    for (path, body) in [
+        (HELLO, r#"{"nushell": {"hunter2": 1}}"#),
+        (LINE, r#"{"line": "hunter2", "pos": "hunter2", "cwd": "/"}"#),
+        (LINE, r#"{"line": "hunter2", "pos": 99, "cwd": "/"}"#),
+        (LIST, r#"{"number": "hunter2"}"#),
+        (RAN, r#"{"line": ["hunter2"]}"#),
+        (RAN, r#"{"line": "hunter2"#),
+    ] {
+        let mut said = String::new();
+        let log = logged(|| {
+            let wrong = read(path, body.as_bytes()).unwrap_err();
+            said = format!("{wrong} {wrong:?}");
+        });
+        assert!(!format!("{said} {log}").contains(secret), "{said} {log}");
+    }
 }
