@@ -88,13 +88,18 @@ pub struct Request {
     /// `nix build`, `Bar.qml`, `example.org`.
     pub subject: String,
     pub title: String,
-    /// The whole command, path or URL, at most 2000 characters.
+    /// The command, path or URL, at most 2000 characters.
     pub detail: String,
+    /// There was more to it than `detail` has: it must not pass as all of it.
+    pub detail_cut: bool,
     pub agent_type: String,
     pub created_at: i64,
     /// Claude Code offered an allow rule to stop asking.
     pub can_always: bool,
     pub always_label: String,
+    /// Where that rule is written down: `session`, `localSettings`, `projectSettings` or
+    /// `userSettings`; empty when the offer doesn't say.
+    pub always_where: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

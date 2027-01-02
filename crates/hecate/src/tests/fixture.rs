@@ -106,6 +106,16 @@ impl Fixture {
         self.state.server.dispatch();
     }
 
+    /// Read what clients sent, without the work that ends a pass of the event loop (focus
+    /// repairs, redraws): input handled now shares the pass with those requests.
+    pub fn dispatch_mid_pass(&mut self) {
+        let server = &mut self.state.server;
+        server
+            .event_loop
+            .dispatch(Duration::ZERO, &mut server.state)
+            .unwrap();
+    }
+
     /// Freeze the animation clock so a test can step through animations.
     pub fn manual_clock(&mut self) {
         self.hecate()

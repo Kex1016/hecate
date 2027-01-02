@@ -81,6 +81,8 @@ pub struct State {
     pub saving: bool,
     /// The uuid of the profile the last save or import made or changed.
     pub saved: Option<String>,
+    /// Something the last import left out, in words for the page.
+    pub notice: Option<String>,
 }
 
 impl State {
@@ -132,6 +134,8 @@ pub enum Command {
     ImportVpn(PathBuf),
     /// Work out a WireGuard profile's public key into [`State::wireguard_keys`].
     WireGuardPublicKey(String),
+    /// Ask for the public address while it is shown: `true` asks anew, `false` stops.
+    WatchPublicIp(bool),
     /// A profile's stored secrets, for "copy the password" and "share as a code". The answer
     /// goes to `reply` only, never into the state.
     Secrets {
@@ -263,9 +267,6 @@ fn publish(io: &Io<Network>, cache: &Cache, saved: &HashMap<String, OwnedObjectP
         s.gateway = d.gateway;
         s.mac_address = d.mac_address;
         s.access_points = d.access_points;
-        if d.connectivity != Connectivity::Full {
-            s.public_ip.clear();
-        }
         // A connect ends when its device settles.
         if let Some(ssid) = s.connecting.clone() {
             match d.wifi_outcome {
@@ -295,10 +296,11 @@ async fn load(conn: &Connection) -> zbus::Result<Cache> {
 async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let mut owner = dbus::owner_changes(&conn, DEST).await?;
-    let mut changes = dbus::properties_changed(&conn, ROOT, DEST).await?;
-    let settings_new = dbus::signals(&conn, SETTINGS, iface::SETTINGS, "NewConnection").await?;
-    let settings_gone = dbus::signals(&conn, SETTINGS, iface::SETTINGS, "ConnectionRemoved").await?;
-    let settings_updated = dbus::signals(&conn, SETTINGS, iface::CONNECTION, "Updated").await?;
+    let mut changes = dbus::properties_changed_from(&conn, DEST, ROOT, DEST).await?;
+    let settings_new = dbus::signals_from(&conn, DEST, SETTINGS, iface::SETTINGS, "NewConnection").await?;
+    let settings_gone =
+        dbus::signals_from(&conn, DEST, SETTINGS, iface::SETTINGS, "ConnectionRemoved").await?;
+    let settings_updated = dbus::signals_from(&conn, DEST, SETTINGS, iface::CONNECTION, "Updated").await?;
     let mut settings_changed = futures::stream::select(
         settings_new,
         futures::stream::select(settings_gone, settings_updated),
@@ -320,6 +322,8 @@ async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
             .modify(|s| s.status = Status::Unavailable("NetworkManager is not running".into()));
     }
     let mut scan_done: Option<tokio::time::Instant> = None;
+    let mut ip_wanted = false;
+    let mut route = Route::default();
     loop {
         tokio::select! {
             Some(up) = owner.next() => {
@@ -330,7 +334,13 @@ async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
                     publish(io, &cache, &known, &list);
                 } else {
                     cache = Cache::default();
-                    io.state.modify(|s| *s = State { status: Status::Unavailable("NetworkManager is not running".into()), ..Default::default() });
+                    // The plugins are files and a public key stays right: neither went with NM.
+                    io.state.modify(|s| *s = State {
+                        status: Status::Unavailable("NetworkManager is not running".into()),
+                        vpn_plugins: std::mem::take(&mut s.vpn_plugins),
+                        wireguard_keys: std::mem::take(&mut s.wireguard_keys),
+                        ..Default::default()
+                    });
                 }
             }
             Some(c) = changes.next() => {
@@ -362,19 +372,38 @@ async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
             Some(ip) = ip_rx.recv() => io.state.modify(|s| s.public_ip = ip),
             command = io.commands.recv() => {
                 let Some(command) = command else { return Ok(()) };
+                if let Command::WatchPublicIp(on) = command {
+                    ip_wanted = on;
+                    // ask anew: forget the answer and the tries already made
+                    route = Route::default();
+                }
                 if matches!(command, Command::Rescan) {
                     scan_done = Some(tokio::time::Instant::now() + Duration::from_secs(4));
                 }
                 command_(io, &conn, &cache, &known, &list, command).await;
             }
         }
-        // The public IP: fetched when connectivity becomes full or the connection changes.
+        // The public IP: fetched while it is shown, and again when the way out changes.
         let s = io.state.get();
-        let want = s.connectivity == Connectivity::Full && s.public_ip.is_empty();
-        if want && ip_task.as_ref().is_none_or(|t| t.is_finished()) {
+        let now = Route::of(&s);
+        if now != route {
+            route = now;
+            if let Some(t) = ip_task.take() {
+                t.abort();
+                let _ = t.await;
+            }
+            // an answer that was already on its way is about the old route
+            while ip_rx.try_recv().is_ok() {}
+            if !s.public_ip.is_empty() {
+                io.state.modify(|s| s.public_ip.clear());
+            }
+        }
+        let s = io.state.get();
+        if ip_wanted && ip_task.is_none() && s.connectivity == Connectivity::Full && s.public_ip.is_empty() {
             let tx = ip_tx.clone();
             ip_task = Some(tokio::spawn(async move {
-                loop {
+                // a few tries, further apart each time, then no more until something changes
+                for wait in [5, 15, 45, 135, 0] {
                     match public_ip::fetch().await {
                         Ok(ip) => {
                             let _ = tx.send(ip);
@@ -382,14 +411,36 @@ async fn watch(io: &mut Io<Network>) -> zbus::Result<()> {
                         }
                         Err(e) => tracing::debug!("network: public IP: {e}"),
                     }
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
                 }
             }));
-        } else if !want
-            && s.connectivity != Connectivity::Full
-            && let Some(t) = ip_task.take()
-        {
-            t.abort();
+        }
+    }
+}
+
+/// What the traffic's way out is made of: the public address may differ when any of it does.
+#[derive(Debug, Default, PartialEq)]
+struct Route {
+    online: bool,
+    interface: String,
+    address: String,
+    gateway: String,
+    active: Vec<String>,
+}
+
+impl Route {
+    fn of(s: &State) -> Route {
+        Route {
+            online: s.connectivity == Connectivity::Full,
+            interface: s.interface.clone(),
+            address: s.ip_address.clone(),
+            gateway: s.gateway.clone(),
+            active: s
+                .profiles
+                .iter()
+                .filter(|p| p.active)
+                .map(|p| p.uuid.clone())
+                .collect(),
         }
     }
 }
@@ -447,6 +498,8 @@ async fn command_(
                 fail(e);
             }
         }
+        // handled where the fetch runs
+        Command::WatchPublicIp(_) => {}
         Command::CancelPassword => io.state.modify(|s| s.asking_password = None),
         Command::Connect { ssid, password } => {
             let Some(dev) = wifi_dev else {
@@ -525,12 +578,20 @@ async fn command_(
                 s.saving = true;
                 s.error = None;
             });
+            let wifi = match &profile.kind {
+                profiles::Kind::Wifi { ssid, .. } => Some(ssid.clone()),
+                _ => None,
+            };
             let r = save(io, conn, list, *profile, *secrets).await;
             io.state.modify(|s| s.saving = false);
             match r {
                 Ok((path, uuid)) => {
                     io.state.modify(|s| s.saved = Some(uuid));
                     if activate {
+                        // so that a wrong password is asked for again, and a failure said
+                        if wifi.is_some() {
+                            io.state.modify(|s| s.connecting = wifi);
+                        }
                         activate_path(io, conn, cache, &path).await;
                     }
                 }
@@ -594,6 +655,7 @@ async fn command_(
             io.state.modify(|s| {
                 s.saving = true;
                 s.error = None;
+                s.notice = None;
             });
             let r = import(io, conn, &path).await;
             io.state.modify(|s| {
@@ -682,35 +744,14 @@ fn new_profile<'a>(ssid: &'a str, password: Option<&'a str>) -> Settings<'a> {
     s
 }
 
-/// Put a new PSK into a saved profile (the QML shell's `nmcli connection modify ... psk`).
+/// Put a new password into a saved profile (the QML shell's `nmcli connection modify`), where
+/// its security reads it, and keep the other secrets it stores.
 async fn update_psk(conn: &Connection, profile: &OwnedObjectPath, password: &str) -> zbus::Result<()> {
-    let r = conn
-        .call_method(
-            Some(DEST),
-            profile.as_str(),
-            Some(iface::CONNECTION),
-            "GetSettings",
-            &(),
-        )
-        .await?;
-    let mut settings: HashMap<String, HashMap<String, zbus::zvariant::OwnedValue>> =
-        r.body().deserialize()?;
-    let sec = settings.entry("802-11-wireless-security".into()).or_default();
-    sec.entry("key-mgmt".into())
-        .or_insert_with(|| zbus::zvariant::OwnedValue::try_from(Value::from("wpa-psk")).expect("str value"));
-    sec.insert(
-        "psk".into(),
-        zbus::zvariant::OwnedValue::try_from(Value::from(password)).expect("str value"),
-    );
-    // IPv6 addresses come back in a deprecated form NM refuses on Update; drop them.
-    if let Some(ip6) = settings.get_mut("ipv6") {
-        ip6.remove("addresses");
-        ip6.remove("routes");
-    }
-    if let Some(ip4) = settings.get_mut("ipv4") {
-        ip4.remove("addresses");
-        ip4.remove("routes");
-    }
+    let mut settings = get_settings(conn, profile.as_str()).await?;
+    profiles::set_password(&mut settings, password);
+    let stored = stored_secrets(conn, profile.as_str(), &settings).await?;
+    profiles::keep_secrets(&mut settings, stored);
+    profiles::drop_old_forms(&mut settings);
     conn.call_method(
         Some(DEST),
         profile.as_str(),
@@ -720,6 +761,48 @@ async fn update_psk(conn: &Connection, profile: &OwnedObjectPath, password: &str
     )
     .await
     .map(|_| ())
+}
+
+/// Whether an error says the secrets are there and not ours to read. Any other says there are
+/// none to keep.
+fn refused(e: &zbus::Error) -> bool {
+    let zbus::Error::MethodError(name, _, _) = e else {
+        return false;
+    };
+    ["AccessDenied", "PermissionDenied", "NotAuthorized"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
+/// Every secret NM stores for a Wi-Fi profile's settings, as it gives them.
+/// An error when NM refuses to say: the caller must not write the profile without them.
+async fn stored_secrets(
+    conn: &Connection,
+    path: &str,
+    settings: &profiles::Settings,
+) -> zbus::Result<profiles::Settings> {
+    let mut out = profiles::Settings::new();
+    for setting in profiles::WIFI_SECRETS {
+        if !settings.contains_key(setting) {
+            continue;
+        }
+        match conn
+            .call_method(
+                Some(DEST),
+                path,
+                Some(iface::CONNECTION),
+                "GetSecrets",
+                &(setting,),
+            )
+            .await
+            .and_then(|r| r.body().deserialize::<profiles::Settings>())
+        {
+            Ok(s) => out.extend(s),
+            Err(e) if refused(&e) => return Err(e),
+            Err(e) => tracing::debug!("network: secrets of {path}: {e}"),
+        }
+    }
+    Ok(out)
 }
 
 /// Save a profile (see [`Command::SaveProfile`]): its path and uuid.
@@ -786,9 +869,16 @@ async fn save(
         .await
         .map_err(|e| e.to_string())?;
     // An Update replaces everything: the stored secrets go back in unless replaced.
-    let stored = secrets_at(conn, path.as_str(), &old.kind).await;
+    let stored = secrets_at(conn, path.as_str(), &old.kind)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut merged = secrets.clone().or(&stored);
     let applied = profiles::apply(&mut settings, &profile, &merged);
+    // the ones Ley doesn't show (a phase 2 password, a PIN) too
+    let rest = stored_secrets(conn, path.as_str(), &settings)
+        .await
+        .map_err(|e| e.to_string())?;
+    profiles::keep_secrets(&mut settings, rest);
     merged.wipe();
     secrets.wipe();
     applied?;
@@ -804,8 +894,8 @@ async fn save(
     Ok((path, profile.uuid))
 }
 
-/// A profile's stored secrets; empty where NM has none or won't say.
-async fn secrets_at(conn: &Connection, path: &str, kind: &profiles::Kind) -> Secrets {
+/// A profile's stored secrets; empty where NM has none, an error where it refuses to say.
+async fn secrets_at(conn: &Connection, path: &str, kind: &profiles::Kind) -> zbus::Result<Secrets> {
     let mut out = Secrets::default();
     for setting in profiles::secret_settings(kind) {
         match conn
@@ -820,10 +910,11 @@ async fn secrets_at(conn: &Connection, path: &str, kind: &profiles::Kind) -> Sec
             .and_then(|r| r.body().deserialize::<profiles::Settings>())
         {
             Ok(s) => out = profiles::parse_secrets(&s).or(&out),
+            Err(e) if refused(&e) => return Err(e),
             Err(e) => tracing::debug!("network: secrets of {path}: {e}"),
         }
     }
-    out
+    Ok(out)
 }
 
 async fn secrets_of(conn: &Connection, list: &[Profile], uuid: &str) -> Result<Secrets, String> {
@@ -880,14 +971,36 @@ async fn activate_path(io: &Io<Network>, conn: &Connection, cache: &Cache, path:
     }
 }
 
+/// A VPN config's text: a few KiB (an .ovpn with inline certificates tens); refuse anything
+/// huge. One descriptor is looked at and read, opened without waiting on a pipe's writer.
+fn read_vpn_file(path: &std::path::Path) -> Result<zeroize::Zeroizing<String>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const LIMIT: u64 = 1 << 20;
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let refused = || format!("{} is not a VPN file", path.display());
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(fail)?;
+    if !file.metadata().map_err(fail)?.is_file() {
+        return Err(refused());
+    }
+    let mut text = zeroize::Zeroizing::new(String::new());
+    file.take(LIMIT + 1).read_to_string(&mut text).map_err(fail)?;
+    if text.len() as u64 > LIMIT {
+        return Err(refused());
+    }
+    Ok(text)
+}
+
 /// Import a VPN file; the new profile's uuid.
 async fn import(io: &Io<Network>, conn: &Connection, path: &std::path::Path) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // A VPN config is a few KiB (an .ovpn with inline certificates tens); refuse anything huge.
-    if !meta.is_file() || meta.len() > 1 << 20 {
-        return Err(format!("{} is not a VPN file", path.display()));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = path.to_owned();
+    let text = tokio::task::spawn_blocking(move || read_vpn_file(&file))
+        .await
+        .map_err(|e| e.to_string())??;
     let kind = vpn::guess_kind(path, &text);
     if kind != "wireguard" {
         return tokio::time::timeout(Duration::from_secs(30), vpn::nmcli_import(&kind, path))
@@ -914,6 +1027,13 @@ async fn import(io: &Io<Network>, conn: &Connection, path: &std::path::Path) -> 
     io.state.modify(|s| {
         s.wireguard_keys
             .insert(profile.uuid.clone(), imported.public_key.clone());
+        if !imported.ignored.is_empty() {
+            s.notice = Some(format!(
+                "imported {}, without: {}",
+                profile.id,
+                imported.ignored.join(", ")
+            ));
+        }
     });
     Ok(profile.uuid)
 }

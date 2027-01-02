@@ -269,6 +269,7 @@ fn fake_polkit_helper(home: &Path) -> std::io::Result<PathBuf> {
 read cookie
 if [ "$cookie" = broken ]; then exit 1; fi
 echo "$1 $cookie" >> '{log}'
+if [ "$cookie" = locked ]; then echo 'PAM_TEXT_INFO The account is locked'; echo FAILURE; exit 1; fi
 printf 'PAM_TEXT_INFO Hello\\040there\n'
 printf 'PAM_PROMPT_ECHO_OFF Password: \n'
 read answer || exit 1

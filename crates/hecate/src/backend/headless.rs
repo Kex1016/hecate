@@ -127,11 +127,19 @@ impl Headless {
         let output = Self::make_output(name, size);
         let wanted = hecate.config.outputs.get(name).and_then(|c| c.mode.clone());
         output.change_current_state(Some(Self::pick(size, wanted.as_deref())), None, None, None);
-        if hecate.config.outputs.get(name).and_then(|c| c.enable) == Some(false) {
-            return output;
+        let changed = self.keep_one_output(hecate);
+        if hecate.output_wanted(name) {
+            hecate.add_output(output.clone());
         }
-        hecate.add_output(output.clone());
+        if changed {
+            self.apply_output_config(hecate);
+        }
         output
+    }
+
+    pub fn keep_one_output(&self, hecate: &mut Hecate) -> bool {
+        let connected: Vec<String> = self.known.iter().map(|(n, _)| n.clone()).collect();
+        hecate.keep_one_output(&connected)
     }
 
     pub fn heads(&self, hecate: &Hecate) -> Vec<super::HeadInfo> {
@@ -157,16 +165,20 @@ impl Headless {
             self.targets.remove(name);
             self.frames.remove(name);
         }
+        if self.keep_one_output(hecate) {
+            self.apply_output_config(hecate);
+        }
         hecate.output_heads_dirty = true;
     }
 
     /// Enable/disable outputs and switch modes per the config.
     pub fn apply_output_config(&mut self, hecate: &mut Hecate) {
+        self.keep_one_output(hecate);
         for (name, size) in self.known.clone() {
             let cfg = hecate.config.outputs.get(&name).cloned().unwrap_or_default();
             // Mirrors too: lit, only not in the layout.
             let existing = hecate.output_named(&name);
-            match (existing, cfg.enable != Some(false)) {
+            match (existing, hecate.output_wanted(&name)) {
                 (Some(o), false) => {
                     hecate.remove_output(&o);
                     self.targets.remove(&name);

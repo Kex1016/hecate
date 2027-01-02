@@ -189,3 +189,26 @@ fn library_pages_take_the_catalogue_id_when_there_is_one() {
     let (_, more) = parse_library(&serde_json::json!({"data": full, "next": "x"}));
     assert!(more);
 }
+
+/// The token and a request with quotes in it, as curl's own config file syntax has them.
+#[test]
+fn a_request_goes_to_curl_on_stdin() {
+    let c = Client {
+        base: "http://localhost:1".into(),
+        token: "se\"cret".into(),
+    };
+    let input = curl_input(&c, "POST", "/x", Some(&json!({ "path": "/v1?a=\\b" })));
+    for line in [
+        r#"url = "http://localhost:1/x""#,
+        r#"header = "apptoken: se\"cret""#,
+        r#"data = "{\"path\":\"/v1?a=\\\\b\"}""#,
+        r#"write-out = "\n%{http_code}""#,
+    ] {
+        assert!(input.lines().any(|l| l == line), "{line}\n{input}");
+    }
+    let none = Client {
+        token: String::new(),
+        ..c
+    };
+    assert!(!curl_input(&none, "GET", "/x", None).contains("header"));
+}

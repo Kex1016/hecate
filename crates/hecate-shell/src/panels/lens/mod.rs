@@ -237,6 +237,8 @@ pub struct Lens {
     casts: Arc<casts::State>,
     recorder: Arc<recorder::State>,
     who: usize,
+    /// Which one that is: others come and go above it.
+    who_is: Option<Stop>,
     who_scroll: (f32, f32),
     // library
     items: Vec<Item>,
@@ -286,6 +288,19 @@ impl Lens {
         model::lookers(&marks, &self.recorder, now_unix(), Instant::now())
     }
 
+    /// The row in hand of `lookers`: the one that was chosen, wherever it is by now.
+    fn who_at(&self, lookers: &[Looker]) -> usize {
+        let chosen = self.who_is.as_ref();
+        let at = lookers.iter().position(|l| Some(&l.stop) == chosen);
+        at.unwrap_or(self.who.min(lookers.len().saturating_sub(1)))
+    }
+
+    /// Put the mark on row `at`, and keep it on that looker.
+    fn choose_who(&mut self, at: usize, ctx: &Ctx) {
+        self.who = at;
+        self.who_is = self.lookers(ctx).get(at).map(|l| l.stop.clone());
+    }
+
     fn sources(&self, ctx: &Ctx) -> Vec<Source> {
         model::sources(&ctx.compositor.outputs, &self.window)
     }
@@ -306,12 +321,12 @@ impl Lens {
             self.filter.clear();
             self.filtering = false;
             self.status = None;
-            self.who = 0;
             self.tile = 0;
             self.previews.clear();
             // what is running now, read at once: the watch below only sends changes
             self.casts = Lease::<Casts>::get().state();
             self.recorder = Lease::<Recorder>::get().state();
+            self.choose_who(0, ctx);
             self.saved_seen = self.recorder.saved.last().map(|s| s.path.clone());
             self.error_baseline = self.recorder.error.as_ref().map(|(n, _)| *n);
             // the screen the pointer is on is the one that is recorded unless said otherwise
@@ -427,8 +442,9 @@ impl Lens {
                 Task::none()
             }
             Section::Who => {
-                let n = self.lookers(ctx).len();
-                self.who = index(self.who as i32 + dx + dy, n);
+                let lookers = self.lookers(ctx);
+                let to = index(self.who_at(&lookers) as i32 + dx + dy, lookers.len());
+                self.choose_who(to, ctx);
                 self.ensure_visible(Section::Who)
             }
             Section::Library => {
@@ -649,7 +665,7 @@ impl Lens {
                 shell_call_args("settings", "open", &["recording"]);
                 self.close()
             }
-            Intent::StopOne => self.stop_looker(self.who, ctx),
+            Intent::StopOne => self.stop_looker(self.who_at(&self.lookers(ctx)), ctx),
             Intent::StopAll => self.stop_all(ctx),
             Intent::Show | Intent::Copy | Intent::Trash => self.act_on_item(intent, ctx),
             Intent::Filter => {
@@ -690,6 +706,10 @@ impl Lens {
                 }
                 _ => Decision::Nothing,
             };
+        }
+        // a field (clicked into, without `/`) or a button took it: no key of the list
+        if captured && !matches!(key, Key::Named(Named::Escape)) {
+            return Decision::Nothing;
         }
         let found = if self.picking.is_some() {
             // the window list: up and down, Enter picks, Escape goes back
@@ -927,7 +947,7 @@ impl Panel for Lens {
         match message {
             Message::Casts(s) => {
                 self.casts = s;
-                self.who = self.who.min(self.lookers(ctx).len().saturating_sub(1));
+                self.choose_who(self.who_at(&self.lookers(ctx)), ctx);
                 Task::none()
             }
             Message::Recorder(s) => {
@@ -954,11 +974,15 @@ impl Panel for Lens {
                 if !self.open {
                     return Task::none();
                 }
+                // a new file goes on top: the mark stays on the one it was on
+                let on = self.selected_item().map(|i| i.path);
                 let live: HashSet<&PathBuf> = items.iter().map(|i| &i.path).collect();
                 self.thumbs.retain(|p, _| live.contains(p));
                 self.items = items;
                 self.scanned = true;
-                self.tile = self.tile.min(self.items().len().saturating_sub(1));
+                let items = self.items();
+                let at = items.iter().position(|i| Some(&i.path) == on.as_ref());
+                self.tile = at.unwrap_or(self.tile.min(items.len().saturating_sub(1)));
                 self.load_thumbs()
             }
             Message::Thumb(path, handle) => {
@@ -1022,7 +1046,7 @@ impl Panel for Lens {
             }
             Message::Looker(i) => {
                 self.section = Section::Who;
-                self.who = i;
+                self.choose_who(i, ctx);
                 Task::none()
             }
             Message::Tile(i) => {
@@ -1039,7 +1063,10 @@ impl Panel for Lens {
                     Task::none()
                 }
             }
-            Message::Filter(text) => self.set_filter(text),
+            Message::Filter(text) => {
+                self.filtering = true;
+                self.set_filter(text)
+            }
             Message::Scrolled(section, offset, height) => {
                 match section {
                     Section::Who => self.who_scroll = (offset, height),

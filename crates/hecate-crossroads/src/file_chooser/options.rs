@@ -105,9 +105,24 @@ pub fn strip_mnemonic(label: &str) -> String {
     out
 }
 
+/// Longest text of the asking app on screen, in characters.
+const LONGEST: usize = 200;
+
+/// The asking app's words for the screen: one line, nothing that turns the text around, cut
+/// when it is longer than any real one.
+fn words(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(LONGEST)
+        .collect();
+    text.trim().to_owned()
+}
+
 pub fn filter_spec((name, rules): &Filter) -> FilterSpec {
     FilterSpec {
-        name: name.clone(),
+        name: words(name),
         rules: rules
             .iter()
             .filter(|(_, p)| !p.is_empty())
@@ -156,12 +171,12 @@ fn choice_spec((id, label, opts, initial): &Choice) -> ChoiceSpec {
     };
     ChoiceSpec {
         id: id.clone(),
-        label: label.clone(),
+        label: words(label),
         options: opts
             .iter()
             .map(|(id, label)| ChoiceOption {
                 id: id.clone(),
-                label: label.clone(),
+                label: words(label),
             })
             .collect(),
         value,
@@ -242,8 +257,10 @@ pub fn parse(
         app_id: app_id.to_owned(),
         app_name: crate::desktop::display_name(app_id),
         parent_window: parent_window.to_owned(),
-        title: title.to_owned(),
-        accept_label: strip_mnemonic(&get::<String>(options, "accept_label").unwrap_or_default()),
+        title: words(title),
+        accept_label: words(&strip_mnemonic(
+            &get::<String>(options, "accept_label").unwrap_or_default(),
+        )),
         modal: get::<bool>(options, "modal").unwrap_or(true),
         multiple: kind == Kind::Open && get::<bool>(options, "multiple").unwrap_or(false),
         directory: kind == Kind::SaveFiles
@@ -278,6 +295,28 @@ mod tests {
 
     fn ov<'a>(v: impl Into<Value<'a>>) -> OwnedValue {
         OwnedValue::try_from(v.into()).unwrap()
+    }
+
+    #[test]
+    fn the_words_of_the_asking_app_are_cleaned_and_cut() {
+        let mut o = HashMap::new();
+        o.insert("accept_label".to_string(), ov("\u{202e}_nepo\n"));
+        let odd = || "x\u{2066}y".to_string();
+        o.insert(
+            "filters".to_string(),
+            ov(vec![(odd(), vec![(0u32, "*".to_string())])]),
+        );
+        let choice: Choice = (odd(), odd(), vec![(odd(), odd())], odd());
+        o.insert("choices".to_string(), ov(vec![choice]));
+        let p = parse(Kind::Open, "", "", &"t\u{202e}".repeat(1000), &o);
+        assert_eq!(p.ask.accept_label, "nepo");
+        assert!(p.ask.title.starts_with("ttt") && p.ask.title.chars().count() <= 200);
+        assert_eq!(p.ask.filters[0].name, "xy");
+        let c = &p.ask.choices[0];
+        assert_eq!((c.label.as_str(), c.options[0].label.as_str()), ("xy", "xy"));
+        // what goes back to the app is what it sent
+        assert_eq!((c.id.clone(), c.value.clone()), (odd(), odd()));
+        assert_eq!(p.filters[0].0, odd());
     }
 
     #[test]

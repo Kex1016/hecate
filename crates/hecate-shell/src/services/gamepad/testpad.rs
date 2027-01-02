@@ -27,12 +27,18 @@ pub enum Model {
     X360,
     /// Steam's virtual pad, as Steam makes it for Proton games and Big Picture.
     SteamVirtual,
+    /// A HID pad with its right stick on `ABS_Z` and `ABS_RZ` (0 to 255, resting at 128) and no
+    /// `ABS_RX`, as many pads in DirectInput mode report.
+    DInput,
+    /// The same pad just plugged in: no report yet, so the kernel says 0 on every axis.
+    DInputFresh,
 }
 
 /// A uinput pad. Removed when dropped.
 pub struct TestPad {
     dev: VirtualDevice,
     node: PathBuf,
+    model: Model,
 }
 
 impl TestPad {
@@ -40,6 +46,7 @@ impl TestPad {
         let (name, vendor, product) = match model {
             Model::X360 => ("Microsoft X-Box 360 pad", 0x045e, 0x028e),
             Model::SteamVirtual => ("Microsoft X-Box 360 pad 0", 0x28de, 0x11ff),
+            Model::DInput | Model::DInputFresh => ("USB gamepad", 0x0079, 0x0006),
         };
         let mut keys = AttributeSet::<KeyCode>::new();
         for k in [
@@ -64,7 +71,8 @@ impl TestPad {
         let stick = AbsInfo::new(0, -32768, 32767, 16, 128, 0);
         let trigger = AbsInfo::new(0, 0, 255, 0, 0, 0);
         let hat = AbsInfo::new(0, -1, 1, 0, 0, 0);
-        for (code, info) in [
+        let centred = AbsInfo::new(128, 0, 255, 0, 15, 0);
+        let mut axes = vec![
             (AbsoluteAxisCode::ABS_X, stick),
             (AbsoluteAxisCode::ABS_Y, stick),
             (AbsoluteAxisCode::ABS_RX, stick),
@@ -73,7 +81,16 @@ impl TestPad {
             (AbsoluteAxisCode::ABS_RZ, trigger),
             (AbsoluteAxisCode::ABS_HAT0X, hat),
             (AbsoluteAxisCode::ABS_HAT0Y, hat),
-        ] {
+        ];
+        if matches!(model, Model::DInput | Model::DInputFresh) {
+            axes.retain(|(c, _)| *c != AbsoluteAxisCode::ABS_RX && *c != AbsoluteAxisCode::ABS_RY);
+            for (c, info) in &mut axes {
+                if *c == AbsoluteAxisCode::ABS_Z || *c == AbsoluteAxisCode::ABS_RZ {
+                    *info = if model == Model::DInput { centred } else { trigger };
+                }
+            }
+        }
+        for (code, info) in axes {
             b = b.with_absolute_axis(&UinputAbsSetup::new(code, info))?;
         }
         let mut dev = b.build()?;
@@ -91,7 +108,7 @@ impl TestPad {
             std::thread::sleep(Duration::from_millis(20));
         }
         let node = node.ok_or_else(|| io::Error::other("the uinput pad has no event node"))?;
-        Ok(TestPad { dev, node })
+        Ok(TestPad { dev, node, model })
     }
 
     /// `/dev/input/eventN`.
@@ -133,10 +150,23 @@ impl TestPad {
         self.dev.emit(&[ev])
     }
 
+    /// A `DInput` pad's first report: both axes of its resting right stick in one frame.
+    #[cfg(test)]
+    pub fn first_report(&mut self) -> io::Result<()> {
+        let at_rest = |c: AbsoluteAxisCode| InputEvent::new(EventType::ABSOLUTE.0, c.0, 128);
+        self.dev.emit(&[
+            at_rest(AbsoluteAxisCode::ABS_Z),
+            at_rest(AbsoluteAxisCode::ABS_RZ),
+        ])
+    }
+
     /// Sticks -1..1 (y down), triggers 0..1.
     pub fn axis(&mut self, a: Axis, value: f32) -> io::Result<()> {
         let stick = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0) as i32;
+        let byte = |v: f32| (128.0 + v.clamp(-1.0, 1.0) * 127.0) as i32;
         let (code, v) = match a {
+            Axis::RightX if self.model == Model::DInput => (AbsoluteAxisCode::ABS_Z, byte(value)),
+            Axis::RightY if self.model == Model::DInput => (AbsoluteAxisCode::ABS_RZ, byte(value)),
             Axis::LeftX => (AbsoluteAxisCode::ABS_X, stick(value)),
             Axis::LeftY => (AbsoluteAxisCode::ABS_Y, stick(value)),
             Axis::RightX => (AbsoluteAxisCode::ABS_RX, stick(value)),

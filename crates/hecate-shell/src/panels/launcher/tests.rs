@@ -257,6 +257,21 @@ fn the_card_in_hand_stays_when_a_copy_comes_in() {
     assert_eq!(hand(&l), "c");
 }
 
+/// The field sees a Delete first: one that took a character forgets no card.
+#[test]
+fn a_delete_in_what_was_typed_forgets_no_copy() {
+    let mut l = launcher();
+    let _ = l.show("v xy".into());
+    l.inputs.clips = vec!["2\txc".into(), "1\txb".into()];
+    let _ = l.update(Message::Input("x".into()), &ctx());
+    assert_eq!((l.mode(), hand(&l)), (Mode::Clipboard, "xc".into()));
+    press_key(&mut l, Named::Delete);
+    assert_eq!(hand(&l), "xc");
+    // with nothing left to take in the field it is the card's
+    press_key(&mut l, Named::Delete);
+    assert_eq!(hand(&l), "xb");
+}
+
 /// Every mode, on every screen, with nothing and with answers: it lays out and draws.
 #[test]
 fn every_mode_fits_every_screen() {
@@ -436,4 +451,13 @@ fn a_held_row_stays_itself_when_the_list_moves() {
             assert!(!did, "pressed {was:?}, did {got:?}");
         }
     }
+}
+
+#[test]
+fn a_files_address_says_every_character_of_its_name() {
+    assert_eq!(
+        file_url("/home/a/50% #1?.txt"),
+        "file:///home/a/50%25%20%231%3F.txt"
+    );
+    assert_eq!(file_url("/home/a/é-b_c.d~"), "file:///home/a/%C3%A9-b_c.d~");
 }

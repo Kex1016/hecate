@@ -559,20 +559,20 @@ mod heif {
     use super::*;
     use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma, TransferCharacteristics};
 
-    fn path_str(path: &Path) -> Result<&str, Error> {
-        path.to_str()
-            .ok_or_else(|| Error::Other("libheif needs a UTF-8 path".into()))
-    }
-
     fn context(path: &Path) -> Result<HeifContext<'static>, Error> {
-        // Non-UTF-8 paths are read into memory instead.
-        match path_str(path) {
-            Ok(p) => HeifContext::read_from_file(p).map_err(|e| Error::Other(e.to_string())),
-            Err(_) => {
-                let bytes: &'static [u8] = Box::leak(std::fs::read(path)?.into_boxed_slice());
-                HeifContext::read_from_bytes(bytes).map_err(|e| Error::Other(e.to_string()))
+        // libheif only takes UTF-8 paths; another name is reached through a descriptor, which
+        // libheif opens again and so needs no longer than this call.
+        let file;
+        let fd_path;
+        let name = match path.to_str() {
+            Some(p) => p,
+            None => {
+                file = std::fs::File::open(path)?;
+                fd_path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&file));
+                &fd_path
             }
-        }
+        };
+        HeifContext::read_from_file(name).map_err(|e| Error::Other(e.to_string()))
     }
 
     pub fn probe(path: &Path, p: &mut Probe) {

@@ -203,12 +203,14 @@ def build_message(hook_input, request_id, environ=None):
     slim.pop("tool_response", None)  # can be huge, and the shell has no use for it
     client = describe_client(environ)
     client["input_hash"] = input_hash(hook_input)
+    slim = shrink(slim)
     return {
         "v": VERSION,
         "type": "hook",
         "id": request_id,
         "reply": event == ANSWERED_EVENT,
-        "input": shrink(slim),
+        "input": slim,
+        "cut": slim.get("tool_input") != hook_input.get("tool_input"),
         "client": client,
     }
 

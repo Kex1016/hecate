@@ -2,6 +2,8 @@
 
 use serde_json::json;
 
+use iced::keyboard::key::Code;
+
 use super::logic::*;
 use super::*;
 use crate::panels::widgets::time::Local;
@@ -264,7 +266,7 @@ fn an_event_card_waits_for_the_press_then_proposes_and_edits() {
     assert_eq!(p.phase, Phase::Pending);
     assert_eq!(p.note(), "nothing sent yet");
     assert!(!p.surfaces(&ctx).is_empty());
-    let _ = p.update(Message::Ask, &ctx);
+    press(&mut p, Message::Ask, &ctx);
     assert_eq!(p.phase, Phase::Thinking);
     // an answer for an older card is dropped
     let _ = p.update(Message::Answer(p.run - 1, Ok("{}".into())), &ctx);
@@ -280,7 +282,12 @@ fn an_event_card_waits_for_the_press_then_proposes_and_edits() {
     let _ = p.update(Message::Field(2, "1999-01-01T00:00".into()), &ctx);
     assert!(p.invalid[2]);
     let _ = p.update(
-        Message::Key(Key::Named(Named::Escape), Modifiers::empty(), false),
+        Message::Key(
+            Key::Named(Named::Escape),
+            false,
+            Physical::Code(Code::Escape),
+            false,
+        ),
         &ctx,
     );
     assert_eq!(p.phase, Phase::Proposed);
@@ -295,7 +302,7 @@ fn errors_say_what_to_do() {
     let mut p = AppleCards::default();
     let _ = p.event(&Event::Enabled(true), &ctx);
     let _ = p.update(Message::Show(Kind::Free, "when am I free".into()), &ctx);
-    let _ = p.update(Message::Ask, &ctx);
+    press(&mut p, Message::Ask, &ctx);
     let _ = p.update(Message::Answer(p.run, Err("not authenticated".into())), &ctx);
     assert_eq!(p.phase, Phase::Error);
     assert!(p.message.contains("not logged in"));
@@ -386,4 +393,61 @@ fn route_takes_only_card_words_and_only_when_on() {
     assert!(route("dinner with kuro sat 8"));
     assert!(!route("what is a monad"));
     ON.store(false, Ordering::Relaxed);
+}
+
+const ENTER: Physical = Physical::Code(Code::Enter);
+
+fn enter(p: &mut AppleCards, ctx: &Ctx) {
+    let _ = p.update(Message::Key(Key::Named(Named::Enter), false, ENTER, false), ctx);
+}
+
+/// A press on a button of a card that has been up for a while.
+fn press(p: &mut AppleCards, message: Message, ctx: &Ctx) {
+    p.arm.backdate();
+    let _ = p.update(message, ctx);
+}
+
+const DINNER: &str =
+    r#"{"title": "dinner", "start": "2099-11-21T20:00", "end": "2099-11-21T22:00", "calendar": "local"}"#;
+
+/// The card comes up right after the launcher's Enter, and the proposal whenever the answer is there.
+#[test]
+fn enter_waits_for_the_card_and_again_for_the_proposal() {
+    let _switch = switch();
+    let ctx = ctx();
+    let mut p = AppleCards::default();
+    let _ = p.event(&Event::Enabled(true), &ctx);
+    let _ = p.update(Message::Show(Kind::Event, "dinner sat 8".into()), &ctx);
+    enter(&mut p, &ctx);
+    assert_eq!(p.phase, Phase::Pending, "the launcher's Enter sends nothing");
+    p.arm.backdate();
+    enter(&mut p, &ctx);
+    assert_eq!(p.phase, Phase::Pending, "nor do its repeats");
+    let _ = p.update(Message::KeyUp(ENTER), &ctx);
+    press(&mut p, Message::Ask, &ctx);
+    let _ = p.update(Message::Answer(p.run, Ok(DINNER.into())), &ctx);
+    enter(&mut p, &ctx);
+    assert_eq!(p.phase, Phase::Proposed, "nobody has read it yet");
+    let _ = p.update(Message::Add, &ctx);
+    assert_eq!(p.phase, Phase::Proposed, "nor has a click");
+    let _ = p.update(Message::KeyUp(ENTER), &ctx);
+    p.arm.backdate();
+    enter(&mut p, &ctx);
+    assert_eq!(p.phase, Phase::Adding, "read, and pressed anew");
+}
+
+#[test]
+fn a_field_marked_wrong_keeps_the_event_from_being_added() {
+    let _switch = switch();
+    let ctx = ctx();
+    let mut p = AppleCards::default();
+    let _ = p.event(&Event::Enabled(true), &ctx);
+    let _ = p.update(Message::Show(Kind::Event, "dinner sat 8".into()), &ctx);
+    press(&mut p, Message::Ask, &ctx);
+    let _ = p.update(Message::Answer(p.run, Ok(DINNER.into())), &ctx);
+    let _ = p.update(Message::Edit(true), &ctx);
+    let _ = p.update(Message::Field(1, "tomorow 10".into()), &ctx);
+    press(&mut p, Message::Add, &ctx);
+    assert_eq!(p.phase, Phase::Editing);
+    assert!(p.message.contains("start"), "{}", p.message);
 }

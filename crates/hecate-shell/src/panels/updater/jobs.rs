@@ -364,7 +364,7 @@ impl FwJob {
                 self.fraction = at;
             }
             None => {
-                self.lines.push(line);
+                self.lines.push(super::logic::said(&line));
                 if self.lines.len() > LINES {
                     self.lines.remove(0);
                 }

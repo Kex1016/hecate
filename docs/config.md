@@ -90,6 +90,7 @@ mode = "1920x1080@60"
 position = [0, 0]
 # mirror = "DP-1"              # show DP-1's picture instead of a desktop of its own (false: don't)
 # mirror_scaling = "fit"       # "fit" (whole, black bars) | "stretch"
+# enable = false               # off; the last connected monitor stays on whatever this says
 
 [output_state]
 enable = true                  # profiles per set of connected monitors, kept at runtime (the settings
@@ -242,6 +243,11 @@ show_when_locked = true        # keep drawing it under the lock screen (no input
                                # the shell's lock is its wallpaper layer seen through the lock.
                                # Drawn only where the lock screen has drawn: before that, and
                                # with no lock screen, the lock shows the blobs or black
+
+[[layer_rules]]
+match = { namespace = "^hecate-shell:polkit$" }
+no_input_method = true         # what is typed here never goes through an input method: for
+                               # password prompts
 
 [[layer_rules]]
 match = { namespace = "^hecate-shell:share$" }

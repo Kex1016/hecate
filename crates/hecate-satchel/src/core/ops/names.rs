@@ -92,6 +92,40 @@ pub fn free_on_disk(dir: &Path, name: &OsStr) -> PathBuf {
     }
 }
 
+/// A name as a person reads it: valid UTF-8 as it is, other bytes as `\\xNN`, control characters
+/// as `\\n`-style escapes, so a non-UTF-8 name still lists and can be told apart. Characters that
+/// turn the text around (`\\u{202e}`) are escaped too, or a name could pass for another; joiners
+/// and emoji selectors belong to real names and stay.
+pub fn shown(name: &OsStr) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(name.len());
+    for chunk in name.as_bytes().utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '\r' => out.push_str("\\r"),
+                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                    let _ = write!(out, "\\u{{{:x}}}", c as u32);
+                }
+                c if c.is_control() => {
+                    let _ = write!(out, "\\u{{{:x}}}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        for b in chunk.invalid() {
+            let _ = write!(out, "\\x{b:02x}");
+        }
+    }
+    out
+}
+
+/// What a path goes by in a title: its last name, or all of it without one.
+pub fn title(path: &Path) -> String {
+    shown(path.file_name().unwrap_or(path.as_os_str()))
+}
+
 /// Lexically normalised: `.` dropped, `..` applied (no symlinks resolved).
 pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();

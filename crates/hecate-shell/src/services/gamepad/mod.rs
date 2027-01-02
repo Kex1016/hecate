@@ -30,7 +30,7 @@ pub mod testpad;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -125,15 +125,79 @@ fn carried(
     handle: Handle<Gamepad>,
     rx: broadcast::Receiver<PadEvent>,
 ) -> impl Stream<Item = PadEvent> + Send + 'static {
-    futures::stream::unfold((handle, rx), |(handle, mut rx)| async move {
+    futures::stream::unfold((handle, Listener::new(rx)), |(handle, mut rx)| async move {
+        rx.next().await.map(|ev| (ev, (handle, rx)))
+    })
+}
+
+/// One subscriber's end, and what it has heard as down. A listener that fell behind may have
+/// missed a release, so it hears all of that let go first: nothing repeats or holds on what it
+/// didn't see.
+struct Listener {
+    rx: broadcast::Receiver<PadEvent>,
+    down: BTreeSet<(PadId, Button)>,
+    off_centre: BTreeSet<(PadId, Axis)>,
+    /// The releases still to be heard after a lag.
+    owed: VecDeque<PadEvent>,
+}
+
+impl Listener {
+    fn new(rx: broadcast::Receiver<PadEvent>) -> Listener {
+        Listener {
+            rx,
+            down: BTreeSet::new(),
+            off_centre: BTreeSet::new(),
+            owed: VecDeque::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Option<PadEvent> {
         loop {
-            match rx.recv().await {
-                Ok(ev) => return Some((ev, (handle, rx))),
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            if let Some(ev) = self.owed.pop_front() {
+                return Some(ev);
+            }
+            match self.rx.recv().await {
+                Ok(ev) => {
+                    match ev.input {
+                        Input::Pressed(b) => _ = self.down.insert((ev.pad, b)),
+                        Input::Released(b) => _ = self.down.remove(&(ev.pad, b)),
+                        Input::Axis(a, 0.0) => _ = self.off_centre.remove(&(ev.pad, a)),
+                        Input::Axis(a, _) => _ = self.off_centre.insert((ev.pad, a)),
+                    }
+                    return Some(ev);
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let at = Instant::now();
+                    let buttons = std::mem::take(&mut self.down);
+                    let axes = std::mem::take(&mut self.off_centre);
+                    self.owed.extend(buttons.into_iter().map(|(pad, b)| PadEvent {
+                        pad,
+                        input: Input::Released(b),
+                        at,
+                    }));
+                    self.owed.extend(axes.into_iter().map(|(pad, a)| PadEvent {
+                        pad,
+                        input: Input::Axis(a, 0.0),
+                        at,
+                    }));
+                }
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
-    })
+    }
+}
+
+/// While a game has the pad, input asks for an owner check no more often than this: every
+/// stick report of the game being played comes through here, and a check reads all of `/proc`.
+const GAME_CHECK: Duration = Duration::from_millis(250);
+
+/// Whether input that would wake gamepad mode runs a check now.
+fn check_for_input(mode: Mode, last: Option<Instant>, now: Instant) -> bool {
+    match mode {
+        Mode::Pad => false,
+        Mode::Desktop => true,
+        Mode::Game => last.is_none_or(|t| now.saturating_duration_since(t) >= GAME_CHECK),
+    }
 }
 
 /// The pad for the lock and the login screen while they have the session locked, so somebody
@@ -392,6 +456,8 @@ struct Run {
     /// [`evdev::given_back`] as last seen.
     given_back: u64,
     lock_pad: LockPad,
+    /// When input last ran an owner check.
+    input_check: Option<Instant>,
 }
 
 impl Run {
@@ -412,6 +478,7 @@ impl Run {
             filter: filter::Filter::default(),
             given_back: evdev::given_back(),
             lock_pad: LockPad::default(),
+            input_check: None,
         };
         r.filter.configure(&r.config.gamepad, Instant::now());
         r.route.set_dead_zone(r.config.gamepad.deadzone as f32);
@@ -661,10 +728,12 @@ impl Run {
             _ => Vec::new(),
         };
         self.deliver(passed);
+        let now = Instant::now();
         if self.config.gamepad.enable
-            && self.switch.mode() != Mode::Pad
             && seen.is_some_and(|i| wakes(&i, deadzone))
+            && check_for_input(self.switch.mode(), self.input_check, now)
         {
+            self.input_check = Some(now);
             // A fresh check: a game may have opened the pad since the last one.
             let owner = self.recheck();
             let changed = self.switch.pad_input(&owner);

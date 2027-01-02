@@ -30,7 +30,7 @@ pub fn decode_key(key: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = Vec::with_capacity(33);
-    for chunk in key.chunks(4) {
+    for (i, chunk) in key.chunks(4).enumerate() {
         let mut n = 0u32;
         let mut pad = 0;
         for &c in chunk {
@@ -43,6 +43,10 @@ pub fn decode_key(key: &str) -> Option<[u8; 32]> {
                 _ => B64.iter().position(|&b| b == c)? as u32,
             };
             n = (n << 6) | v;
+        }
+        // padding ends the last group, and a group holds at least one byte
+        if pad > 2 || (pad > 0 && i != 10) {
+            return None;
         }
         out.extend_from_slice(&n.to_be_bytes()[1..4 - pad]);
     }
@@ -60,10 +64,9 @@ pub fn check_key(key: &str) -> Result<(), String> {
 
 fn short(key: &str) -> String {
     let k = key.trim();
-    if k.len() > 8 {
-        format!("{}…", &k[..8])
-    } else {
-        k.to_owned()
+    match k.char_indices().nth(8) {
+        Some((end, _)) => format!("{}…", &k[..end]),
+        None => k.to_owned(),
     }
 }
 
@@ -94,6 +97,8 @@ pub struct Imported {
     pub secrets: Secrets,
     /// The public key of the private key in the file.
     pub public_key: String,
+    /// What the file says that the profile doesn't do (`postup`, `table`...).
+    pub ignored: Vec<String>,
 }
 
 /// An interface name from a file name: at most 15 of `[A-Za-z0-9_.-]`.
@@ -127,6 +132,7 @@ pub fn parse_conf(name: &str, text: &str) -> Result<Imported, String> {
     let mut dns: Vec<String> = vec![];
     let mut peers: Vec<WgPeer> = vec![];
     let mut preshared = BTreeMap::new();
+    let mut ignored = std::collections::BTreeSet::new();
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -188,6 +194,7 @@ pub fn parse_conf(name: &str, text: &str) -> Result<Imported, String> {
                 "table" | "preup" | "postup" | "predown" | "postdown" | "saveconfig" | "fwmark",
             ) => {
                 tracing::info!("wireguard import: {key} is ignored (NetworkManager has no such setting)");
+                ignored.insert(key.to_owned());
             }
             ("peer", k) => {
                 let p = peers.last_mut().expect("in a peer section");
@@ -229,7 +236,10 @@ pub fn parse_conf(name: &str, text: &str) -> Result<Imported, String> {
             Ok(std::net::IpAddr::V4(_)) => v4.dns.push(d),
             Ok(std::net::IpAddr::V6(_)) => v6.dns.push(d),
             // wg-quick takes search domains here too; NM keeps them elsewhere.
-            Err(_) => tracing::info!("wireguard import: DNS search domain {d} is ignored"),
+            Err(_) => {
+                tracing::info!("wireguard import: DNS search domain {d} is ignored");
+                ignored.insert("DNS search domains".to_owned());
+            }
         }
     }
     let public_key = public_key(&private).ok_or("bad PrivateKey")?;
@@ -238,6 +248,7 @@ pub fn parse_conf(name: &str, text: &str) -> Result<Imported, String> {
         .map(|(i, k)| (peers[i].public_key.clone(), k))
         .collect();
     Ok(Imported {
+        ignored: ignored.into_iter().collect(),
         profile: Profile {
             id: name.to_owned(),
             interface: interface_name(name),
@@ -267,6 +278,29 @@ pub fn looks_like_conf(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_file_says_and_the_profile_does_not_is_listed() {
+        let key = base64(&[7u8; 32]);
+        let text = format!(
+            "[Interface]\nPrivateKey = {key}\nPostUp = true\nTable = off\nDNS = 10.0.0.1, corp.example\n\n[Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0\n"
+        );
+        let ignored = parse_conf("work", &text).unwrap().ignored;
+        assert_eq!(ignored, ["DNS search domains", "postup", "table"]);
+    }
+
+    #[test]
+    fn a_misplaced_padding_is_not_a_key() {
+        for key in [
+            "A".repeat(40) + "====",
+            "AAAA====".to_owned() + &"A".repeat(35) + "=",
+            "é".repeat(22),
+        ] {
+            assert!(check_key(&key).is_err(), "{key}");
+        }
+        // 44 bytes whose eighth is inside a character
+        assert!(check_key(&("abcdefg".to_owned() + &"é".repeat(18) + "=")).is_err());
+    }
 
     // RFC 7748's test vector (Alice).
     const ALICE_PRIVATE: &str = "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=";

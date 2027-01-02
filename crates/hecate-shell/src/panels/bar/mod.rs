@@ -167,6 +167,10 @@ pub enum Message {
     SetVolume(audio::Target, f32),
     Transport(mpris::Command),
     MenuClick(String, i32),
+    /// Show an entry's submenu in place of the menu.
+    MenuInto(String, i32),
+    /// Back to the menu it is in.
+    MenuBack,
     Done,
     // the pad bar (plan part 5)
     Gamepad(Arc<gamepad::State>),
@@ -208,6 +212,8 @@ pub struct Bar {
     hovered: Option<(Option<String>, Seg)>,
     popup_hovered: bool,
     popup: Option<Open>,
+    /// The entries whose submenus the tray menu is in, outermost first.
+    submenus: Vec<i32>,
     hover_gen: u64,
     spell_gen: u64,
     /// Service handles held for commands (the subscriptions hold their own).
@@ -264,6 +270,7 @@ impl Default for Bar {
             hovered: None,
             popup_hovered: false,
             popup: None,
+            submenus: Vec::new(),
             hover_gen: 0,
             spell_gen: 0,
             handles: None,
@@ -542,6 +549,9 @@ fn screen_width(output: &Option<String>, ctx: &Ctx) -> Option<f32> {
     let logical = ctx.compositor.outputs.get(output.as_ref()?)?.logical.as_ref()?;
     Some(haiiro_iced::access::px(logical.width as f32))
 }
+
+/// A tray menu's row.
+const MENU_ROW: f32 = 26.;
 
 /// How high a menu under the bar of `output` can be.
 fn menu_room(output: &Option<String>, ctx: &Ctx) -> f32 {
@@ -1065,14 +1075,10 @@ impl Bar {
             Seg::Media => (360., lines(3) + 36. + 40. + 52.),
             Seg::Tray(_) => (260., lines(3)),
             Seg::Menu(key) => {
-                let n = self
-                    .tray
-                    .menus
-                    .get(key)
-                    .map(|m| m.entries.iter().filter(|e| e.visible).count())
-                    .unwrap_or(1)
-                    .max(1);
-                (260., n as f32 * 26.)
+                let (within, entries) = self.tray_menu(key);
+                let n = entries.iter().filter(|e| e.visible).count() + usize::from(within);
+                let room = (menu_room(&open.output, ctx) - 40.).max(MENU_ROW);
+                (260., (n.max(1) as f32 * MENU_ROW).min(room))
             }
             Seg::Kbd => {
                 let n = self.layouts.as_ref().map(|l| l.names.len()).unwrap_or(1).max(1);
@@ -1281,36 +1287,46 @@ impl Bar {
                         }
                     })
                     .unwrap_or_default();
-                let rows: Vec<Element<'a, Message>> = self
-                    .tray
-                    .menus
-                    .get(key)
-                    .map(|m| {
-                        m.entries
-                            .iter()
-                            .filter(|e| e.visible)
-                            .map(|e| {
-                                if e.separator {
-                                    haiiro_iced::list::hr()
-                                } else {
-                                    let mut r = ListRow::new(e.label.clone()).disabled(!e.enabled);
-                                    if e.toggled == Some(true) {
-                                        r = r.marker("✓", Ink::Foam);
-                                    }
-                                    if e.submenu {
-                                        r = r.meta("»");
-                                    }
-                                    if e.enabled && !e.submenu {
-                                        r = r.on_press(Message::MenuClick(key.clone(), e.id));
-                                    }
-                                    r.into()
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let (within, entries) = self.tray_menu(key);
+                let back = within.then(|| {
+                    ListRow::new("back")
+                        .marker("«", Ink::Muted)
+                        .on_press(Message::MenuBack)
+                        .into()
+                });
+                let entry = |e: &tray_svc::menu::Entry| {
+                    if e.separator {
+                        return haiiro_iced::list::hr();
+                    }
+                    let mut r = ListRow::new(e.label.clone()).disabled(!e.enabled);
+                    if e.toggled == Some(true) {
+                        r = r.marker("✓", Ink::Foam);
+                    }
+                    if e.submenu {
+                        r = r.meta("»");
+                    }
+                    if e.enabled {
+                        r = r.on_press(if e.submenu {
+                            Message::MenuInto(key.clone(), e.id)
+                        } else {
+                            Message::MenuClick(key.clone(), e.id)
+                        });
+                    }
+                    r.into()
+                };
+                let rows: Vec<Element<'a, Message>> = back
+                    .into_iter()
+                    .chain(entries.iter().filter(|e| e.visible).map(entry))
+                    .collect();
+                let (_, h) = self.popup_size(open, ctx);
                 let body: Element<'a, Message> = if rows.is_empty() {
                     text(Role::Body, "…").ink(Ink::Muted).into()
+                } else if rows.len() as f32 * MENU_ROW > h - 40. {
+                    haiiro_iced::scroll(
+                        Column::with_children(rows).padding(iced::Padding::default().right(12.)),
+                    )
+                    .height(h - 40.)
+                    .into()
                 } else {
                     Column::with_children(rows).into()
                 };
@@ -1690,8 +1706,23 @@ impl Bar {
         })
     }
 
+    /// What the open tray menu shows: whether it is a submenu, and its entries. An app can take
+    /// an entry out while its submenu is open; the menu it was in shows then.
+    fn tray_menu(&self, key: &str) -> (bool, &[tray_svc::menu::Entry]) {
+        let mut shown = self.tray.menus.get(key).map_or(&[][..], |m| &m.entries);
+        let mut within = false;
+        for id in &self.submenus {
+            let Some(e) = shown.iter().find(|e| e.id == *id && e.submenu) else {
+                break;
+            };
+            (within, shown) = (true, &e.children);
+        }
+        (within, shown)
+    }
+
     fn close_popup(&mut self) {
         self.hover_gen += 1;
+        self.submenus.clear();
         self.quitting = None;
         if let Some(Open {
             seg: Seg::Menu(key), ..
@@ -1722,6 +1753,7 @@ impl Bar {
                 })
             );
         self.bars = Default::default();
+        self.submenus.clear();
         self.popup = Some(Open { output, seg, x });
         if first_battery {
             return Task::perform(widget_sources::profiles(), Message::Profiles);
@@ -2217,6 +2249,15 @@ impl Panel for Bar {
                 self.handles().tray.send(tray_svc::Command::MenuClick { key, id });
                 self.close_popup();
             }
+            Message::MenuInto(key, id) => {
+                self.submenus.push(id);
+                self.handles()
+                    .tray
+                    .send(tray_svc::Command::MenuAboutToShow { key, id });
+            }
+            Message::MenuBack => {
+                self.submenus.pop();
+            }
             Message::Done => {}
         }
         Task::none()
@@ -2516,7 +2557,7 @@ impl Bar {
                 hecate_action(serde_json::json!({ "switch_keyboard_layout": "next" }))
             }
             (Seg::Tray(key), b) => {
-                let x = self.pointer.values().next().copied().unwrap_or(0.) as i32;
+                let x = self.pointer.get(&output).copied().unwrap_or(0.) as i32;
                 let has_menu = self.tray.item(&key).is_some_and(|i| i.menu.is_some());
                 let menu_only = self.tray.item(&key).is_some_and(|i| i.item_is_menu);
                 match b {

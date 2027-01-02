@@ -522,3 +522,69 @@ fn empty_workspaces_make_room_for_the_window_list() {
     assert_eq!(left(71.), [1, 2], "3 is empty");
     assert_eq!(left(0.), [1, 2], "the others stay whatever the room");
 }
+
+fn entry(id: i32) -> tray_svc::menu::Entry {
+    tray_svc::menu::Entry {
+        id,
+        label: format!("entry {id}"),
+        enabled: true,
+        visible: true,
+        ..Default::default()
+    }
+}
+
+/// A bar with the menu of a tray item open on a screen 1080 high.
+fn with_menu(entries: Vec<tray_svc::menu::Entry>) -> (Bar, Ctx) {
+    let mut ctx = Ctx::new(Default::default());
+    let screen = serde_json::from_value(json!({
+        "name": "DP-1", "make": "", "model": "", "serial": null, "physical_size": null,
+        "modes": [], "current_mode": null, "is_custom_mode": false, "vrr_supported": false,
+        "vrr_enabled": false, "is_focused": true,
+        "logical": { "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "transform": "Normal" },
+    }))
+    .unwrap();
+    ctx.compositor.outputs.insert("DP-1".into(), screen);
+    let bar = Bar {
+        tray: Arc::new(tray_svc::State {
+            menus: [("app".to_owned(), tray_svc::menu::Menu { revision: 1, entries })].into(),
+            ..Default::default()
+        }),
+        popup: Some(Open {
+            output: Some("DP-1".into()),
+            seg: Seg::Menu("app".into()),
+            x: 100.,
+        }),
+        ..Default::default()
+    };
+    (bar, ctx)
+}
+
+#[test]
+fn a_long_tray_menu_stays_on_the_screen() {
+    let (bar, ctx) = with_menu((0..3).map(entry).collect());
+    let (_, h) = bar.popup_size(bar.popup.as_ref().unwrap(), &ctx);
+    assert_eq!(h, 3. * 26. + 40.);
+    let (bar, ctx) = with_menu((0..5000).map(entry).collect());
+    let (_, h) = bar.popup_size(bar.popup.as_ref().unwrap(), &ctx);
+    assert!(h <= 1080. - HEIGHT as f32, "{h}");
+}
+
+#[test]
+fn a_tray_submenu_opens_in_place() {
+    let mut more = entry(7);
+    more.submenu = true;
+    more.children = (70..75).map(entry).collect();
+    let (mut bar, ctx) = with_menu(vec![entry(1), more]);
+    let shown = |bar: &Bar| -> Vec<i32> { bar.tray_menu("app").1.iter().map(|e| e.id).collect() };
+    assert_eq!(shown(&bar), [1, 7]);
+    bar.submenus.push(7);
+    assert_eq!(shown(&bar), [70, 71, 72, 73, 74]);
+    let (_, h) = bar.popup_size(bar.popup.as_ref().unwrap(), &ctx);
+    assert_eq!(h, 6. * 26. + 40., "with a way back");
+    let _ = bar.update(Message::MenuBack, &ctx);
+    assert_eq!(shown(&bar), [1, 7]);
+    // the app takes the entry away while its submenu is open
+    bar.submenus.push(7);
+    bar.tray = with_menu(vec![entry(1)]).0.tray;
+    assert_eq!(shown(&bar), [1]);
+}

@@ -4,7 +4,7 @@
 //!
 //! The battery warnings of `Battery.qml` (low, critical, full, automatic suspend) are
 //! [`alerts`]: plain rules on two readings. With [`Command::Alerts`] on, the service fires them
-//! itself (a notification over D-Bus, suspend through logind); it is off by default so the QML
+//! itself (a notification over D-Bus, suspend behind the lock); it is off by default so the QML
 //! shell's `Battery.qml` and this never both warn. Whoever switches the battery UI to native
 //! turns it on.
 //!
@@ -21,6 +21,8 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 use super::dbus;
 use super::hub::{Backoff, Io, Service, Status, bus};
 use super::value::{self, Props, PropsExt};
+use crate::config::Config;
+use crate::panels::lock::sleep;
 
 const DEST: &str = "org.freedesktop.UPower";
 const PATH: &str = "/org/freedesktop/UPower";
@@ -554,11 +556,12 @@ fn publish(io: &Io<UPower>, k: &Known) {
 async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
     let conn = bus::system().await?;
     let mut owner = dbus::owner_changes(&conn, DEST).await?;
-    let mut changes = dbus::properties_changed(&conn, PATH, IFACE).await?;
-    let mut added = dbus::signals(&conn, PATH, IFACE, "DeviceAdded").await?;
-    let mut removed = dbus::signals(&conn, PATH, IFACE, "DeviceRemoved").await?;
+    // One stream, so a device taken away and given back is not seen the other way round.
+    let mut signals = dbus::all_signals(&conn, DEST, PATH).await?;
 
+    // Its own process, under UPower's path.
     let mut profiles_owner = dbus::owner_changes(&conn, PROFILES).await?;
+    let mut profile_changes = dbus::properties_changed_from(&conn, PROFILES, PROFILES_PATH, PROFILES).await?;
 
     let mut known = Known::default();
     let now = profiles(&conn).await;
@@ -593,36 +596,41 @@ async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
                 let now = if up { profiles(&conn).await } else { None };
                 io.state.modify(|s| s.profiles = now);
             }
-            Some(c) = changes.next() => {
-                if c.iface == PROFILES {
-                    io.state.modify(|s| {
-                        if let Some(p) = &mut s.profiles {
-                            p.merge(&c.changed);
+            Some(c) = profile_changes.next() => io.state.modify(|s| {
+                if let Some(p) = &mut s.profiles {
+                    p.merge(&c.changed);
+                }
+            }),
+            Some(m) = signals.next() => {
+                let header = m.header();
+                let member = header.member().map(|n| n.as_str()).unwrap_or_default();
+                match (header.interface().map(|i| i.as_str()).unwrap_or_default(), member) {
+                    ("org.freedesktop.DBus.Properties", "PropertiesChanged") => {
+                        let Some(c) = dbus::prop_change(&m) else { continue };
+                        if c.iface == DEVICE {
+                            if let Some(d) = known.devices.get_mut(c.path.as_str()) {
+                                d.merge(&c.changed);
+                            }
+                        } else if c.iface == IFACE {
+                            known.merge(&c.changed);
                         }
-                    });
-                    continue;
-                }
-                if c.iface == DEVICE {
-                    if let Some(d) = known.devices.get_mut(c.path.as_str()) {
-                        d.merge(&c.changed);
+                        publish(io, &known);
                     }
-                } else if c.iface == IFACE {
-                    known.merge(&c.changed);
-                }
-                publish(io, &known);
-            }
-            Some(m) = added.next() => {
-                if let Ok(p) = m.body().deserialize::<OwnedObjectPath>()
-                    && let Ok(d) = device(&conn, p.as_str()).await
-                {
-                    known.devices.insert(p.to_string(), d);
-                    publish(io, &known);
-                }
-            }
-            Some(m) = removed.next() => {
-                if let Ok(p) = m.body().deserialize::<OwnedObjectPath>() {
-                    known.devices.remove(p.as_str());
-                    publish(io, &known);
+                    (IFACE, "DeviceAdded") => {
+                        if let Ok(p) = m.body().deserialize::<OwnedObjectPath>()
+                            && let Ok(d) = device(&conn, p.as_str()).await
+                        {
+                            known.devices.insert(p.to_string(), d);
+                            publish(io, &known);
+                        }
+                    }
+                    (IFACE, "DeviceRemoved") => {
+                        if let Ok(p) = m.body().deserialize::<OwnedObjectPath>() {
+                            known.devices.remove(p.as_str());
+                            publish(io, &known);
+                        }
+                    }
+                    _ => {}
                 }
             }
             command = io.commands.recv() => {
@@ -661,17 +669,18 @@ async fn watch(io: &mut Io<UPower>) -> zbus::Result<()> {
         if state.alerts
             && let Some(now) = &reading
         {
-            let battery = io.config.borrow().battery.clone();
-            for alert in alerts::crossed(last.as_ref(), now, &battery) {
-                fire(alert, &battery).await;
+            let config = io.config.borrow().clone();
+            for alert in alerts::crossed(last.as_ref(), now, &config.battery) {
+                fire(alert, &config, sleep::suspend).await;
             }
         }
         last = reading;
     }
 }
 
-/// Send the warning `Battery.qml` sent (and suspend for [`alerts::Alert::Suspend`]).
-async fn fire(alert: alerts::Alert, c: &crate::config::schema::Battery) {
+/// Send the warning `Battery.qml` sent. For [`alerts::Alert::Suspend`], `suspend` like the
+/// shell's other ways to sleep: behind the lock.
+async fn fire(alert: alerts::Alert, c: &Config, suspend: fn(sleep::Verb, bool)) {
     use alerts::Alert::*;
     let (summary, body, critical) = match alert {
         Low => (
@@ -681,7 +690,10 @@ async fn fire(alert: alerts::Alert, c: &crate::config::schema::Battery) {
         ),
         Critical => (
             "Critically low battery".to_owned(),
-            format!("Please charge!\nAutomatic suspend triggers at {}%", c.suspend),
+            format!(
+                "Please charge!\nAutomatic suspend triggers at {}%",
+                c.battery.suspend
+            ),
             true,
         ),
         Full => (
@@ -690,9 +702,7 @@ async fn fire(alert: alerts::Alert, c: &crate::config::schema::Battery) {
             false,
         ),
         Suspend => {
-            if let Err(e) = super::login::suspend().await {
-                tracing::warn!("upower: suspend: {e}");
-            }
+            suspend(sleep::Verb::Suspend, sleep::lock_before_sleep(c));
             return;
         }
         PluggedIn | Unplugged => return,

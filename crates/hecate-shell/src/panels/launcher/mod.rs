@@ -9,6 +9,7 @@
 
 pub mod apps;
 mod art;
+mod calc;
 mod deck;
 pub mod matching;
 pub mod pad;
@@ -31,6 +32,7 @@ use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKe
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::pad as pp;
+use crate::panels::quick::support;
 use apps::App;
 use haiiro_iced::pad as kit;
 use matching::Mode;
@@ -43,6 +45,10 @@ pub const FIELD: &str = "launcher-field";
 pub const LIST: &str = "launcher-list";
 /// A copied picture on its card is decoded to at most this many pixels.
 const THUMB: (u32, u32) = (320, 320);
+/// `trans` asks a server.
+const TRANSLATE_LIMIT: Duration = Duration::from_secs(30);
+/// The file search stops itself after 3 s.
+const FILES_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -119,7 +125,8 @@ pub struct Launcher {
     inputs: Inputs,
     /// Bumped on every query change: a slow answer for an old query is dropped.
     generation: u64,
-    /// The field just took an edit (Backspace then removed a character, not the mode).
+    /// The field just took an edit (Backspace or Delete then removed a character, not the mode
+    /// or a card).
     edited: bool,
     /// The emoji's scroll offset and height, to keep the chosen one in view.
     scroll: (f32, f32),
@@ -250,7 +257,9 @@ impl Launcher {
         let mut tasks = vec![];
         let wants_math = mode == Mode::Calc || (mode == Mode::Search && matching::looks_like_math(&t));
         if wants_math && !t.is_empty() && self.inputs.math.as_ref().is_none_or(|(f, _)| *f != t) {
-            tasks.push(Task::perform(qalc(t.clone()), |(e, r)| Message::Math(e, r)));
+            tasks.push(Task::perform(calc::result(t.clone()), |(e, r)| {
+                Message::Math(e, r)
+            }));
         }
         if mode == Mode::Translate
             && !t.is_empty()
@@ -515,7 +524,7 @@ impl Launcher {
                 }
             }
             Act::Run(t) if t.starts_with("sudo ") => apps::in_terminal(terminal, t),
-            Act::Run(t) | Act::Sh(t) => apps::sh(t),
+            Act::Run(t) | Act::Sh(t) => apps::user_sh(t),
             Act::Terminal(t) => apps::in_terminal(terminal, t),
             Act::Copy(t) => common::copy_text(t),
             Act::Clip(entry) => {
@@ -541,7 +550,7 @@ impl Launcher {
             Act::Url(url) => apps::open(url),
             Act::File(path) => {
                 let home = std::env::var("HOME").unwrap_or_default();
-                apps::open(&format!("file://{home}/{path}"));
+                apps::open(&file_url(&format!("{home}/{path}")));
             }
             Act::Claude(t) => apps::spawn(&[
                 "hecate-shell".into(),
@@ -600,18 +609,21 @@ impl Launcher {
                     Task::none()
                 }
             }
-            Key::Named(Named::Delete) if self.mode() == Mode::Clipboard => match current.map(|r| r.act) {
-                Some(Act::Clip(entry)) => {
-                    if let Some(id) = sources::clip_number_id(&entry) {
-                        // the next one takes its place in hand
-                        let next = flat.get(now + 1).or(now.checked_sub(1).and_then(|i| flat.get(i)));
-                        self.chosen = next.map(|(_, r)| r.key.clone());
-                        send_clip(crate::services::clipboard::Command::Delete(id));
+            // one that took a character from the field is no Delete for the cards
+            Key::Named(Named::Delete) if self.mode() == Mode::Clipboard && !edited => {
+                match current.map(|r| r.act) {
+                    Some(Act::Clip(entry)) => {
+                        if let Some(id) = sources::clip_number_id(&entry) {
+                            // the next one takes its place in hand
+                            let next = flat.get(now + 1).or(now.checked_sub(1).and_then(|i| flat.get(i)));
+                            self.chosen = next.map(|(_, r)| r.key.clone());
+                            send_clip(crate::services::clipboard::Command::Delete(id));
+                        }
+                        Task::none()
                     }
-                    Task::none()
+                    _ => Task::none(),
                 }
-                _ => Task::none(),
-            },
+            }
             _ if captured => Task::none(),
             // The field missed its focus (its surface came up after the last try): it takes
             // the key that slipped past it, and the focus.
@@ -819,7 +831,7 @@ impl Launcher {
                 let source = self.text().trim().to_owned();
                 self.inputs.translating = true;
                 let argv = translate_argv(ctx, &source);
-                Task::perform(output(argv), move |out| {
+                Task::perform(output(argv, TRANSLATE_LIMIT), move |out| {
                     Message::Translated(source.clone(), out.trim().to_owned())
                 })
             }
@@ -892,31 +904,16 @@ fn later(delay: Duration, msg: Message) -> Task<Message> {
     Task::perform(common::sleep(delay), move |_| msg.clone())
 }
 
-/// A command's stdout, or empty.
-async fn output(argv: Vec<String>) -> String {
-    let fut = async move {
-        let (program, args) = argv.split_first()?;
-        let out = tokio::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .ok()?;
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+/// A command's stdout, or empty. After `limit` it is ended.
+async fn output(argv: Vec<String>, limit: Duration) -> String {
+    let Some((program, args)) = argv.split_first() else {
+        return String::new();
     };
-    crate::services::hub::runtime()
-        .spawn(fut)
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    support::read(cmd, limit)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
-async fn qalc(expr: String) -> (String, String) {
-    let out = output(vec!["qalc".into(), "-t".into(), expr.clone()]).await;
-    (expr, out.trim().to_owned())
+        .map_or_else(String::new, |(_, out)| out)
 }
 
 fn load_apps() -> Task<Message> {
@@ -986,28 +983,42 @@ pub(crate) fn type_into_focused(text: Option<&str>) {
     }
 }
 
-/// The file search: fd when it is there, else find; `mtime<TAB>path` relative to `~`.
+/// `path` as the address a program is handed: with the characters an address gives a meaning
+/// (`%`, `#`, `?`, a space) written out.
+fn file_url(path: &str) -> String {
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+    const KEPT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    format!("file://{}", utf8_percent_encode(path, KEPT))
+}
+
+/// The file search: fd when it is there, else find; `mtime<TAB>path` relative to `~`, each with
+/// a NUL after it, since a name may hold a line break.
 const FILES_SCRIPT: &str = "q=$1; n=$2; cd \"$HOME\" || exit 0\n\
-{ if command -v fd >/dev/null; then timeout 3 fd --type f --fixed-strings --ignore-case --max-results \"$n\" -- \"$q\" . ;\n\
-  else g=${q//[\\*\\?\\[\\]]/}; timeout 3 find . -maxdepth 6 \\( -path '*/.*' -o -name node_modules -o -name target \\) -prune -o -type f -iname \"*$g*\" -print | head -n \"$n\"; fi; } 2>/dev/null |\n\
-while IFS= read -r f; do f=${f#./}; printf '%s\\t%s\\n' \"$(stat -c %Y -- \"$f\" 2>/dev/null || echo 0)\" \"$f\"; done";
+{ if command -v fd >/dev/null; then timeout 3 fd --print0 --type f --fixed-strings --ignore-case --max-results \"$n\" -- \"$q\" . ;\n\
+  else g=${q//[\\*\\?\\[\\]]/}; timeout 3 find . -maxdepth 6 \\( -path '*/.*' -o -name node_modules -o -name target \\) -prune -o -type f -iname \"*$g*\" -print0 | head -z -n \"$n\"; fi; } 2>/dev/null |\n\
+while IFS= read -r -d '' f; do f=${f#./}; printf '%s\\t%s\\0' \"$(stat -c %Y -- \"$f\" 2>/dev/null || echo 0)\" \"$f\"; done";
 
 async fn find_files(needle: String, limit: usize) -> (String, Vec<FileHit>) {
-    let out = output(vec![
+    let argv = vec![
         "bash".into(),
         "-c".into(),
         FILES_SCRIPT.into(),
         "launcher-files".into(),
         needle.clone(),
         limit.to_string(),
-    ])
-    .await;
+    ];
+    let out = output(argv, FILES_LIMIT).await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0., |d| d.as_secs_f64());
     let lower = needle.to_lowercase();
     let mut hits: Vec<(bool, i64, String)> = out
-        .lines()
+        .split('\0')
         .filter_map(|l| {
             let (t, path) = l.split_once('\t')?;
             let base = path.rsplit('/').next().unwrap_or(path).to_lowercase();

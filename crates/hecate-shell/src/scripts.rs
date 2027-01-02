@@ -44,6 +44,8 @@ mod tests {
             "claude/sessions.py",
             "keyring/unlock.sh",
             "keyring/is_unlocked.sh",
+            "keyring/control.py",
+            "updater/start.sh",
             "eq/equalizer.sh",
             "apple/icloud-drive-signin.sh",
             "pam/fprintd.conf",

@@ -1280,3 +1280,79 @@ fn a_finger_reaches_the_alarm_and_the_music() {
     let all = under_a_finger(shown);
     assert!(!all.iter().any(|a| a == "Media(Next(None))"), "{all:?}");
 }
+
+/// `keyring/unlock.sh` hands the daemon that runs the password as it was typed, and starts one
+/// only where none listens.
+#[test]
+fn the_keyring_gets_the_password_as_it_is() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    if !Command::new("python3")
+        .arg("-V")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        eprintln!("no python3; skipped");
+        return;
+    }
+    let password = r"  pa\ss wo\\rd  ";
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    let run = tmp.path().join("run");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(run.join("keyring")).unwrap();
+    let started = tmp.path().join("started");
+    let daemon = format!("#!/usr/bin/env bash\ncat > '{}'\n", started.display());
+    crate::services::testing::write_script(&bin.join("gnome-keyring-daemon"), &daemon);
+    // the login keyring is locked
+    crate::services::testing::write_script(&bin.join("busctl"), "#!/usr/bin/env bash\necho b true\n");
+    let killed = tmp.path().join("killed");
+    let killall = format!("#!/usr/bin/env bash\n: > '{}'\n", killed.display());
+    crate::services::testing::write_script(&bin.join("killall"), &killall);
+    let unlock = || {
+        let path = std::env::var("PATH").unwrap();
+        let mut child = Command::new("bash")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/keyring/unlock.sh"))
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("XDG_RUNTIME_DIR", &run)
+            .env_remove("GNOME_KEYRING_CONTROL")
+            .env_remove("UNLOCK_PASSWORD")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let line = format!("{password}\n");
+        child.stdin.take().unwrap().write_all(line.as_bytes()).unwrap();
+        child.wait().unwrap().success()
+    };
+
+    assert!(unlock());
+    assert_eq!(std::fs::read_to_string(&started).unwrap(), password);
+    std::fs::remove_file(&started).unwrap();
+
+    let socket = std::os::unix::net::UnixListener::bind(run.join("keyring/control")).unwrap();
+    // 0: unlocked, 1: another password
+    for (answer, good) in [(0u32, true), (1, false)] {
+        let socket = socket.try_clone().unwrap();
+        let heard = std::thread::spawn(move || {
+            let (mut client, _) = socket.accept().unwrap();
+            let mut head = [0; 13];
+            client.read_exact(&mut head).unwrap();
+            let number = |at: usize| u32::from_be_bytes(head[at..at + 4].try_into().unwrap());
+            let mut said = vec![0; number(9) as usize];
+            client.read_exact(&mut said).unwrap();
+            assert_eq!((head[0], number(1), number(5)), (0, 12 + number(9), 1));
+            client
+                .write_all(&[8u32.to_be_bytes(), answer.to_be_bytes()].concat())
+                .unwrap();
+            String::from_utf8(said).unwrap()
+        });
+        assert_eq!(unlock(), good);
+        assert_eq!(heard.join().unwrap(), password);
+    }
+    assert!(
+        !started.exists() && !killed.exists(),
+        "the daemon that runs is left alone"
+    );
+}

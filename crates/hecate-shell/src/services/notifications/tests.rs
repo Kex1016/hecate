@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::StreamExt;
+use zbus::fdo::RequestNameFlags;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::rules::{FOREVER, Hours, OnLock, Switch, Why};
@@ -492,6 +493,73 @@ fn apps_are_counted_by_day_and_only_so_many_are_kept() {
     assert!(!s.kept.apps.contains_key("discord"));
 }
 
+/// The reply line stays open over a replacement, and an answer goes out under the old id.
+#[test]
+fn another_program_cannot_take_over_what_waits_for_an_answer() {
+    let from = |sender: &str, replaces_id: u32, summary: &str| Incoming {
+        replaces_id,
+        sender: sender.into(),
+        ..incoming(summary)
+    };
+    let question = |sender: &str, replaces_id: u32, label: &str| Incoming {
+        actions: vec![Action {
+            identifier: "allow".into(),
+            text: label.into(),
+        }],
+        ..from(sender, replaces_id, label)
+    };
+    let mut s = Store::new(vec![]);
+    let asked = s.notify(question(":1.1", 0, "Allow"), 0);
+    let other = s.notify(question(":1.2", asked, "later"), 1);
+    assert_ne!(other, asked, "listed as a new one");
+    assert_eq!(s.get(asked).unwrap().summary, "Allow");
+    // the app itself may
+    assert_eq!(s.notify(question(":1.1", asked, "Allow it"), 2), asked);
+
+    // a reply is being typed
+    let chat = s.notify(from(":1.1", 0, "Ada"), 3);
+    s.pin(chat, true, 3);
+    assert_ne!(s.notify(from(":1.2", chat, "Ada"), 4), chat);
+    assert!(s.get(chat).unwrap().pinned);
+    s.pin(chat, false, 5);
+
+    // nothing waits: a script run again replaces what its last run showed
+    assert_eq!(s.notify(from(":1.3", chat, "step 2"), 6), chat);
+    assert_eq!(s.get(chat).unwrap().summary, "step 2");
+}
+
+#[test]
+fn a_transient_one_never_stays_in_the_history() {
+    let brief = |expire_timeout: i32| Incoming {
+        transient: true,
+        expire_timeout,
+        ..incoming("brief")
+    };
+    // no popup: popups are held off
+    let mut s = Store::new(vec![]);
+    s.popups_inhibited = true;
+    s.notify(brief(-1), 0);
+    assert!(s.to_json() == "[]", "{}", s.to_json());
+    // no popup, and do-not-disturb won't show it later
+    let mut s = Store::new(vec![]);
+    s.set_silent(true, 0);
+    s.rules.after = false;
+    s.notify(brief(-1), 0);
+    assert_eq!(s.to_json(), "[]");
+    // a popup without a timeout, closed by hand
+    let mut s = Store::new(vec![]);
+    let id = s.notify(brief(0), 0);
+    assert!(s.get(id).unwrap().popup);
+    s.timeout(id);
+    s.tick(1);
+    assert!(s.get(id).is_none());
+    let id = s.notify(brief(0), 2);
+    assert!(s.get(id).unwrap().popup);
+    s.timeout_all();
+    s.tick(3);
+    assert!(s.get(id).is_none());
+}
+
 #[test]
 fn what_an_app_sends_is_cut_to_a_card() {
     let long = "ä".repeat(100_000);
@@ -588,6 +656,17 @@ fn actions_signal_then_discard_unless_resident() {
     assert!(s.get(r).is_some());
     // An unknown action still dismisses.
     assert_eq!(s.invoke(r, "nope"), vec![]);
+}
+
+#[test]
+fn a_long_history_loses_its_oldest() {
+    let saved = |id| Notification {
+        id,
+        ..Default::default()
+    };
+    let s = Store::new((1..=510).map(saved).collect());
+    let ids: Vec<u32> = s.list.iter().map(|n| n.id).collect();
+    assert_eq!(ids, (11..=510).collect::<Vec<_>>());
 }
 
 #[test]
@@ -713,6 +792,19 @@ fn incoming_from_hints(hints: &HashMap<String, OwnedValue>) -> Incoming {
     )
 }
 
+/// The pad's list finds the request itself by this, in the session service.
+#[test]
+fn a_sessions_request_keeps_its_id() {
+    let hints = HashMap::from([(
+        "x-hecate-claude-request".to_owned(),
+        OwnedValue::try_from(Value::from("r1")).unwrap(),
+    )]);
+    let mut s = Store::new(vec![]);
+    let id = s.notify(incoming_from_hints(&hints), 0);
+    let n = s.get(id).unwrap();
+    assert!(n.claude_request && n.request_id == "r1");
+}
+
 #[test]
 fn a_progress_bar_counts_once_when_it_is_done() {
     let mut s = with(serde_json::json!({ "sound": { "enable": true } }));
@@ -824,6 +916,17 @@ async fn serves_the_bus() {
     );
 
     let conn = testing::client(bus).await;
+    // and keeps it: whoever has the name reads every notification and can answer it
+    let taken = conn
+        .request_name_with_flags(
+            BUS_NAME,
+            RequestNameFlags::ReplaceExisting | RequestNameFlags::DoNotQueue,
+        )
+        .await;
+    assert!(
+        matches!(taken, Err(zbus::Error::NameTaken)),
+        "another program took the name: {taken:?}"
+    );
     let c = ClientProxy::new(&conn).await.unwrap();
     assert!(
         c.get_capabilities()
@@ -975,6 +1078,40 @@ async fn serves_the_bus() {
         (id, CloseReason::Expired as u32)
     );
 
+    // A picture that is still being written doesn't land on what replaced its notification.
+    let id = c
+        .notify("app", 0, "", "Track 0", "", &[], HashMap::new(), 60_000)
+        .await
+        .unwrap();
+    let side = 3000i32;
+    let noise: Vec<u8> = (0..side * side * 3)
+        .map(|i| (i.wrapping_mul(1_103_515_245) >> 13) as u8)
+        .collect();
+    let cover = zbus::zvariant::Structure::from((side, side, side * 3, false, 8i32, 3i32, noise));
+    let first = {
+        let c = c.clone();
+        tokio::spawn(async move {
+            let hints = HashMap::from([("image-data", Value::from(cover))]);
+            c.notify("app", id, "", "Track 1", "", &[], hints, 60_000).await
+        })
+    };
+    let title = |s: &State, title: &str| s.list.iter().any(|n| n.id == id && n.summary == title);
+    assert!(
+        h.wait_for(Duration::from_secs(30), |s| title(s, "Track 1"))
+            .await
+            .is_some()
+    );
+    c.notify("app", id, "", "Track 2", "", &[], HashMap::new(), 60_000)
+        .await
+        .unwrap();
+    first.await.unwrap().unwrap();
+    let s = h.wait_for(t, |s| title(s, "Track 2")).await.unwrap();
+    let n = s.list.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(n.image, "");
+    c.close_notification(id).await.unwrap();
+    let cl = tokio::time::timeout(t, closed.next()).await.unwrap().unwrap();
+    assert_eq!(cl.args().unwrap().id, id);
+
     // The app closes one itself.
     let id = c
         .notify("app", 0, "", "Gone", "", &[], HashMap::new(), 0)
@@ -1006,6 +1143,35 @@ async fn serves_the_bus() {
         testing::wait_file(&store::kept_path()).await,
         "the switch is kept"
     );
+
+    // A flood leaves the newest 500, and what still waits for an answer.
+    let ask = HashMap::from([("category", Value::from("permission"))]);
+    let ask = c
+        .notify("app", 0, "", "Allow?", "", &["allow", "Allow"], ask, 0)
+        .await
+        .unwrap();
+    let mut last = 0;
+    for i in 0..510 {
+        last = c
+            .notify("loop", 0, "", &format!("step {i}"), "", &[], HashMap::new(), -1)
+            .await
+            .unwrap();
+    }
+    let s = h
+        .wait_for(t, |s| s.list.last().is_some_and(|n| n.id == last))
+        .await
+        .unwrap();
+    assert!(s.list.iter().any(|n| n.id == ask), "the question stays");
+    assert!(
+        !s.list.iter().any(|n| n.id == id),
+        "the one from before the flood goes"
+    );
+    assert_eq!(s.list.iter().filter(|n| n.id != ask).count(), 500);
+    let mut told = false;
+    while let Ok(Some(cl)) = tokio::time::timeout(Duration::from_millis(500), closed.next()).await {
+        told |= cl.args().unwrap().id == id;
+    }
+    assert!(told, "its app hears that it is gone");
 
     // Stopping the service gives the name back.
     drop(h);

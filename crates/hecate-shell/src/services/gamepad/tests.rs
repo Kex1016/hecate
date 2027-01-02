@@ -1547,3 +1547,59 @@ fn a_rumble_goes_to_the_pads_that_can() {
     assert!(nodes(Some(1)).is_empty());
     assert!(nodes(Some(9)).is_empty());
 }
+
+/// While a game is played every stick report comes through: it must not read all of `/proc`
+/// each time.
+#[test]
+fn a_game_is_not_checked_on_every_input() {
+    let t = Instant::now();
+    assert!(super::check_for_input(Mode::Desktop, Some(t), t));
+    assert!(!super::check_for_input(Mode::Pad, None, t));
+    assert!(super::check_for_input(Mode::Game, None, t));
+    assert!(!super::check_for_input(
+        Mode::Game,
+        Some(t),
+        t + Duration::from_millis(20)
+    ));
+    assert!(super::check_for_input(Mode::Game, Some(t), t + super::GAME_CHECK));
+}
+
+/// A release may be among the events a slow listener missed: everything it saw go down, and
+/// every axis it saw leave the middle, comes back to rest.
+#[tokio::test]
+async fn a_listener_that_fell_behind_lets_go_of_everything() {
+    let (tx, rx) = tokio::sync::broadcast::channel(8);
+    let mut rx = super::Listener::new(rx);
+    let ev = |pad, input| super::PadEvent {
+        pad: PadId(pad),
+        input,
+        at: Instant::now(),
+    };
+    use super::Axis;
+    use super::Input::{Axis as Moved, Pressed, Released};
+    for (pad, input) in [
+        (0, Pressed(Button::A)),
+        (1, Pressed(Button::Down)),
+        (1, Moved(Axis::LeftX, 0.9)),
+    ] {
+        tx.send(ev(pad, input)).unwrap();
+        assert_eq!(rx.next().await.unwrap().input, input);
+    }
+    for _ in 0..9 {
+        tx.send(ev(0, Pressed(Button::B))).unwrap();
+    }
+    let mut got = Vec::new();
+    for _ in 0..3 {
+        let e = rx.next().await.unwrap();
+        got.push((e.pad, e.input));
+    }
+    assert_eq!(
+        got,
+        [
+            (PadId(0), Released(Button::A)),
+            (PadId(1), Released(Button::Down)),
+            (PadId(1), Moved(Axis::LeftX, 0.0)),
+        ]
+    );
+    assert_eq!(rx.next().await.unwrap().input, Pressed(Button::B));
+}

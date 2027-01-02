@@ -7,12 +7,13 @@
 # own interactive flow can't be used: `rclone config create` answers every question with its
 # default unless --all is given, so the two-factor code went in blank, and rclone then jumped to
 # a state it doesn't have ("unknown state authenticate"). This drives rclone's non-interactive
-# state machine instead (--non-interactive, then --continue --state --result) and reads every
-# answer from the terminal itself.
+# state machine instead (nonInteractive, then continue with a state and a result) and reads
+# every answer from the terminal itself.
 #
-# The password is read without echo, obscured through rclone's stdin and passed on only in
-# that form; it is never printed or logged. rclone's error output goes to a private temporary
-# file, read once for the reason and removed.
+# The password is read without echo and never printed or logged. Every user can read a command
+# line, and rclone's "obscured" form can be turned back, so the password, the two-factor code and
+# every other answer go to a private rclone over a socket in a directory of our own, as curl's
+# stdin. Its error goes to a temporary file there, read once for the reason and removed.
 
 set -u
 
@@ -21,13 +22,16 @@ apple_id=${2:-}
 
 say() { printf '%s\n' "$*"; }
 
+dir=""
 tmp=""
+rcd=""
 pw=""
 obscured=""
 cleanup() {
     pw=""
     obscured=""
-    [ -n "$tmp" ] && rm -f "$tmp"
+    [ -n "$rcd" ] && kill "$rcd" 2>/dev/null
+    [ -n "$dir" ] && rm -rf "$dir"
 }
 trap cleanup EXIT
 trap 'stty echo <&3 2>/dev/null; say; finish "Sign-in cancelled." 1' INT TERM
@@ -65,7 +69,18 @@ ask() { # ask <prompt> [secret]: one non-empty line from the terminal into $answ
 command -v rclone >/dev/null || finish "rclone is not installed." 1
 command -v jq >/dev/null || finish "jq is not installed; it is needed to talk to rclone." 1
 
-tmp=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/hecate-icloud-signin.XXXXXX") || finish "Could not create a temporary file." 1
+command -v curl >/dev/null || finish "curl is not installed; it is needed to talk to rclone." 1
+
+# mktemp makes it ours alone (0700), so nobody else reaches the socket
+dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hecate-icloud-signin.XXXXXX") || finish "Could not create a temporary directory." 1
+tmp="$dir/error"
+rclone rcd --rc-addr "unix://$dir/rc" --rc-no-auth </dev/null >/dev/null 2>&1 &
+rcd=$!
+for _ in $(seq 50); do
+    [ -S "$dir/rc" ] && break
+    sleep 0.1
+done
+[ -S "$dir/rc" ] || finish "rclone did not start." 1
 
 # The last error line rclone wrote, without its "Fatal error:"/timestamp prefixes or usage text.
 reason() {
@@ -80,6 +95,9 @@ explain() {
     say
     say "iCloud Drive sign-in failed."
     case "$why" in
+        # First: the address in such a message has numbers and a "code" of its own.
+        *"no such host"* | *"dial tcp"* | *"proxyconnect"* | *"i/o timeout"*)
+            say "Could not reach Apple's servers. Check the network and try again." ;;
         *"incorrect username or password"* | *"-20101"* | *"401"*)
             say "Apple did not accept the Apple ID or password. Use your normal Apple ID password:"
             say "app-specific passwords don't work for iCloud Drive." ;;
@@ -90,18 +108,41 @@ explain() {
         *"2FA"* | *"two-factor"* | *"code"* | *"-21669"* | *"400"*)
             say "Apple did not accept the two-factor code. Codes expire after a few minutes, so sign"
             say "in again and enter the newest one." ;;
-        *"no such host"* | *"dial tcp"* | *"timeout"* | *"connection"*)
+        *"timeout"* | *"connection"*)
             say "Could not reach Apple's servers. Check the network and try again." ;;
         *) ;;
     esac
     [ -n "$why" ] && say "rclone said: $why"
 }
 
-# Runs one rclone config step and leaves its JSON answer in $out.
+# Runs one rclone config step (create or update) with the JSON on stdin and leaves its answer
+# in $out.
 step() {
     : >"$tmp"
-    out=$(rclone "$@" --non-interactive 2>"$tmp") || return 1
-    jq -e . >/dev/null 2>&1 <<<"$out" || { printf '%s\n' "$out" >>"$tmp"; return 1; }
+    out=$(curl -sS --max-time 180 --noproxy rclone --unix-socket "$dir/rc" -H 'Content-Type: application/json' \
+        --data-binary @- "http://rclone/config/$1" 2>"$tmp") || return 1
+    jq -e . >/dev/null 2>&1 <<<"$out" || { printf 'Error: %s\n' "$out" >>"$tmp"; return 1; }
+    if jq -e 'has("error")' >/dev/null <<<"$out"; then
+        # only the reason: rclone repeats the whole request beside it
+        jq -r '"Error: " + .error' <<<"$out" >>"$tmp"
+        return 1
+    fi
+}
+
+# The JSON for a step; the secrets come from the environment, which only we can read.
+signin_json() {
+    APPLE_ID=$apple_id PASSWORD=$obscured jq -n --arg name "$remote" '{
+        name: $name, type: "iclouddrive",
+        parameters: (if env.PASSWORD == "" then {} else {apple_id: env.APPLE_ID, password: env.PASSWORD} end),
+        opt: {nonInteractive: true, noObscure: true}
+    }'
+}
+
+answer_json() {
+    STATE=$state RESULT=$result jq -n --arg name "$remote" '{
+        name: $name, parameters: {},
+        opt: {nonInteractive: true, continue: true, state: env.STATE, result: env.RESULT}
+    }'
 }
 
 say "Sign in to iCloud Drive"
@@ -146,13 +187,9 @@ fi
 say
 say "Signing in to Apple..."
 if [ "$existing" = yes ]; then
-    if [ -n "$obscured" ]; then
-        step config update "$remote" apple_id="$apple_id" password="$obscured" --no-obscure
-    else
-        step config update "$remote"
-    fi
+    step update < <(signin_json)
 else
-    step config create "$remote" iclouddrive apple_id="$apple_id" password="$obscured" --no-obscure
+    step create < <(signin_json)
 fi
 ok=$?
 obscured=""
@@ -203,7 +240,7 @@ while :; do
     fi
     answer=""
 
-    if ! step config update "$remote" --continue --state "$state" --result "$result"; then
+    if ! step update < <(answer_json); then
         result=""
         explain
         [ "$existing" = no ] && rclone config delete "$remote" >/dev/null 2>&1

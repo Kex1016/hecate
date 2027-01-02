@@ -380,7 +380,11 @@ impl App {
         }
         if let Some((archive, _)) = in_archive(&locs[0]) {
             let paths: Vec<PathBuf> = locs.iter().filter_map(in_archive).map(|(_, i)| i).collect();
-            let detail = paths.iter().take(6).map(|p| p.display().to_string()).collect();
+            let detail = paths
+                .iter()
+                .take(6)
+                .map(|p| super::fmt::name(p.as_os_str()))
+                .collect();
             self.prompt = Some(Prompt::Confirm {
                 title: format!(
                     "delete {} inside {} for good? this rewrites the archive and can't be undone",

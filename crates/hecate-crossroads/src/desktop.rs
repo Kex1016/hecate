@@ -80,11 +80,13 @@ pub fn parse(text: &str, id: &str) -> Option<Entry> {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
+        // escapes undone, and on one line still: these go into dialogs
+        let text = || hecate_mimeapps::ini::unescape(value).replace(char::is_control, " ");
         match key {
-            "Name" => entry.name = value.to_owned(),
-            "Icon" => entry.icon = value.to_owned(),
-            "Comment" => entry.comment = value.to_owned(),
-            "GenericName" if entry.comment.is_empty() => entry.comment = value.to_owned(),
+            "Name" => entry.name = text(),
+            "Icon" => entry.icon = text(),
+            "Comment" => entry.comment = text(),
+            "GenericName" if entry.comment.is_empty() => entry.comment = text(),
             "DBusActivatable" => entry.dbus_activatable = value == "true",
             "Hidden" if value == "true" => return None,
             _ => {}
@@ -102,4 +104,15 @@ pub fn display_name(app_id: &str) -> String {
         .map(|e| e.name)
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| app_id.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_in_an_entry_are_undone() {
+        let e = parse("[Desktop Entry]\nName=A\\sB\nComment=one\\\\two\n", "x").unwrap();
+        assert_eq!((e.name.as_str(), e.comment.as_str()), ("A B", "one\\two"));
+    }
 }

@@ -6,20 +6,28 @@
 //! [`Player::position_at`] extrapolates from the last sample while it plays. Panels that show a
 //! moving position send [`Command::RefreshPositions`] now and then (every few seconds is
 //! plenty) to correct the drift.
+//!
+//! A player can take a call and never answer it, and a connection whose streams are not read
+//! stops for everyone on it. So the main loop never waits for a player: what a player is told
+//! goes through a queue of its own ([`Peer`]), and the service has a connection of its own, on
+//! which every call gives up after [`REPLY`].
 
 pub mod rank;
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use futures::StreamExt;
+use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, StreamExt};
 use tokio::sync::mpsc;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::names::{BusName, InterfaceName};
-use zbus::zvariant::{ObjectPath, Value};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{Connection, Proxy};
 
-use super::hub::{Backoff, Io, Service, Status, bus};
+use super::dbus;
+use super::hub::{Backoff, Io, Service, Status};
 use super::value::{Props, PropsExt, owned};
 use rank::Rankable;
 
@@ -27,6 +35,18 @@ const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+/// How long a player has to answer a call.
+const REPLY: Duration = Duration::from_secs(5);
+/// Calls that wait for one player; more are dropped.
+const QUEUE: usize = 16;
+/// The first and the longest wait before a player that didn't say what it is is asked again.
+const AGAIN: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(60));
+/// Properties of one player being fetched at a time.
+const FETCHES: usize = 32;
+/// The longest name or title kept, in characters, and the longest id or address, in bytes.
+const TEXT: usize = 400;
+const ADDRESS: usize = 8192;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Playback {
@@ -126,7 +146,8 @@ impl Player {
     pub fn position_at(&self, now_ms: i64) -> i64 {
         let mut p = self.position;
         if self.is_playing() {
-            p += ((now_ms - self.position_time).max(0) as f64 * 1000.0 * self.rate.max(0.0)) as i64;
+            let passed = now_ms.saturating_sub(self.position_time).max(0);
+            p = p.saturating_add((passed as f64 * 1000.0 * self.rate.max(0.0)) as i64);
         }
         if self.track.length > 0 {
             p = p.min(self.track.length);
@@ -243,7 +264,6 @@ fn now_ms() -> i64 {
 /// What the per-player watchers tell the main loop.
 enum Update {
     Props(String, Props),
-    Seeked(String, i64),
     Position(String, i64),
 }
 
@@ -252,11 +272,50 @@ enum Update {
 struct Players {
     all: BTreeMap<String, Player>,
     order: usize,
-    watchers: BTreeMap<String, tokio::task::JoinHandle<()>>,
+    peers: BTreeMap<String, Peer>,
+}
+
+/// A call to a player, ready to go.
+type Call = BoxFuture<'static, zbus::Result<()>>;
+
+/// What runs for one player while it is on the bus.
+struct Peer {
+    watcher: tokio::task::JoinHandle<()>,
+    caller: tokio::task::JoinHandle<()>,
+    /// Made one after the other, in the order they came.
+    calls: mpsc::Sender<Call>,
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.watcher.abort();
+        self.caller.abort();
+    }
+}
+
+impl Peer {
+    fn new(conn: &Connection, name: &str, tx: &mpsc::UnboundedSender<Update>) -> Self {
+        let (calls, mut queue) = mpsc::channel::<Call>(QUEUE);
+        let caller = name.to_owned();
+        Peer {
+            watcher: tokio::spawn(watch_player(conn.clone(), name.to_owned(), tx.clone())),
+            caller: tokio::spawn(async move {
+                while let Some(call) = queue.recv().await {
+                    if let Err(e) = call.await {
+                        tracing::debug!("mpris: {caller}: {e}");
+                    }
+                }
+            }),
+            calls,
+        }
+    }
 }
 
 async fn watch_players(io: &mut Io<Mpris>) -> zbus::Result<()> {
-    let conn = bus::session().await?;
+    let conn = zbus::connection::Builder::session()?
+        .method_timeout(REPLY)
+        .build()
+        .await?;
     let dbus = DBusProxy::new(&conn).await?;
     let mut owners = dbus.receive_name_owner_changed().await?;
     let (tx, mut rx) = mpsc::unbounded_channel::<Update>();
@@ -271,10 +330,10 @@ async fn watch_players(io: &mut Io<Mpris>) -> zbus::Result<()> {
     publish(io, &players);
 
     let mut config = io.config.clone();
-    let result = loop {
+    loop {
         tokio::select! {
             change = owners.next() => {
-                let Some(change) = change else { break Ok(()) };
+                let Some(change) = change else { return Ok(()) };
                 let Ok(args) = change.args() else { continue };
                 let name = args.name().as_str();
                 if !name.starts_with(PREFIX) {
@@ -297,15 +356,11 @@ async fn watch_players(io: &mut Io<Mpris>) -> zbus::Result<()> {
             }
             Ok(()) = config.changed() => publish(io, &players),
             command = io.commands.recv() => {
-                let Some(command) = command else { break Ok(()) };
-                command_(io, &conn, &players, command, &tx).await;
+                let Some(command) = command else { return Ok(()) };
+                command_(io, &conn, &players, command, &tx);
             }
         }
-    };
-    for (_, w) in players.watchers {
-        w.abort();
     }
-    result
 }
 
 fn add(conn: &Connection, players: &mut Players, name: &str, tx: &mpsc::UnboundedSender<Update>) {
@@ -323,17 +378,12 @@ fn add(conn: &Connection, players: &mut Players, name: &str, tx: &mpsc::Unbounde
             ..Default::default()
         },
     );
-    let task = tokio::spawn(watch_player(conn.clone(), name.to_owned(), tx.clone()));
-    if let Some(old) = players.watchers.insert(name.to_owned(), task) {
-        old.abort();
-    }
+    players.peers.insert(name.to_owned(), Peer::new(conn, name, tx));
 }
 
 fn remove(players: &mut Players, name: &str) {
     players.all.remove(name);
-    if let Some(w) = players.watchers.remove(name) {
-        w.abort();
-    }
+    players.peers.remove(name);
 }
 
 async fn props_proxy<'a>(conn: &Connection, name: &'a str) -> zbus::Result<PropertiesProxy<'a>> {
@@ -344,53 +394,88 @@ async fn props_proxy<'a>(conn: &Connection, name: &'a str) -> zbus::Result<Prope
         .await
 }
 
+/// An answer a watcher waits for.
+enum Read {
+    All(&'static str, zbus::Result<Props>),
+    One(String, zbus::Result<OwnedValue>),
+}
+
 /// One player: all its properties, then every change and seek.
 async fn watch_player(conn: Connection, name: String, tx: mpsc::UnboundedSender<Update>) {
-    let run = async {
-        let props = props_proxy(&conn, &name).await?;
-        let player = Proxy::new(&conn, name.as_str(), PATH, PLAYER).await?;
-        let mut changed = props.receive_properties_changed().await?;
-        let mut seeked = player.receive_signal("Seeked").await?;
-        for iface in [ROOT, PLAYER] {
-            let all = props
-                .get_all(InterfaceName::from_static_str_unchecked(iface))
-                .await?;
-            let _ = tx.send(Update::Props(name.clone(), all));
-        }
-        if let Ok(v) = props
-            .get(InterfaceName::from_static_str_unchecked(PLAYER), "Position")
-            .await
-            && let Some(p) = super::value::i64(&v)
-        {
-            let _ = tx.send(Update::Position(name.clone(), p));
-        }
-        loop {
-            tokio::select! {
-                Some(c) = changed.next() => {
-                    if let Ok(args) = c.args() {
-                        let _ = tx.send(Update::Props(name.clone(), owned(args.changed_properties())));
-                        // Invalidated ones (Metadata from some players): fetch them.
-                        for k in args.invalidated_properties().iter() {
-                            if let Ok(v) = props.get(args.interface_name().clone(), k).await {
-                                let mut p = Props::new();
-                                p.insert(k.to_string(), v);
-                                let _ = tx.send(Update::Props(name.clone(), p));
-                            }
+    if let Err(e) = follow(&conn, &name, &tx).await {
+        tracing::debug!("mpris: {name}: {e}");
+    }
+}
+
+async fn follow(conn: &Connection, name: &str, tx: &mpsc::UnboundedSender<Update>) -> zbus::Result<()> {
+    let props = props_proxy(conn, name).await?;
+    let player = Proxy::new(conn, name, PATH, PLAYER).await?;
+    let mut changed = props.receive_properties_changed().await?;
+    let mut seeked = player.receive_signal("Seeked").await?;
+    let all = |iface: &'static str| {
+        dbus::get_all(conn, name, PATH, iface)
+            .map(move |r| Read::All(iface, r))
+            .boxed()
+    };
+    let one = |iface: String, prop: String| {
+        async move { Read::One(prop.clone(), dbus::get(conn, name, PATH, &iface, &prop).await) }.boxed()
+    };
+    let mut reads = FuturesUnordered::new();
+    for iface in [ROOT, PLAYER] {
+        reads.push(all(iface));
+    }
+    // Many take their name before they have anything there to ask.
+    let mut unread: Vec<&'static str> = Vec::new();
+    let mut wait = AGAIN.0;
+    let again = tokio::time::sleep(wait);
+    tokio::pin!(again);
+    loop {
+        tokio::select! {
+            // an answer came before the changes that are seen with it
+            biased;
+            Some(read) = reads.next() => match read {
+                Read::All(iface, Ok(all)) => {
+                    let _ = tx.send(Update::Props(name.to_owned(), all));
+                    if iface == PLAYER {
+                        reads.push(one(PLAYER.into(), "Position".into()));
+                    }
+                }
+                Read::All(iface, Err(e)) => {
+                    tracing::debug!("mpris: {name}: {e}");
+                    if unread.is_empty() {
+                        again.as_mut().reset(tokio::time::Instant::now() + wait);
+                        wait = (wait * 2).min(AGAIN.1);
+                    }
+                    unread.push(iface);
+                }
+                Read::One(prop, Ok(v)) => {
+                    let _ = tx.send(Update::Props(name.to_owned(), Props::from([(prop, v)])));
+                }
+                Read::One(..) => {}
+            },
+            Some(c) = changed.next() => {
+                if let Ok(args) = c.args() {
+                    let _ = tx.send(Update::Props(name.to_owned(), owned(args.changed_properties())));
+                    // Invalidated ones (Metadata from some players): fetch them.
+                    for k in args.invalidated_properties().iter() {
+                        if reads.len() < FETCHES {
+                            reads.push(one(args.interface_name().to_string(), k.to_string()));
                         }
                     }
                 }
-                Some(s) = seeked.next() => {
-                    if let Ok(pos) = s.body().deserialize::<i64>() {
-                        let _ = tx.send(Update::Seeked(name.clone(), pos));
-                    }
-                }
-                else => break,
             }
+            Some(s) = seeked.next() => {
+                if let Ok(pos) = s.body().deserialize::<i64>() {
+                    let _ = tx.send(Update::Position(name.to_owned(), pos));
+                }
+            }
+            () = &mut again, if !unread.is_empty() => {
+                for iface in unread.drain(..) {
+                    reads.push(all(iface));
+                }
+            }
+            else => return Ok(()),
         }
-        zbus::Result::Ok(())
-    };
-    if let Err(e) = run.await {
-        tracing::debug!("mpris: {name}: {e}");
     }
 }
 
@@ -402,7 +487,7 @@ fn apply(players: &mut Players, update: Update) {
                 merge(p, &props, now);
             }
         }
-        Update::Seeked(name, pos) | Update::Position(name, pos) => {
+        Update::Position(name, pos) => {
             if let Some(p) = players.all.get_mut(&name) {
                 p.position = pos;
                 p.position_time = now;
@@ -411,14 +496,27 @@ fn apply(players: &mut Players, update: Update) {
     }
 }
 
+/// At most [`TEXT`] characters.
+fn cut(mut s: String) -> String {
+    if let Some((at, _)) = s.char_indices().nth(TEXT) {
+        s.truncate(at);
+    }
+    s
+}
+
+/// An id or an address: whole or not at all.
+fn whole(s: String) -> String {
+    if s.len() > ADDRESS { String::new() } else { s }
+}
+
 /// Fold `props` (either interface's) into a player.
 fn merge(p: &mut Player, props: &Props, now: i64) {
     if let Some(v) = props.str("Identity") {
-        p.identity = v;
+        p.identity = cut(v);
         p.short_name = rank::short_name(&p.identity, &p.bus_name);
     }
     if let Some(v) = props.str("DesktopEntry") {
-        p.desktop_entry = v;
+        p.desktop_entry = cut(v);
     }
     if let Some(v) = props.bool("CanRaise") {
         p.can_raise = v;
@@ -440,12 +538,12 @@ fn merge(p: &mut Player, props: &Props, now: i64) {
     if props.contains_key("Metadata") {
         let m = props.dict("Metadata");
         let track = Track {
-            id: m.str("mpris:trackid").unwrap_or_default(),
-            title: m.str("xesam:title").unwrap_or_default(),
-            artist: m.strs("xesam:artist").join(", "),
-            album: m.str("xesam:album").unwrap_or_default(),
-            art_url: m.str("mpris:artUrl").unwrap_or_default(),
-            url: m.str("xesam:url").unwrap_or_default(),
+            id: whole(m.str("mpris:trackid").unwrap_or_default()),
+            title: cut(m.str("xesam:title").unwrap_or_default()),
+            artist: cut(m.strs("xesam:artist").join(", ")),
+            album: cut(m.str("xesam:album").unwrap_or_default()),
+            art_url: whole(m.str("mpris:artUrl").unwrap_or_default()),
+            url: whole(m.str("xesam:url").unwrap_or_default()),
             length: m.i64("mpris:length").unwrap_or(0).max(0),
         };
         if track.id != p.track.id || track.title != p.track.title {
@@ -458,7 +556,7 @@ fn merge(p: &mut Player, props: &Props, now: i64) {
         p.position = v;
         p.position_time = now;
     }
-    if let Some(v) = props.f64("Rate") {
+    if let Some(v) = props.f64("Rate").filter(|v| v.is_finite()) {
         p.position = p.position_at(now);
         p.position_time = now;
         p.rate = v;
@@ -481,7 +579,7 @@ fn merge(p: &mut Player, props: &Props, now: i64) {
     if let Some(v) = props.bool("CanSeek") {
         p.can_seek = v;
     }
-    if let Some(v) = props.f64("Volume") {
+    if let Some(v) = props.f64("Volume").filter(|v| v.is_finite()) {
         p.volume = Some(v.clamp(0.0, 1.0));
     }
     if let Some(v) = props.str("LoopStatus") {
@@ -522,7 +620,7 @@ fn publish(io: &Io<Mpris>, players: &Players) {
     });
 }
 
-async fn command_(
+fn command_(
     io: &mut Io<Mpris>,
     conn: &Connection,
     players: &Players,
@@ -536,76 +634,79 @@ async fn command_(
             None => state.active().cloned(),
         }
     };
-    let result = match command {
+    let tell = |p: &Player, call: Call| {
+        if let Some(peer) = players.peers.get(&p.bus_name)
+            && peer.calls.try_send(call).is_err()
+        {
+            tracing::debug!("mpris: {} has enough to answer", p.bus_name);
+        }
+    };
+    let call = |p: &Player, method: &'static str| tell(p, call(conn, p, PLAYER, method, ()));
+    let set = |p: &Player, prop: &'static str, v: Value<'static>| tell(p, set(conn, p, prop, v));
+    match command {
         Command::PlayPause(t) => match target(&t) {
-            Some(p) if p.can_toggle() => call(conn, &p, "PlayPause", &()).await,
-            _ => Ok(()),
+            Some(p) if p.can_toggle() => call(&p, "PlayPause"),
+            _ => {}
         },
         Command::Play(t) => match target(&t) {
-            Some(p) if p.can_play => call(conn, &p, "Play", &()).await,
-            _ => Ok(()),
+            Some(p) if p.can_play => call(&p, "Play"),
+            _ => {}
         },
         Command::Pause(t) => match target(&t) {
-            Some(p) if p.can_pause => call(conn, &p, "Pause", &()).await,
-            _ => Ok(()),
+            Some(p) if p.can_pause => call(&p, "Pause"),
+            _ => {}
         },
         Command::Next(t) => match target(&t) {
             Some(p) if p.can_go_next => {
                 io.state.modify(|s| s.skip = Skip::Forward);
-                call(conn, &p, "Next", &()).await
+                call(&p, "Next")
             }
-            _ => Ok(()),
+            _ => {}
         },
         Command::Previous(t) => match target(&t) {
             Some(p) if p.can_go_previous => {
                 io.state.modify(|s| s.skip = Skip::Back);
-                call(conn, &p, "Previous", &()).await
+                call(&p, "Previous")
             }
-            _ => Ok(()),
+            _ => {}
         },
         Command::PauseAll => {
             // Every player on the bus, duplicates included, as the QML shell did.
             for p in players.all.values().filter(|p| p.can_pause && p.is_playing()) {
-                if let Err(e) = call(conn, p, "Pause", &()).await {
-                    tracing::debug!("mpris: pause {}: {e}", p.bus_name);
-                }
+                call(p, "Pause");
             }
-            Ok(())
         }
         Command::Seek(t, by) => match target(&t) {
-            Some(p) if p.can_seek => call(conn, &p, "Seek", &(by,)).await,
-            _ => Ok(()),
+            Some(p) if p.can_seek => tell(&p, self::call(conn, &p, PLAYER, "Seek", (by,))),
+            _ => {}
         },
         Command::SetPosition(t, to) => match target(&t) {
             Some(p) if p.can_seek && !p.track.id.is_empty() => {
-                match ObjectPath::try_from(p.track.id.as_str()) {
-                    Ok(id) => call(conn, &p, "SetPosition", &(id, to.max(0))).await,
-                    Err(_) => Ok(()),
+                if let Ok(id) = OwnedObjectPath::try_from(p.track.id.as_str()) {
+                    tell(&p, self::call(conn, &p, PLAYER, "SetPosition", (id, to.max(0))));
                 }
             }
-            _ => Ok(()),
+            _ => {}
         },
         Command::SetVolume(t, v) => match target(&t) {
             Some(p) if p.volume.is_some() && p.can_control => {
-                set(conn, &p, "Volume", Value::F64(v.clamp(0.0, 1.0))).await
+                set(&p, "Volume", Value::F64(v.clamp(0.0, 1.0)))
             }
-            _ => Ok(()),
+            _ => {}
         },
         Command::SetLoop(t, l) => match target(&t) {
             Some(p) if p.loop_status.is_some() && p.can_control => {
-                set(conn, &p, "LoopStatus", Value::from(l.as_str())).await
+                set(&p, "LoopStatus", Value::from(l.as_str()))
             }
-            _ => Ok(()),
+            _ => {}
         },
         Command::SetShuffle(t, on) => match target(&t) {
-            Some(p) if p.shuffle.is_some() && p.can_control => {
-                set(conn, &p, "Shuffle", Value::Bool(on)).await
-            }
-            _ => Ok(()),
+            Some(p) if p.shuffle.is_some() && p.can_control => set(&p, "Shuffle", Value::Bool(on)),
+            _ => {}
         },
         Command::Raise(t) => match target(&t) {
-            Some(p) if p.can_raise => call_on(conn, &p, ROOT, "Raise", &()).await,
-            _ => Ok(()),
+            Some(p) if p.can_raise => tell(&p, self::call(conn, &p, ROOT, "Raise", ())),
+            _ => {}
         },
         Command::Pick(name) => {
             io.state.modify(|s| {
@@ -620,7 +721,6 @@ async fn command_(
                     s.track_serial += 1;
                 }
             });
-            Ok(())
         }
         Command::RefreshPositions => {
             for p in state.players.iter() {
@@ -640,42 +740,32 @@ async fn command_(
                     }
                 });
             }
-            Ok(())
         }
-    };
-    if let Err(e) = result {
-        tracing::debug!("mpris: {e}");
     }
 }
 
-async fn call<B>(conn: &Connection, p: &Player, method: &str, body: &B) -> zbus::Result<()>
+fn call<B>(conn: &Connection, p: &Player, iface: &'static str, method: &'static str, body: B) -> Call
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
+    B: serde::Serialize + zbus::zvariant::DynamicType + Send + Sync + 'static,
 {
-    call_on(conn, p, PLAYER, method, body).await
-}
-
-async fn call_on<B>(conn: &Connection, p: &Player, iface: &str, method: &str, body: &B) -> zbus::Result<()>
-where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
-{
-    conn.call_method(
-        Some(BusName::try_from(p.bus_name.as_str())?),
-        PATH,
-        Some(iface),
-        method,
-        body,
-    )
-    .await
-    .map(|_| ())
-}
-
-async fn set(conn: &Connection, p: &Player, prop: &str, value: Value<'_>) -> zbus::Result<()> {
-    let props = props_proxy(conn, &p.bus_name).await?;
-    props
-        .set(InterfaceName::from_static_str_unchecked(PLAYER), prop, value)
+    let (conn, name) = (conn.clone(), p.bus_name.clone());
+    async move {
+        conn.call_method(
+            Some(BusName::try_from(name.as_str())?),
+            PATH,
+            Some(iface),
+            method,
+            &body,
+        )
         .await
-        .map_err(Into::into)
+        .map(|_| ())
+    }
+    .boxed()
+}
+
+fn set(conn: &Connection, p: &Player, prop: &'static str, value: Value<'static>) -> Call {
+    let (conn, name) = (conn.clone(), p.bus_name.clone());
+    async move { dbus::set(&conn, &name, PATH, PLAYER, prop, value).await }.boxed()
 }
 
 #[cfg(test)]

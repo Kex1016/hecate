@@ -118,9 +118,7 @@ pub enum Job {
 impl Job {
     pub fn title(&self) -> String {
         fn name(p: &Path) -> String {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.display().to_string())
+            crate::core::ops::names::title(p)
         }
         // One item goes by its name, more by their number: every job that takes a list says
         // it through here.
@@ -491,6 +489,8 @@ impl Scheduler {
             let inner = inner.clone();
             thread::Builder::new()
                 .name(format!("satchel-task-{i}"))
+                // copying and deleting folders goes one call deeper per level
+                .stack_size(16 * 1024 * 1024)
                 .spawn(move || worker(inner))
                 .expect("spawn worker");
         }
@@ -726,7 +726,19 @@ fn worker(inner: Arc<Inner>) {
         } else {
             task.set_state(TaskState::Running);
             let dest_for_sync = sync_target(&job);
-            let mut out = run(&task, job);
+            // a bug in one job ends that job, not the worker and with it every later task
+            let run = std::panic::AssertUnwindSafe(|| run(&task, job));
+            let mut out = std::panic::catch_unwind(run).unwrap_or_else(|why| {
+                let why = why
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| why.downcast_ref::<&str>().copied())
+                    .unwrap_or("no reason given");
+                Outcome {
+                    fatal: Some(Error::Other(format!("Satchel failed: {why}"))),
+                    ..Outcome::default()
+                }
+            });
             if let Some(dest) = dest_for_sync
                 && out.fatal.is_none()
             {
@@ -1190,6 +1202,45 @@ mod tests {
         });
     }
 
+    /// A job that panics, once.
+    struct Panics;
+
+    impl CustomJob for Panics {
+        fn title(&self) -> String {
+            "panics".into()
+        }
+        fn paths(&self) -> Vec<PathBuf> {
+            vec![]
+        }
+        fn run(&mut self, _: &TaskCtx) -> Outcome {
+            panic!("a bug in a job")
+        }
+    }
+
+    #[test]
+    fn a_job_that_panics_fails_and_the_next_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, rx) = scheduler(None);
+        let finished = || loop {
+            if let TaskEvent::Finished(f) = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs") {
+                break f;
+            }
+        };
+        // more of them than there are workers
+        for _ in 0..3 {
+            s.submit(Job::Custom(Box::new(Panics)));
+            let f = finished();
+            assert_eq!(f.info.state, TaskState::Failed);
+            assert!(f.fatal.unwrap().to_string().contains("a bug in a job"));
+        }
+        s.submit(Job::Mkdir {
+            path: dir.path().join("d"),
+        });
+        assert_eq!(finished().info.state, TaskState::Done);
+        assert!(dir.path().join("d").is_dir() && s.tasks().is_empty());
+        s.shutdown();
+    }
+
     #[test]
     fn conflicts_go_to_the_ui_and_wait() {
         let dir = tempfile::tempdir().unwrap();
@@ -1261,6 +1312,23 @@ mod tests {
         assert_eq!(title(move_pairs(3)), "move 3 items");
         assert_eq!(title(Job::Trash { paths: paths(1) }), "trash 0");
         assert_eq!(title(Job::Trash { paths: paths(2) }), "trash 2 items");
+        // a name can't turn the title around, and two odd names stay apart
+        let odd = |n: &[u8]| {
+            use std::os::unix::ffi::OsStrExt;
+            vec![Path::new("/x").join(std::ffi::OsStr::from_bytes(n))]
+        };
+        assert_eq!(
+            title(Job::Delete {
+                paths: odd("a\u{202e}gpj.exe".as_bytes())
+            }),
+            "delete a\\u{202e}gpj.exe"
+        );
+        assert_eq!(
+            title(Job::Trash {
+                paths: odd(b"caf\xe9")
+            }),
+            "trash caf\\xe9"
+        );
     }
 
     /// The next state event of task `id`, skipping others, with what came on the way.

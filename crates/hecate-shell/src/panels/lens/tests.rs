@@ -812,6 +812,63 @@ fn closing_through_the_pixelate_unmaps_it_and_drops_the_library() {
     assert!(!l.mapped && !l.scanned && l.items.is_empty());
 }
 
+/// A file comes in on top, a capture starts above: what is marked stays marked.
+#[test]
+fn the_mark_stays_on_its_file_and_on_its_capture() {
+    let file = |name: &str, modified| model::Item {
+        path: PathBuf::from(format!("/v/{name}")),
+        kind: model::Kind::Recording,
+        modified,
+        bytes: 1,
+        seconds: None,
+        size: None,
+    };
+    let mut l = open();
+    l.section = Section::Library;
+    let _ = l.update(Message::Scanned(vec![file("b.mp4", 2), file("a.mp4", 1)]), &ctx());
+    assert_eq!(l.selected_item().unwrap().name(), "b.mp4");
+    let more = vec![file("new.mp4", 3), file("b.mp4", 2), file("a.mp4", 1)];
+    let _ = l.update(Message::Scanned(more), &ctx());
+    assert_eq!(l.selected_item().unwrap().name(), "b.mp4");
+    let _ = l.update(Message::Scanned(vec![file("a.mp4", 1)]), &ctx());
+    assert_eq!(l.selected_item().unwrap().name(), "a.mp4", "gone: its neighbour");
+
+    let looker = |stop| model::Looker {
+        stop,
+        ..model::lookers(
+            &[],
+            &recorder::State {
+                recording: Some(recording("DP-1", false)),
+                ..Default::default()
+            },
+            0,
+            Instant::now(),
+        )[0]
+        .clone()
+    };
+    l.who_is = Some(Stop::Replay);
+    assert_eq!(l.who_at(&[looker(Stop::Recording), looker(Stop::Replay)]), 1);
+    l.who = 5;
+    assert_eq!(l.who_at(&[looker(Stop::Recording)]), 0);
+}
+
+/// Clicked into, without `/`: the field has the keys all the same.
+#[test]
+fn letters_typed_in_the_clicked_filter_are_no_keys_of_the_list() {
+    let mut l = open();
+    l.section = Section::Library;
+    l.filter = "clip".into();
+    let d = physical(keyboard::key::Code::KeyD);
+    let none = Modifiers::empty();
+    assert_eq!(l.decide(&letter("d"), none, &d, false, true), Decision::Nothing);
+    l.arm.release(&d);
+    let escape = physical(keyboard::key::Code::Escape);
+    let close = l.decide(&Key::Named(Named::Escape), none, &escape, false, true);
+    assert_eq!(close, Decision::Do(Intent::Close));
+    let _ = l.update(Message::Filter("clipd".into()), &ctx());
+    assert!(l.filtering);
+}
+
 #[test]
 fn a_scan_that_arrives_after_closing_is_dropped() {
     let mut l = Lens::default();

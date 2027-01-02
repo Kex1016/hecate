@@ -89,6 +89,10 @@ newline-delimited JSON, one request line and one response line:
   while the session is locked (`core/portal.rs`; the contract is
   `crates/hecate-crossroads/src/shell.rs`). `hecate-shell msg portal ask '<json>'` waits for
   the answer, so the dialogs can be tried from a terminal.
+- These dialogs, the sharing picker, an app's screenshot and the Bluetooth pairing question can come
+  up while you type, so no key says yes until the dialog has been on screen for a second and nothing
+  was typed for a second. A button waits half a second, and a second after typing. Esc refuses at once
+  (`core/arm.rs`).
 
 hecate's own socket and event stream are described in [ipc.md](ipc.md).
 
@@ -210,7 +214,11 @@ Switch name in brackets where it differs from the panel's module.
   several, the pointer and "remember" switches.
 - **region** (`region`): the region selector: screenshot, OCR, search, ask, record, translate,
   pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
-  removed once used.
+  removed once used. Search opens a page in the browser that sends the region straight to
+  Google Lens; the page is removed after a minute. Without a file host in between, other engines
+  can't fetch the picture, so `search.imageSearch.imageSearchEngineBaseUrl` has no effect, and
+  a notification says so when it is set. A region of more than 4 million pixels is shrunk first, because
+  Lens refuses pictures over about 20 MB.
 - **settings** (`settings`): the dashboard (Mod+Esc) and its pages. `settings open <page>` (or
   `settings page <page>`) opens it on one page. The page list has four groups (shell, system,
   input, hecate), and only the group of the page you are on is open. Ley is two of the pages:
@@ -347,6 +355,15 @@ not every minute.
 
 ### Notifications
 
+The shell keeps `org.freedesktop.Notifications` for as long as the service runs, so another daemon
+(mako, dunst) can't replace it: switch `notify` off first. One that was there before the shell keeps
+the name, and the shell takes over when it ends. The history holds the newest 500; what is on screen
+or waits for an answer is never dropped.
+
+With a gamepad, a tap of A never answers a permission request in the list. On a session's request it
+looks; A held for a second allows it through the session service, never through the notification, and
+only when the card shows the whole command. On another app's question A held gives its first answer.
+
 `services/notifications` keeps the list, `rules.rs` decides. Settings › notifications writes the
 `notifications` section of the shell's config:
 
@@ -366,7 +383,8 @@ not every minute.
 
 A notification that only updates its progress never counts as unread again. Replies follow KDE's
 `inline-reply`: an action of that name and the `NotificationReplied` signal, sent to the app that
-asked and to no one else.
+asked and to no one else. A notification with buttons, or with a reply being typed, can only be replaced
+by the program that sent it: `notify-send -A … -r <id>` run again brings a second one.
 
 ## Terminal: Seance
 

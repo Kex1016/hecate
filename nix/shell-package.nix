@@ -102,7 +102,10 @@ stdenv.mkDerivation {
     mkdir -p $out/bin $out/share/hecate-shell
     ln -s ${scripts} $out/share/hecate-shell/scripts
 
+    # HECATE_SHELL_USER_PATH: the PATH the shell was started with. The apps it starts get that
+    # one, not the tools below (crates/hecate-shell/src/panels/launcher/apps.rs).
     makeWrapper ${hecate-shell-native}/bin/hecate-shell $out/bin/hecate-shell \
+      --run 'export HECATE_SHELL_USER_PATH="$PATH"' \
       --prefix PATH : ${lib.makeBinPath runtimeTools} \
       --set-default HAIIRO_FONTS_DIR ${haiiro-fonts} \
       --set-default HECATE_SHELL_SOUNDS ${pkgs.sound-theme-freedesktop}/share/sounds/freedesktop/stereo

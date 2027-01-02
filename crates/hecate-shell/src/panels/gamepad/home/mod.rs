@@ -26,13 +26,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use haiiro_iced::iced;
 use haiiro_iced::pad;
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::key::{Named, Physical};
+use iced::keyboard::{self, Key};
 use iced::{Element, Subscription, Task, event};
 
+use crate::core::arm::Arm;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
 use crate::panels::gamepad::bus::Bus;
+use crate::panels::gamepad::shut;
+use crate::panels::launcher::apps;
 use crate::services::gamepad::{self, Mode};
 use crate::services::games::art::{self, Art, ArtKind};
 use crate::services::games::{self as games, Game, GameId, Launch};
@@ -85,7 +89,12 @@ fn inbox() -> impl futures::Stream<Item = Request> {
 #[derive(Debug, Clone)]
 pub enum Message {
     Request(Request),
-    Key(Key, bool),
+    /// A press: the key, where it is on the keyboard, whether it repeats, whether a widget
+    /// took it.
+    Key(Key, Physical, bool, bool),
+    KeyUp(Physical),
+    /// A home that opened itself is on screen.
+    Drawn,
     Games(Arc<games::State>),
     /// The pad service: mode, owner, pads.
     Gamepad(Arc<gamepad::State>),
@@ -121,6 +130,34 @@ pub struct PadHome {
     /// while the home is open makes it step aside, or its exclusive keyboard would keep the
     /// window from ever getting the focus.
     known: Option<BTreeSet<u64>>,
+    /// Set while a home that opened itself doesn't take keys yet.
+    pub wait: Option<Wait>,
+    /// How often it has opened itself, so each time is drawn anew.
+    opened: u64,
+}
+
+/// A bumped pad opens the home over whatever had the keyboard, and what is typed there lands
+/// on it. So it takes no key until it has been on screen a moment with none arriving, as the
+/// consent dialogs do ([`Arm`]).
+#[derive(Debug, Default)]
+pub struct Wait {
+    pub arm: Arm,
+    drawn: bool,
+}
+
+impl Wait {
+    /// A key went down: is the home taking keys now?
+    fn press(&mut self, key: &Physical, repeat: bool) -> bool {
+        if self.arm.press(key, repeat) {
+            return true;
+        }
+        // still being typed on: the wait starts again
+        if self.drawn {
+            self.arm.start();
+            self.arm.drawn();
+        }
+        false
+    }
 }
 
 /// Which piece of art at which size.
@@ -247,6 +284,7 @@ impl PadHome {
             return Task::none();
         }
         self.open = open;
+        self.wait = None;
         // a press held across opening or closing must not repeat into the other state
         self.pad.release_all();
         if open {
@@ -316,7 +354,8 @@ impl PadHome {
             }
             TileState::Idle | TileState::Failed => {
                 let argv = launch::argv(&game);
-                let pid = launch::spawn(&argv, &game.title);
+                let name = argv.first().map_or("game", |p| p.rsplit('/').next().unwrap_or(p));
+                let pid = apps::launch(&argv, name, None);
                 if pid.is_none() {
                     self.toast(format!("couldn't run {}", argv.first().map_or("", |s| s)));
                     return Task::none();
@@ -339,9 +378,10 @@ impl PadHome {
         };
         if let Launch::Steam { appid } = game.launch {
             // in its own scope too: this may be what starts Steam
-            let _ = launch::spawn(
+            let _ = apps::launch(
                 &["steam".into(), format!("steam://gameproperties/{appid}")],
                 "steam",
+                None,
             );
         }
         Task::none()
@@ -366,7 +406,7 @@ impl PadHome {
                 Some((_, call)) => {
                     let mut argv = vec!["hecate-shell".to_owned(), "msg".into()];
                     argv.extend(call.iter().map(|s| (*s).to_owned()));
-                    crate::panels::launcher::apps::spawn(&argv);
+                    apps::spawn(&argv);
                     self.set_open(false)
                 }
                 None => self.play(ctx),
@@ -488,6 +528,9 @@ impl PadHome {
     }
 
     fn request(&mut self, r: Request, ctx: &Ctx) -> Task<Message> {
+        if shut(ctx) && r != Request::Close {
+            return Task::none();
+        }
         match r {
             Request::Open => self.set_open(true),
             Request::Close => self.set_open(false),
@@ -511,7 +554,12 @@ impl PadHome {
         }
         match (was, state.mode) {
             (Mode::Pad, Mode::Pad) => Task::none(),
-            (_, Mode::Pad) if !shell_busy(ctx) && !ctx.locking => self.set_open(true),
+            (_, Mode::Pad) if !self.open && !shell_busy(ctx) && !shut(ctx) => {
+                self.opened += 1;
+                let task = self.set_open(true);
+                self.wait = Some(Wait::default());
+                task
+            }
             (Mode::Pad, _) => self.set_open(false),
             _ => Task::none(),
         }
@@ -539,8 +587,19 @@ fn focus_window(id: u64) -> Task<Message> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
-            Some(Message::Key(key, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            physical_key,
+            repeat,
+            status == event::Status::Captured,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -587,21 +646,42 @@ impl Panel for PadHome {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        view::view(self, ctx)
+        // always: a root that comes and goes would start the window's animation over
+        common::drawn(view::view(self, ctx), self.opened, Message::Drawn)
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Request(r) => self.request(r, ctx),
-            Message::Key(key, captured) => {
+            Message::Key(key, physical, repeat, captured) => {
                 if !self.open || captured {
                     return Task::none();
                 }
+                if let Some(wait) = self.wait.as_mut()
+                    && !wait.press(&physical, repeat)
+                {
+                    return Task::none();
+                }
+                self.wait = None;
                 self.key(key, ctx)
+            }
+            Message::KeyUp(physical) => {
+                if let Some(wait) = self.wait.as_mut() {
+                    wait.arm.release(&physical);
+                }
+                Task::none()
+            }
+            Message::Drawn => {
+                if let Some(wait) = self.wait.as_mut() {
+                    wait.drawn = true;
+                    wait.arm.drawn();
+                }
+                Task::none()
             }
             Message::Gamepad(state) => self.gamepad(&state, ctx),
             Message::Pad(ev) => {
-                if !self.open {
+                // one already on its way as the lock came up is not played
+                if !self.open || shut(ctx) {
                     return Task::none();
                 }
                 let cmds = self.pad.input(kit_input(ev.input), Instant::now());
@@ -628,6 +708,9 @@ impl Panel for PadHome {
                 Task::none()
             }
             Message::PadTick(now) => {
+                if shut(ctx) {
+                    return Task::none();
+                }
                 let cmds = self.pad.tick(now);
                 self.cmds(cmds, ctx)
             }
@@ -666,7 +749,7 @@ impl Panel for PadHome {
             crate::services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
         ];
         // never under the lock or the polkit dialog (N18 #2)
-        if self.open && !ctx.locking && !gamepad::blocked() {
+        if self.open && !shut(ctx) {
             subs.push(gamepad::events().map(Message::Pad));
         }
         // the library is loaded while the home is up or a launch is being watched
@@ -698,8 +781,8 @@ impl Panel for PadHome {
         if !pressed {
             return Task::none();
         }
-        // under the lock the home only closes (N18 #2)
-        if ctx.locking {
+        // under the lock or a question the home only closes (N18 #2)
+        if shut(ctx) {
             return match name {
                 "padHome" | "padHomeClose" | "padHomeB" => self.set_open(false),
                 _ => Task::none(),

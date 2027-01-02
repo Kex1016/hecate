@@ -208,6 +208,14 @@ impl Graph {
         .app()
     }
 
+    /// The node with this serial. Nodes get the numbers of ones that went, never their serials.
+    pub fn with_serial(&self, serial: u32) -> Option<u32> {
+        self.nodes
+            .iter()
+            .find(|(_, n)| n.serial == serial)
+            .map(|(id, _)| *id)
+    }
+
     /// Who hears or sees you now, one entry a stream.
     pub fn streams(&self) -> Vec<Stream> {
         let mut out: Vec<Stream> = Vec::new();
@@ -359,6 +367,16 @@ mod tests {
         assert_eq!(b.apps().len(), 1);
         b.0.remove(app);
         assert!(b.apps().is_empty());
+    }
+
+    #[test]
+    fn a_stream_that_went_is_not_taken_for_the_one_with_its_number() {
+        let mut b = Build::default();
+        let app = b.app("guvcview", IN);
+        let serial = b.0.nodes[&app].serial;
+        assert_eq!(b.0.with_serial(serial), Some(app));
+        b.0.nodes.get_mut(&app).unwrap().serial = serial + 1;
+        assert_eq!(b.0.with_serial(serial), None);
     }
 
     #[test]

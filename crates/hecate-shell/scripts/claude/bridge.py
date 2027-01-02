@@ -389,7 +389,6 @@ class Bridge:
             "--print-id",
             "--hint=string:x-hecate-claude-request:" + request["id"],
             "--hint=string:x-hecate-claude-session:" + request["sessionId"],
-            "--action=allow=allow",
             "--action=deny=deny",
             "--action=look=look",
             "--",
@@ -439,9 +438,8 @@ class Bridge:
                     continue
             if note.closing or self.notes.get(note.request) is not note:
                 continue  # withdrawn: whatever it says now is not an answer
-            if action == "allow":
-                self.decide(note.request, "allow")
-            elif action == "deny":
+            # "allow" is not offered, and not taken either: a notification may cut the request and has no wait
+            if action == "deny":
                 self.decide(note.request, "deny")
             elif action == "look":
                 self.say({"type": "event", "name": "look", "session": note.session})

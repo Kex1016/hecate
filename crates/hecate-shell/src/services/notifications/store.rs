@@ -14,6 +14,8 @@
 //!   `notifications.timeout` when the app left it to the server (-1). 0 never times out.
 //!   Urgent ones (critical, the `permission` category, Claude asking to allow something) never
 //!   time out, nor does one that is `pinned` (a reply is being typed in it). A timed-out popup stays in the history, except a transient one, which goes.
+//! - The history holds the newest [`HISTORY`] closed ones; what is on screen or waits for an
+//!   answer is never dropped.
 //! - The history is `$XDG_CACHE_HOME/quickshell/notifications/notifications.json`, written on
 //!   every add and remove, in the QML shell's format (hecate-mcp reads it too). The picture of
 //!   a notification is deleted with it.
@@ -29,6 +31,8 @@ use serde_json::Value;
 use super::rules::{self, Hush, Rules, Switch, Why};
 use crate::panels::widgets::time::Local;
 
+/// How many closed notifications the history holds; the oldest ones go first.
+const HISTORY: usize = 500;
 /// How many apps are remembered; the ones not heard of for longest go first.
 const APPS: usize = 100;
 
@@ -131,6 +135,8 @@ pub struct Notification {
     pub resident: bool,
     /// A Claude permission request (hint `x-hecate-claude-request`).
     pub claude_request: bool,
+    /// The session's request it says it is about, by that hint. Any program can say so.
+    pub request_id: String,
     /// Never times out (see [`is_urgent`]).
     pub urgent: bool,
     /// The `value` hint, 0 to 100: how far a copy or download has got.
@@ -147,12 +153,19 @@ pub struct Notification {
     pub pinned: bool,
     /// The app's name on the bus.
     pub sender: String,
+    /// Another one for every arrival, a replacement's too, which keeps the id.
+    pub serial: u64,
 }
 
 impl Notification {
     /// The name its app's rule is under.
     pub fn key(&self) -> String {
         rules::key(&self.app_name)
+    }
+
+    /// On screen, or waiting for an answer.
+    fn open(&self) -> bool {
+        self.popup || (self.live && (self.urgent || self.claude_request))
     }
 
     /// A copy or download that is still going.
@@ -206,6 +219,7 @@ pub struct Incoming {
     pub transient: bool,
     pub resident: bool,
     pub claude_request: bool,
+    pub request_id: String,
     /// The `value` hint, 0 to 100.
     pub progress: Option<u8>,
     pub reply: Option<ReplyLine>,
@@ -272,16 +286,20 @@ pub struct Store {
     /// The sound the last [`Store::notify`] asks for.
     ring: Option<String>,
     next_id: u32,
+    /// How many arrived.
+    serial: u64,
 }
 
 impl Store {
     pub fn new(list: Vec<Notification>) -> Store {
         let next_id = list.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
-        Store {
+        let mut store = Store {
             list,
             next_id: next_id.max(1),
             ..Default::default()
-        }
+        };
+        store.drop_old();
+        store
     }
 
     fn take_id(&mut self) -> u32 {
@@ -418,22 +436,32 @@ impl Store {
 
     // ── what arrives ─────────────────────────────────────────────────────────────────────
 
+    /// The live notification that `n` takes the place of. Any program may replace any (a script
+    /// run again has another name on the bus), except one that waits for an answer: what is typed
+    /// or pressed in it is meant for the program that asked.
+    fn replaced(&self, n: &Incoming) -> Option<usize> {
+        let i = self
+            .list
+            .iter()
+            .position(|o| n.replaces_id != 0 && o.id == n.replaces_id && o.live)?;
+        let old = &self.list[i];
+        let waits = old.pinned || old.has_default_action || !old.actions.is_empty();
+        (old.sender == n.sender || !waits).then_some(i)
+    }
+
     /// A copy or download moving its bar: the same message, not a new one.
     pub fn is_step(&self, n: &Incoming) -> bool {
         n.progress.is_some_and(|p| p < 100)
-            && self
-                .get(n.replaces_id)
-                .is_some_and(|o| o.live && o.progress.is_some())
+            && self.replaced(n).is_some_and(|i| self.list[i].progress.is_some())
     }
 
     /// A new notification (or a replacement of a live one). Returns its id.
     pub fn notify(&mut self, n: Incoming, now: i64) -> u32 {
         let urgent = is_urgent(&n);
         let moved = self.is_step(&n);
-        let replacing = (n.replaces_id != 0)
-            .then(|| self.list.iter().position(|o| o.id == n.replaces_id && o.live))
-            .flatten();
+        let replacing = self.replaced(&n);
         let old = replacing.map(|i| self.list.remove(i));
+        self.serial += 1;
         let id = old.as_ref().map_or_else(|| self.take_id(), |o| o.id);
         let has_default_action = n.actions.iter().any(|a| a.identifier == "default");
         let mut new = Notification {
@@ -457,11 +485,13 @@ impl Store {
             transient: n.transient,
             resident: n.resident,
             claude_request: n.claude_request,
+            request_id: n.request_id,
             urgent,
             progress: n.progress,
             live: true,
             pinned: old.as_ref().is_some_and(|o| o.pinned),
             sender: n.sender,
+            serial: self.serial,
             ..Default::default()
         };
         let rule = self.rules.app(&new.key(), now);
@@ -549,20 +579,33 @@ impl Store {
         self.next_expiry().into_iter().chain(self.next_quiet(now)).min()
     }
 
-    /// Time popups out. Transient ones leave the history too.
+    /// Time popups out.
     pub fn tick(&mut self, now: i64) -> Vec<Outgoing> {
         let mut out = Vec::new();
-        let mut gone = Vec::new();
         for n in &mut self.list {
             if n.popup && !n.pinned && n.expires.is_some_and(|t| t <= now) {
                 n.expires = None;
                 n.popup = false;
-                if n.transient {
-                    gone.push(n.id);
-                }
             }
         }
         self.settle(now);
+        out.extend(self.drop_spent());
+        out
+    }
+
+    /// Transient ones leave once they are not shown, nor will be. While popups are held off, the
+    /// quick panel is open and shows the list instead.
+    pub fn drop_spent(&mut self) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        if self.popups_inhibited {
+            return out;
+        }
+        let gone: Vec<u32> = self
+            .list
+            .iter()
+            .filter(|n| n.transient && !n.popup && !n.held)
+            .map(|n| n.id)
+            .collect();
         for id in gone {
             if let Some(n) = self.remove(id)
                 && n.live
@@ -570,6 +613,24 @@ impl Store {
                 out.push(Outgoing::Closed(id, CloseReason::Expired));
             }
         }
+        out
+    }
+
+    /// The history has an end: every change goes through all of it. What is still open stays.
+    pub fn drop_old(&mut self) -> Vec<Outgoing> {
+        let closed = self.list.iter().filter(|n| !n.open()).count();
+        let mut over = closed.saturating_sub(HISTORY);
+        let mut out = Vec::new();
+        self.list.retain(|n| {
+            if over == 0 || n.open() {
+                return true;
+            }
+            over -= 1;
+            if n.live {
+                out.push(Outgoing::Closed(n.id, CloseReason::Expired));
+            }
+            false
+        });
         out
     }
 
@@ -671,7 +732,12 @@ impl Store {
 
     /// The history as the file holds it.
     pub fn to_json(&self) -> String {
-        let v: Vec<Saved> = self.list.iter().map(Saved::from).collect();
+        let v: Vec<Saved> = self
+            .list
+            .iter()
+            .filter(|n| !n.transient)
+            .map(Saved::from)
+            .collect();
         serde_json::to_string_pretty(&v).unwrap_or_else(|_| "[]".into())
     }
 }

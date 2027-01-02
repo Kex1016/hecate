@@ -2,9 +2,9 @@
 //! case ("1.6 MiB", "9 dec 22:41", "-rw-r--r--").
 
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hecate_satchel::core::ops::names;
 use unicode_width::UnicodeWidthChar;
 
 /// `1.6 MiB`, `412 B`.
@@ -163,42 +163,9 @@ pub fn perms(mode: u32, link: bool) -> String {
     s
 }
 
-/// A name for the screen: valid UTF-8 as it is, other bytes as `\xNN`, control characters as
-/// `\n`-style escapes, so a non-UTF-8 name still lists and can be told apart.
+/// A name for the screen: see [`names::shown`].
 pub fn name(name: &OsStr) -> String {
-    let bytes = name.as_bytes();
-    let mut out = String::with_capacity(bytes.len());
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        match std::str::from_utf8(rest) {
-            Ok(s) => {
-                push_escaped(&mut out, s);
-                break;
-            }
-            Err(e) => {
-                let (good, bad) = rest.split_at(e.valid_up_to());
-                push_escaped(&mut out, std::str::from_utf8(good).unwrap_or_default());
-                let n = e.error_len().unwrap_or(bad.len()).max(1);
-                for b in &bad[..n] {
-                    out.push_str(&format!("\\x{b:02x}"));
-                }
-                rest = &bad[n..];
-            }
-        }
-    }
-    out
-}
-
-fn push_escaped(out: &mut String, s: &str) {
-    for c in s.chars() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
-            c => out.push(c),
-        }
-    }
+    names::shown(name)
 }
 
 /// How many 8px cells a string takes (wide glyphs take two).
@@ -345,6 +312,19 @@ mod tests {
         let n = OsStr::from_bytes(b"caf\xe9\n.txt");
         assert_eq!(name(n), "caf\\xe9\\n.txt");
         assert_eq!(name(OsStr::new("tarn.png")), "tarn.png");
+    }
+
+    #[test]
+    fn a_name_that_turns_the_text_around_shows_it() {
+        assert_eq!(
+            name(OsStr::new("invoice\u{202e}fdp.exe")),
+            "invoice\\u{202e}fdp.exe"
+        );
+        assert_eq!(name(OsStr::new("a\u{2066}b\u{2069}c")), "a\\u{2066}b\\u{2069}c");
+        // joiners and emoji selectors belong to real names
+        for real in ["می\u{200c}خواهم.txt", "👩\u{200d}💻.png", "❤\u{fe0f}.png"] {
+            assert_eq!(name(OsStr::new(real)), real);
+        }
     }
 
     #[test]

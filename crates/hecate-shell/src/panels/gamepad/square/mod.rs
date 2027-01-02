@@ -24,7 +24,8 @@ use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
 use crate::panels::gamepad::bus::Bus;
-use crate::panels::gamepad::home;
+use crate::panels::gamepad::menu::actions::{self, Action};
+use crate::panels::gamepad::{home, shut};
 
 /// Where the stick or D-pad points while the shell button is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -195,32 +196,49 @@ pub fn describe(action: &str) -> (String, &'static str) {
     (action.to_owned(), key)
 }
 
+/// What a cell's action comes to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Runs {
+    /// The controller home, opened rather than toggled.
+    Home,
+    /// The region picker: the square is the desktop's, where there is something to pick.
+    Region,
+    /// The shortcut of the pad's notifications list.
+    Notifications,
+    /// The shell menu's held A: a cell runs as the button is let go, with nothing to hold.
+    QuitGame,
+    /// As a chord or the shell menu's row would.
+    Action(Action),
+}
+
+/// `None` for a name nobody knows.
+pub fn runs(action: &str) -> Option<Runs> {
+    Some(match action.trim() {
+        "home" => Runs::Home,
+        "screenshot" => Runs::Region,
+        "notifications" => Runs::Notifications,
+        other => match actions::parse(other)? {
+            Action::QuitGame => Runs::QuitGame,
+            a => Runs::Action(a),
+        },
+    })
+}
+
 /// Runs a cell's action.
-// TODO(G7): `crate::panels::gamepad::menu::actions::run(action)` once it lands; this covers the
-// eight defaults only.
-pub fn run(action: &str) {
-    use crate::panels::launcher::apps::spawn;
+pub fn run(action: &str, ctx: &Ctx) {
     let shell = |args: &[&str]| {
         let mut argv = vec!["hecate-shell".to_owned(), "msg".into()];
         argv.extend(args.iter().map(|s| (*s).to_owned()));
-        spawn(&argv);
+        crate::panels::launcher::apps::spawn(&argv);
     };
-    match action {
-        "home" => home::post(home::Request::Open),
-        "launcher" => shell(&["search", "open"]),
-        "quick" => shell(&["sidebarRight", "open"]),
+    match runs(action) {
+        Some(Runs::Home) => home::post(home::Request::Open),
+        Some(Runs::Region) => shell(&["region", "screenshot"]),
         // G6's pad notifications list
-        "notifications" => shell(&["shortcut", "trigger", "notificationsOpen"]),
-        "media" => shell(&["mediaControls", "open"]),
-        "screenshot" => shell(&["region", "screenshot"]),
-        "session" => shell(&["session", "open"]),
-        // the pad window picker isn't drawn yet: hecate's overview stands in
-        "windows" => {
-            crate::services::hub::runtime().spawn(async {
-                let _ = crate::ipc::compositor::action(serde_json::json!("toggle_overview")).await;
-            });
-        }
-        other => tracing::warn!("padSquare: no action named {other:?}"),
+        Some(Runs::Notifications) => shell(&["shortcut", "trigger", "notificationsOpen"]),
+        Some(Runs::QuitGame) => shell(&["shortcut", "trigger", "padQuitGame"]),
+        Some(Runs::Action(a)) => actions::run(&a, &ctx.config, ctx.compositor.focused_output.as_deref()),
+        None => tracing::warn!("padSquare: no action named {action:?}"),
     }
 }
 
@@ -254,6 +272,11 @@ impl PadSquare {
     }
 
     pub fn input(&mut self, input: Input, ctx: &Ctx) -> Task<Message> {
+        // under the lock or a question nothing opens or runs
+        if shut(ctx) && !matches!(input, Input::Kind(_)) {
+            self.open = false;
+            return Task::none();
+        }
         match input {
             Input::Kind(kind) => self.kind = kind,
             Input::Open => {
@@ -268,7 +291,7 @@ impl PadSquare {
                 if let Some(slot) = self.pointed.slot() {
                     let action = cells(ctx)[slot].clone();
                     if !self.dry {
-                        run(&action);
+                        run(&action, ctx);
                     }
                     self.last_run = Some(action);
                 }

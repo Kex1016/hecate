@@ -2,8 +2,8 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- Scribe's save-as-root helper (crates/hecate-scribe/src/helper): one action, an admin's
-     password. An active session keeps the answer a few minutes (the ScribeNix board: "saving
-     asks for your password once"); the path is in the prompt's details. -->
+     password at every save. No answer is kept: it would let other programs of the session save
+     files too. The path is in the prompt. -->
 <policyconfig>
   <vendor>hecate</vendor>
   <vendor_url>https://github.com/Kex1016/hecate</vendor_url>
@@ -14,7 +14,7 @@
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
 </policyconfig>

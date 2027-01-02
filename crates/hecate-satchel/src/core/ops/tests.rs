@@ -431,3 +431,216 @@ fn eacces_on_one_file_goes_on_with_the_rest() {
     );
     assert_eq!(std::fs::read_dir(dst.join("src")).unwrap().count(), 3);
 }
+
+/// The destination is inside the source, which only the disk can tell.
+#[test]
+fn a_folder_is_not_copied_into_itself_through_a_link() {
+    for (mode, merge) in [(Mode::Copy, false), (Mode::Copy, true), (Mode::Move, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("A");
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        std::fs::write(a.join("f"), b"x").unwrap();
+        if merge {
+            std::fs::create_dir(a.join("A")).unwrap();
+        }
+        for (link, target) in [("to-it", "A"), ("below-it", "A/sub")] {
+            let link = dir.path().join(link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let before = snapshot(dir.path());
+            let ctx = Ctx::new();
+            let mut ask = |_: &Conflict| Resolution::always(Choice::Merge);
+            let report = Transfer::new(&ctx, mode, CopyOpts::default(), &mut ask)
+                .into_dir(std::slice::from_ref(&a), &link);
+            assert!(report.fatal.is_none() && report.done.is_empty(), "{report:?}");
+            assert_eq!(report.failed.len(), 1);
+            let said = report.failed[0].to_string();
+            assert!(said.contains("can't go inside itself"), "{said}");
+            assert_eq!(snapshot(dir.path()), before);
+        }
+    }
+}
+
+/// Beside the source through a link is not inside it.
+#[test]
+fn a_folder_copied_next_to_itself_through_a_link_is_numbered() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("here/A")).unwrap();
+    std::os::unix::fs::symlink("here", dir.path().join("link")).unwrap();
+    let ctx = Ctx::new();
+    let report = Transfer::new(&ctx, Mode::Copy, CopyOpts::default(), &mut never)
+        .into_dir(&[dir.path().join("here/A")], &dir.path().join("link"));
+    assert!(report.is_clean(), "{report:?}");
+    assert!(dir.path().join("here/A (1)").is_dir());
+}
+
+/// A phone, a network share or a drive mounted for someone else takes the bytes and refuses the
+/// mode or the times: the copy is still a copy.
+#[test]
+fn a_destination_that_keeps_no_attributes_still_gets_the_file() {
+    for point in [Point::Mode, Point::Times] {
+        for errno in [libc::EPERM, libc::EOPNOTSUPP, libc::ENOSYS, libc::EINVAL] {
+            for mode in [Mode::Copy, Mode::Move] {
+                let dir = tempfile::tempdir().unwrap();
+                let (src, dst) = (dir.path().join("f"), dir.path().join("dst"));
+                std::fs::write(&src, b"the bytes").unwrap();
+                std::fs::create_dir(&dst).unwrap();
+                let faults = cross_device(Faults::new()).fail_from(point, 0, errno);
+                let ctx = Ctx {
+                    faults: Some(Arc::new(faults)),
+                    ..Ctx::new()
+                };
+                let report = Transfer::new(&ctx, mode, CopyOpts::default(), &mut never)
+                    .into_dir(std::slice::from_ref(&src), &dst);
+                assert!(report.is_clean(), "{point:?} {errno}: {:?}", report.failed);
+                assert_eq!(std::fs::read(dst.join("f")).unwrap(), b"the bytes");
+                assert_eq!(src.exists(), mode == Mode::Copy);
+            }
+        }
+        // a failing disk is no such refusal
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("f");
+        std::fs::write(&src, b"x").unwrap();
+        let dst = dir.path().join("dst");
+        std::fs::create_dir(&dst).unwrap();
+        let ctx = Ctx {
+            faults: Some(Arc::new(Faults::new().fail(point, 0, libc::EIO))),
+            ..Ctx::new()
+        };
+        let report = Transfer::new(&ctx, Mode::Copy, CopyOpts::default(), &mut never).into_dir(&[src], &dst);
+        assert!(!report.is_clean());
+        assert!(!dst.join("f").exists());
+    }
+}
+
+/// `copy_file_range` says only that something failed: the plain read and write that follow say
+/// which side, and a source that can't be read costs that file, not the rest.
+#[test]
+fn an_unreadable_file_is_named_and_the_rest_is_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+    for n in ["a", "b", "c"] {
+        write(&src.join(n), b"data");
+    }
+    std::fs::create_dir(&dst).unwrap();
+    let go = |faults: Faults| {
+        let ctx = Ctx {
+            faults: Some(Arc::new(faults)),
+            ..Ctx::new()
+        };
+        let opts = CopyOpts {
+            reflink: Reflink::Never,
+            ..CopyOpts::default()
+        };
+        Transfer::new(&ctx, Mode::Copy, opts, &mut never).into_dir(std::slice::from_ref(&src), &dst)
+    };
+    let r = go(Faults::new().fail(Point::Read, 1, libc::EIO));
+    assert!(r.fatal.is_none(), "{r:?}");
+    assert_eq!(r.failed.len(), 1);
+    assert!(
+        matches!(&r.failed[0], Error::Io { op: Op::Read, path, .. } if *path == src.join("b")),
+        "{r:?}"
+    );
+    assert!(dst.join("src/a").exists() && dst.join("src/c").exists() && !dst.join("src/b").exists());
+    std::fs::remove_dir_all(dst.join("src")).unwrap();
+
+    let r = go(Faults::new().fail(Point::CopyRange, 1, libc::EIO));
+    assert!(r.is_clean(), "{r:?}");
+    assert_eq!(std::fs::read(dst.join("src/b")).unwrap(), b"data");
+}
+
+#[test]
+fn folders_keep_their_extended_attributes() {
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+    for mode in [Mode::Copy, Mode::Move] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        write(&src.join("sub/f"), b"x");
+        std::fs::create_dir(&dst).unwrap();
+        for d in [&src, &src.join("sub")] {
+            if setxattr(d, "user.tag", b"red", XattrFlags::empty()).is_err() {
+                return; // this filesystem has none
+            }
+        }
+        let ctx = Ctx {
+            faults: Some(Arc::new(cross_device(Faults::new()))),
+            ..Ctx::new()
+        };
+        let r = Transfer::new(&ctx, mode, CopyOpts::default(), &mut never)
+            .into_dir(std::slice::from_ref(&src), &dst);
+        assert!(r.is_clean(), "{r:?}");
+        for d in [dst.join("src"), dst.join("src/sub")] {
+            let mut v = [0u8; 8];
+            let n = getxattr(&d, "user.tag", &mut v[..]).unwrap_or(0);
+            assert_eq!(&v[..n], b"red", "{mode:?} {}", d.display());
+        }
+    }
+}
+
+/// A move across drives takes the source away only while it is still what was copied: another
+/// program may save it meanwhile, and a drive reached two ways shows the new copy as the source.
+#[test]
+fn a_source_that_is_no_longer_what_was_copied_is_kept() {
+    for same_file in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        std::fs::write(a.join("f"), b"first").unwrap();
+        std::fs::write(b.join("f"), b"old").unwrap();
+        let copy = b.join("f");
+        let faults = Faults::new().run(Point::Unlink, 0, move |src| {
+            if same_file {
+                std::fs::remove_file(src).unwrap();
+                std::fs::hard_link(&copy, src).unwrap();
+            } else {
+                std::fs::write(src, b"second").unwrap();
+            }
+        });
+        let ctx = Ctx {
+            faults: Some(Arc::new(cross_device(faults))),
+            ..Ctx::new()
+        };
+        let mut over = |_: &Conflict| Resolution {
+            choice: Choice::Overwrite,
+            apply_to_rest: false,
+        };
+        let report =
+            Transfer::new(&ctx, Mode::Move, CopyOpts::default(), &mut over).into_dir(&[a.join("f")], &b);
+        let want: &[u8] = if same_file { b"first" } else { b"second" };
+        assert_eq!(std::fs::read(a.join("f")).unwrap(), want);
+        assert_eq!(std::fs::read(b.join("f")).unwrap(), b"first");
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    }
+}
+
+/// The other ways a file can be pasted over itself, as the user.
+#[test]
+fn a_move_over_the_same_file_loses_neither_name() {
+    for source in ["a/d/f", "a/d"] {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["a/d", "b/d"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        std::fs::write(dir.path().join("a/d/f"), b"x").unwrap();
+        std::fs::hard_link(dir.path().join("a/d/f"), dir.path().join("b/d/f")).unwrap();
+        std::os::unix::fs::symlink("a", dir.path().join("via")).unwrap();
+        let before = snapshot(dir.path());
+        let src = dir.path().join(source);
+        for to in ["a", "via", "b"] {
+            let dest = dir.path().join(source.replacen('a', to, 1));
+            let mut over = |_: &Conflict| Resolution {
+                choice: Choice::Merge,
+                apply_to_rest: false,
+            };
+            for faults in [Faults::new(), cross_device(Faults::new())] {
+                let ctx = Ctx {
+                    faults: Some(Arc::new(faults)),
+                    ..Ctx::new()
+                };
+                let _ = Transfer::new(&ctx, Mode::Move, CopyOpts::default(), &mut over)
+                    .into_dir(std::slice::from_ref(&src), dest.parent().unwrap());
+                assert_eq!(snapshot(dir.path()), before, "{source} {to}");
+            }
+        }
+    }
+}

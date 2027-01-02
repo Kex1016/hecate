@@ -11,6 +11,9 @@ use zbus::zvariant::Fd;
     default_path = "/org/hecate/SatchelHelper"
 )]
 pub trait Helper {
+    /// What the calls of this connection will do, asked for in one prompt
+    /// ([`crate::task::Change::wire`]).
+    fn begin(&self, changes: &[crate::task::Wire]) -> zbus::Result<()>;
     fn copy(&self, dir: &[u8], name: &[u8], source: Fd<'_>, replace: bool) -> zbus::Result<u64>;
     fn make_dir(&self, dir: &[u8], name: &[u8], mode: u32) -> zbus::Result<()>;
     fn rename(

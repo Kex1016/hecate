@@ -113,3 +113,41 @@ async fn a_written_record_is_noticed_without_polling() {
     std::fs::write(&file, r#"{"command":"b"}"#).unwrap();
     assert_eq!(next(5000).await, Ok(Some(())), "watched again");
 }
+
+/// Asked about one command, and another one fails before the answer is there.
+#[test]
+fn an_answer_is_not_shown_under_another_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.json");
+    let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+    let mut t = ClaudeFailToast::default();
+    std::fs::write(&file, r#"{"command":"a"}"#).unwrap();
+    t.reload_from(&file);
+    t.running = true;
+    let asked = t.run;
+    std::fs::write(&file, r#"{"command":"b"}"#).unwrap();
+    t.reload_from(&file);
+    let _ = t.update(Message::Answered(asked, Ok("because of a".into())), &ctx);
+    assert!(t.answer.is_empty(), "{}", t.answer);
+    let _ = t.update(Message::Answered(t.run, Ok("because of b".into())), &ctx);
+    assert_eq!(t.answer, "because of b");
+}
+
+/// "sent" says what the button sends: also that there is more than fits.
+#[test]
+fn the_sent_view_counts_the_lines_it_leaves_out() {
+    let mut t = ClaudeFailToast {
+        rec: Some(Record {
+            command: "make".into(),
+            output: "line\n".repeat(40),
+            ..Record::default()
+        }),
+        ..ClaudeFailToast::default()
+    };
+    t.context = true;
+    let (lines, more) = t.sent_lines();
+    assert_eq!((lines.len(), more), (14, 30));
+    // a long line wraps instead of running out of the block
+    t.rec.as_mut().unwrap().output = "x".repeat(300);
+    assert!(t.sent_lines().0.iter().all(|l| l.len() <= TOAST_CELLS - 2));
+}
