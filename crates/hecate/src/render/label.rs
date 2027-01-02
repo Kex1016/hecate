@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(width("kitty", ""), Some(5 * 8));
         assert_eq!(width("", "untitled"), Some(8 * 8));
         assert_eq!(width("", " \n "), None);
-        // Wide glyphs from the fallback face take two cells; the VGA face has ő itself.
+        // Wide glyphs from the fallback face take two cells; Cantrip has ő itself.
         assert_eq!(width("foot", "日本語"), Some((6 + 6) * 8));
         assert_eq!(width("foot", "őrület"), Some((6 + 6) * 8));
         // A zero-width joiner sequence and a variation selector take no room.

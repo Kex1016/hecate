@@ -681,7 +681,7 @@
   --elevation-high: none;
   --elevation-stroke: none;
 
-  /* Type: the VGA face for everything, code included. */
+  /* Type: Cantrip for everything, code included. */
   --font-primary: var(--haiiro-font-mono);
   --font-display: var(--haiiro-font-mono);
   --font-headline: var(--haiiro-font-mono);
@@ -974,7 +974,7 @@ nav:is([class^="guilds_"], [class*=" guilds_"]) :is([class^="item_"], [class*=" 
 }
 
 /* Code blocks (ShikiCodeblocks, Rosé Pine theme set in the plugin): DS CodeBlock, on base
-   with a hairline, VGA at 16px like the rest of the type. */
+   with a hairline, Cantrip at 16px like the rest of the type. */
 .vc-shiki-root {
   background: var(--haiiro-color-base) !important;
   border: var(--haiiro-border-hairline) solid var(--haiiro-ink-hairline) !important;

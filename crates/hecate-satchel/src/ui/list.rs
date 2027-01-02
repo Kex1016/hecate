@@ -28,7 +28,7 @@ use super::fmt;
 use super::icons;
 use super::model::{Folder, Listing, Row};
 
-/// The text size: the VGA face at its native 16px.
+/// The text size: Cantrip at its native 16px.
 pub const SIZE: f32 = 16.;
 /// One cell of the face.
 pub const CELL: f32 = 8.;
@@ -659,7 +659,7 @@ fn byte_at(s: &str, chars: usize) -> usize {
     s.char_indices().nth(chars).map_or(s.len(), |(b, _)| b)
 }
 
-/// One line in the VGA face.
+/// One line in Cantrip.
 pub fn text_at(r: &mut Renderer, s: &str, at: Point, color: Color, clip: Rectangle) {
     draw::line(r, s, at, fonts::MONO, SIZE, color, clip);
 }
