@@ -500,7 +500,16 @@ impl State {
     /// surface has the keyboard: once the client is torn down, the same loop iteration finds
     /// the focus dead and picks the next one (`update_keyboard_focus_if_needed`). A dying
     /// target never gets it.
+    ///
+    /// While the session is locked only a lock surface gets the keyboard, whoever asks: what is
+    /// typed there is a password.
     pub(crate) fn set_keyboard_focus(&mut self, target: Option<WlSurface>, serial: Serial) {
+        if self.hecate.wm.is_locked()
+            && let Some(target) = &target
+            && !self.hecate.wm.lock_surfaces().any(|s| s.wl_surface() == target)
+        {
+            return;
+        }
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
         let current = keyboard.current_focus();
         if [&current, &target].into_iter().flatten().any(client_is_dying) {

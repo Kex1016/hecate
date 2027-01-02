@@ -184,6 +184,136 @@ fn a_popup_grab_does_not_take_the_keyboard_from_the_polkit_dialog() {
     assert_eq!(key_events(&mut f, polkit, &dialog), 4);
 }
 
+/// A focus grab (hyprland_focus_grab_v1) under the lock, its keys typed before the end of the same
+/// pass of the event loop, when nothing has put the keyboard back yet.
+#[test]
+fn a_focus_grab_while_locked_does_not_take_the_keyboard_from_the_lock() {
+    let (mut f, app, window) = app();
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    assert!(has_keyboard(&mut f, locker, &lock_surface));
+
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.client(app).send_sync();
+    f.dispatch_mid_pass();
+    type_keys(&mut f, 3);
+    f.double_roundtrip(app);
+    f.double_roundtrip(locker);
+
+    assert!(
+        f.client(app).state.focus_grabs_cleared.contains(&grab),
+        "the app hears that it has no grab"
+    );
+    assert!(!f.hecate().hecate.focus_grab_state.is_active());
+    assert_eq!(key_events(&mut f, app, &window), 0, "no key reaches the app");
+    assert_eq!(
+        key_events(&mut f, locker, &lock_surface),
+        6,
+        "every key reaches the lock"
+    );
+}
+
+/// The lock screen's program is gone and the session stays locked: nobody gets the keys.
+#[test]
+fn a_focus_grab_gets_no_keys_while_locked_without_a_lock_screen() {
+    let (mut f, app, window) = app();
+    let locker = lock(&mut f);
+    f.kill_client(locker);
+    f.double_roundtrip(app);
+    assert!(f.hecate().hecate.wm.is_locked());
+
+    f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    type_keys(&mut f, 3);
+    f.double_roundtrip(app);
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+#[test]
+fn a_focus_grab_active_when_the_session_locks_ends() {
+    let (mut f, app, window) = app();
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    assert!(f.hecate().hecate.focus_grab_state.is_active());
+
+    let locker = lock(&mut f);
+    f.double_roundtrip(app);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    assert_eq!(f.client(app).state.focus_grabs_cleared, vec![grab]);
+    assert!(!f.hecate().hecate.focus_grab_state.is_active());
+    assert!(has_keyboard(&mut f, locker, &lock_surface));
+}
+
+/// Whatever asks for it: while locked, only a lock surface gets the keyboard.
+#[test]
+fn a_window_cannot_be_given_the_keyboard_while_locked() {
+    let (mut f, _app, _window) = app();
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    let window = crate::wm::WindowExt::toplevel_surface(&f.windows()[0])
+        .wl_surface()
+        .clone();
+    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+    f.hecate().set_keyboard_focus(Some(window.clone()), serial);
+    assert_ne!(
+        f.hecate().hecate.seat.get_keyboard().unwrap().current_focus(),
+        Some(window)
+    );
+    assert!(has_keyboard(&mut f, locker, &lock_surface));
+}
+
+#[test]
+fn a_focus_grab_does_not_take_the_keyboard_from_the_polkit_dialog() {
+    let (mut f, app, window) = app();
+    let (polkit, dialog) = polkit(&mut f);
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    f.double_roundtrip(polkit);
+    assert!(f.client(app).state.focus_grabs_cleared.contains(&grab));
+    assert!(
+        has_keyboard(&mut f, polkit, &dialog),
+        "the dialog keeps the keyboard"
+    );
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    f.double_roundtrip(polkit);
+    assert_eq!(key_events(&mut f, app, &window), 0);
+    assert_eq!(key_events(&mut f, polkit, &dialog), 4);
+}
+
+/// A grab from before the dialog ends when the dialog opens: committing it again is refused too.
+#[test]
+fn a_focus_grab_active_when_the_polkit_dialog_maps_ends() {
+    let (mut f, app, window) = app();
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+
+    let (polkit, dialog) = polkit(&mut f);
+    f.double_roundtrip(app);
+    assert_eq!(f.client(app).state.focus_grabs_cleared, vec![grab.clone()]);
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+
+    grab.commit();
+    f.double_roundtrip(app);
+    f.double_roundtrip(polkit);
+    assert!(!f.hecate().hecate.focus_grab_state.is_active());
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+}
+
+/// The client that has the keyboard to itself may still grab, for a menu of its own.
+#[test]
+fn an_exclusive_layers_own_focus_grab_works() {
+    let (mut f, _app, _window) = app();
+    let (polkit, dialog) = polkit(&mut f);
+    f.client(polkit).state.focus_grab(&[&dialog]);
+    f.double_roundtrip(polkit);
+    assert!(f.client(polkit).state.focus_grabs_cleared.is_empty());
+    assert!(f.hecate().hecate.focus_grab_state.is_active());
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+}
+
 #[test]
 fn a_menu_open_when_the_polkit_dialog_maps_loses_the_keyboard_to_it() {
     let (mut f, app, window) = app();
