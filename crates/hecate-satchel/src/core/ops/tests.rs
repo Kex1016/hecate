@@ -472,3 +472,42 @@ fn a_folder_copied_next_to_itself_through_a_link_is_numbered() {
     assert!(report.is_clean(), "{report:?}");
     assert!(dir.path().join("here/A (1)").is_dir());
 }
+
+/// A phone, a network share or a drive mounted for someone else takes the bytes and refuses the
+/// mode or the times: the copy is still a copy.
+#[test]
+fn a_destination_that_keeps_no_attributes_still_gets_the_file() {
+    for point in [Point::Mode, Point::Times] {
+        for errno in [libc::EPERM, libc::EOPNOTSUPP, libc::ENOSYS, libc::EINVAL] {
+            for mode in [Mode::Copy, Mode::Move] {
+                let dir = tempfile::tempdir().unwrap();
+                let (src, dst) = (dir.path().join("f"), dir.path().join("dst"));
+                std::fs::write(&src, b"the bytes").unwrap();
+                std::fs::create_dir(&dst).unwrap();
+                let faults = cross_device(Faults::new()).fail_from(point, 0, errno);
+                let ctx = Ctx {
+                    faults: Some(Arc::new(faults)),
+                    ..Ctx::new()
+                };
+                let report = Transfer::new(&ctx, mode, CopyOpts::default(), &mut never)
+                    .into_dir(std::slice::from_ref(&src), &dst);
+                assert!(report.is_clean(), "{point:?} {errno}: {:?}", report.failed);
+                assert_eq!(std::fs::read(dst.join("f")).unwrap(), b"the bytes");
+                assert_eq!(src.exists(), mode == Mode::Copy);
+            }
+        }
+        // a failing disk is no such refusal
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("f");
+        std::fs::write(&src, b"x").unwrap();
+        let dst = dir.path().join("dst");
+        std::fs::create_dir(&dst).unwrap();
+        let ctx = Ctx {
+            faults: Some(Arc::new(Faults::new().fail(point, 0, libc::EIO))),
+            ..Ctx::new()
+        };
+        let report = Transfer::new(&ctx, Mode::Copy, CopyOpts::default(), &mut never).into_dir(&[src], &dst);
+        assert!(!report.is_clean());
+        assert!(!dst.join("f").exists());
+    }
+}

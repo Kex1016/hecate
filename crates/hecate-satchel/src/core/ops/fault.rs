@@ -27,6 +27,10 @@ pub enum Point {
     Sync,
     /// Setting permissions, times or attributes.
     Attrs,
+    /// Giving a copied file its mode.
+    Mode,
+    /// Giving a copied file its times.
+    Times,
     /// The rename into place of a copy, a trash or a restore.
     Rename,
     /// The rename a move tries first (fails with `EXDEV` across filesystems: tests fail it with
@@ -47,7 +51,8 @@ impl Point {
             Point::Read => Op::Read,
             Point::Write => Op::Write,
             Point::Sync => Op::Sync,
-            Point::Attrs => Op::Times,
+            Point::Attrs | Point::Times => Op::Times,
+            Point::Mode => Op::Chmod,
             Point::Rename | Point::MoveRename => Op::Rename,
             Point::Unlink | Point::Rmdir => Op::Remove,
         }

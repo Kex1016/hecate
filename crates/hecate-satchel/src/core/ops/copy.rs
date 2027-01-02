@@ -293,6 +293,21 @@ fn copy_xattrs(src: &File, out: &File) {
         if let Some(n) = n {
             let _ = rfs::fsetxattr(out, cname.as_c_str(), &value[..n], rfs::XattrFlags::empty());
         }
+
+/// A mode or time the destination doesn't keep (a phone, a network share, a drive mounted for
+/// another user) is dropped like an attribute it can't hold; anything else is an error.
+fn if_kept(r: Result<()>) -> Result<()> {
+    match r {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL)
+            ) =>
+        {
+            tracing::debug!("not kept: {e}");
+            Ok(())
+        }
+        r => r,
     }
 }
 
@@ -393,8 +408,13 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
             Some(rfs::Gid::from_raw(meta.gid())),
         );
     }
-    rfs::fchmod(&out, Mode::from_raw_mode(copied_mode(&meta, opts.owner))).ctx(Op::Chmod, dst)?;
-    rfs::futimens(&out, &timestamps(&meta)).ctx(Op::Times, dst)?;
+    if_kept(ctx.fault(Point::Mode, dst).and_then(|()| {
+        rfs::fchmod(&out, Mode::from_raw_mode(copied_mode(&meta, opts.owner))).ctx(Op::Chmod, dst)
+    }))?;
+    if_kept(
+        ctx.fault(Point::Times, dst)
+            .and_then(|()| rfs::futimens(&out, &timestamps(&meta)).ctx(Op::Times, dst)),
+    )?;
     if opts.fsync {
         ctx.fault(Point::Sync, dst)?;
         rfs::fsync(&out).ctx(Op::Sync, dst)?;
