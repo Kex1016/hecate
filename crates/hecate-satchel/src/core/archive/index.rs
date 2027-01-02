@@ -42,9 +42,9 @@ pub(crate) struct Index {
 
 pub(crate) const ROOT: NodeId = 0;
 
-/// Most folders and names in one entry's path. Linux opens paths of up to 4096 bytes, so a real
-/// one fits; a few hundred bytes of archive can claim any number.
-const MAX_DEPTH: usize = 1024;
+/// Most folders and names in one entry's path. Linux opens paths of up to 4096 bytes, so none
+/// that could be extracted whole has more; a few hundred bytes of archive can claim any number.
+const MAX_DEPTH: usize = 2048;
 
 /// An entry's path has more parts than [`MAX_DEPTH`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
