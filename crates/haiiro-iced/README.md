@@ -22,6 +22,10 @@ and italic are cuts of their own in the same 8x16 cell (`Line::bold`, `Line::ita
 repository's `resources/fonts/haiiro` (for development; Nix should set
 `HAIIRO_FONTS_DIR` from `haiiro-fonts`).
 
+What Cantrip lacks (Greek, Cyrillic, Japanese, ≤ and so on) is drawn from Unifont in every cut, upright and
+regular, one or two cells a letter, so `text::cells` counts right whatever fonts the system has. `fonts::load`
+sets that up for the whole program, for iced's own widgets too. Emoji take the system's colour font.
+
 ## Parts
 
 | Module | Parts |

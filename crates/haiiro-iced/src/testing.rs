@@ -380,3 +380,78 @@ mod freed {
         (FOUND.get(), out)
     }
 }
+
+/// A letter as it is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glyph {
+    /// The family it comes from, or `box` for a letter that no font has.
+    pub family: String,
+    /// Where it starts.
+    pub x: f32,
+    pub width: f32,
+}
+
+/// One line of text, laid out the way every widget and [`crate::draw::line`] do it.
+pub fn glyphs(content: &str, font: iced::Font, size: f32) -> Vec<Glyph> {
+    use iced::advanced::graphics::text::{Paragraph, font_system};
+    use iced::advanced::text::{Alignment, LineHeight, Paragraph as _, Shaping, Text, Wrapping};
+    let paragraph = Paragraph::with_text(Text {
+        content,
+        bounds: Size::INFINITE,
+        size: Pixels(size),
+        line_height: LineHeight::default(),
+        font,
+        align_x: Alignment::Left,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: Shaping::Advanced,
+        wrapping: Wrapping::None,
+    });
+    let mut system = font_system().write().unwrap();
+    let db = system.raw().db();
+    paragraph
+        .buffer()
+        .layout_runs()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|g| Glyph {
+            family: match g.glyph_id {
+                0 => "box".into(),
+                _ => db.face(g.font_id).unwrap().families[0].0.clone(),
+            },
+            x: g.x,
+            width: g.w,
+        })
+        .collect()
+}
+
+/// The haiiro fonts beside the ones of a full desktop, which have Greek, Cyrillic and Japanese too
+/// and which the text engine likes better: a bare test machine gets Unifont under their names.
+/// False without the haiiro fonts.
+pub fn with_wider_fonts() -> bool {
+    use iced::advanced::graphics::text::cosmic_text::fontdb::{Language, Source, Style, Weight};
+    use iced::advanced::graphics::text::font_system;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let found = crate::fonts::files();
+    let Some(unifont) = found.files.iter().find(|f| f.ends_with("Unifont.otf")) else {
+        return false;
+    };
+    ONCE.call_once(|| {
+        let mut system = font_system().write().unwrap();
+        let db = system.raw().db_mut();
+        let ids = db.load_font_source(Source::File(unifont.clone()));
+        let face = db.face(ids[0]).unwrap().clone();
+        db.remove_face(ids[0]);
+        for name in ["Noto Sans", "DejaVu Sans", "Noto Sans CJK JP"] {
+            for weight in [Weight::NORMAL, Weight::BOLD] {
+                for style in [Style::Normal, Style::Italic] {
+                    let mut face = face.clone();
+                    face.families = vec![(name.into(), Language::English_UnitedStates)];
+                    face.weight = weight;
+                    face.style = style;
+                    db.push_face_info(face);
+                }
+            }
+        }
+    });
+    crate::fonts::load();
+    true
+}

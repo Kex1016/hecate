@@ -12,16 +12,26 @@
 //!
 //! Call [`load`] before the first frame; [`crate::app`] does. The files are mapped, never read
 //! into memory: Unifont's two are 11 MB, `.font(..)` would keep them twice in every program, and a
-//! mapped file is held once for all of them and can be dropped when memory is short. A glyph
-//! Cantrip lacks comes from Unifont, which is drawn on the same 8x16 grid, so a Greek letter or a
-//! kanji keeps the cell.
+//! mapped file is held once for all of them and can be dropped when memory is short.
+//!
+//! A letter Cantrip lacks comes from Unifont, which is drawn on the same 8x16 grid, so a Greek
+//! letter or a kanji keeps the cell. The text engine doesn't do that by itself: it tries Noto Sans,
+//! DejaVu Sans and others first, and only fonts of the style and weight asked for, where Unifont
+//! has one upright, regular face. So [`load`] gives it our order (`OnTheGrid`) and lists Unifont
+//! under bold and italic as well. The letters stay upright and regular there; nothing is slanted
+//! or thickened. This holds for every text iced lays out, with or without the kit's own widgets.
 
 use std::{
-    fs,
+    fs, mem,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use iced::Font;
+use iced::advanced::graphics::text::cosmic_text::{
+    Fallback, FontSystem, PlatformFallback,
+    fontdb::{Database, Style as FaceStyle, Weight as FaceWeight},
+};
 use iced::advanced::graphics::text::font_system;
 use iced::font::{Family, Style, Weight};
 
@@ -29,8 +39,10 @@ use iced::font::{Family, Style, Weight};
 pub const MONO_FAMILY: &str = "Cantrip";
 /// The display face's family name: one-word titles, never below 28px.
 pub const DISPLAY_FAMILY: &str = "Jacquard 24";
-/// The fallback faces, in order.
+/// The faces for what Cantrip lacks, in order.
 pub const FALLBACK: [&str; 2] = ["Unifont", "Unifont Upper"];
+/// The colour font for emoji, where the system has it.
+const EMOJI: &str = "Noto Color Emoji";
 
 /// Cantrip.
 pub const MONO: Font = Font {
@@ -75,7 +87,7 @@ pub const NEEDED: [&str; 7] = [
 ];
 
 /// The fonts found, and the files that were not.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Found {
     /// Where they came from.
     pub dir: Option<PathBuf>,
@@ -153,9 +165,69 @@ pub fn files() -> Found {
     }
 }
 
-/// Gives iced the haiiro fonts, once for the whole program. A file that can't be read or parsed
-/// counts as missing.
+/// Where the text engine looks for a letter the asked font lacks: Unifont before any other font.
+/// Emoji above the first plane keep their colours where a colour font is installed, so Unifont
+/// Upper comes after it. Then the engine's own list, then every other font.
+struct OnTheGrid(Vec<&'static str>);
+
+impl OnTheGrid {
+    fn new() -> Self {
+        let mut order = vec![FALLBACK[0], EMOJI, FALLBACK[1]];
+        order.extend(PlatformFallback.common_fallback());
+        OnTheGrid(order)
+    }
+}
+
+impl Fallback for OnTheGrid {
+    fn common_fallback(&self) -> &[&'static str] {
+        &self.0
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        PlatformFallback.forbidden_fallback()
+    }
+
+    /// None: these come before the common ones, and would put a font per script before Unifont.
+    fn script_fallback(&self, _: unicode_script::Script, _: &str) -> &[&'static str] {
+        &[]
+    }
+}
+
+/// Lists the faces of Unifont and of the emoji font under each other style and weight the kit
+/// writes in, as the engine only
+/// takes a letter from a font of the style and weight asked for.
+fn under_every_cut(db: &mut Database) {
+    let faces: Vec<_> = db
+        .faces()
+        .filter(|f| {
+            f.families
+                .iter()
+                .any(|(name, _)| name == EMOJI || FALLBACK.contains(&name.as_str()))
+        })
+        .cloned()
+        .collect();
+    for (weight, style) in [
+        (FaceWeight::BOLD, FaceStyle::Normal),
+        (FaceWeight::NORMAL, FaceStyle::Italic),
+        (FaceWeight::BOLD, FaceStyle::Italic),
+    ] {
+        for face in &faces {
+            let mut face = face.clone();
+            face.weight = weight;
+            face.style = style;
+            db.push_face_info(face);
+        }
+    }
+}
+
+/// Gives iced the haiiro fonts and the order to look for letters in, once for the whole program.
+/// A file that can't be read or parsed counts as missing.
 pub fn load() -> Found {
+    static FOUND: OnceLock<Found> = OnceLock::new();
+    FOUND.get_or_init(load_once).clone()
+}
+
+fn load_once() -> Found {
     let mut found = files();
     let Ok(mut system) = font_system().write() else {
         return found;
@@ -174,12 +246,20 @@ pub fn load() -> Found {
         }
         matches!(loaded, Ok(true))
     });
+    under_every_cut(db);
+    // The order can only be given to a new engine. It takes over the database, so a font keeps
+    // the id it had.
+    let engine = system.raw();
+    let empty = FontSystem::new_with_locale_and_db(String::new(), Database::new());
+    let (locale, db) = mem::replace(engine, empty).into_locale_and_db();
+    *engine = FontSystem::new_with_locale_and_db_and_fallback(locale, db, OnTheGrid::new());
     found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{glyphs, with_wider_fonts};
 
     #[test]
     fn a_found_directory_has_every_face() {
@@ -251,6 +331,116 @@ mod tests {
                     .any(|f| f.families.iter().any(|(name, _)| name == family)),
                 "{family}"
             );
+        }
+    }
+
+    /// Letters Cantrip doesn't have, with the cells each takes.
+    const ELSEWHERE: [(&str, usize); 16] = [
+        ("Ж", 1),
+        ("я", 1),
+        ("λ", 1),
+        ("ά", 1),
+        ("ẞ", 1),
+        ("≤", 1),
+        ("≈", 1),
+        ("√", 1),
+        ("∞", 1),
+        ("№", 1),
+        ("ع", 1),
+        ("א", 1),
+        ("⠿", 1),
+        ("日", 2),
+        ("か", 2),
+        ("한", 2),
+    ];
+
+    const CUTS: [Font; 4] = [MONO, MONO_BOLD, MONO_ITALIC, MONO_BOLD_ITALIC];
+
+    /// What Cantrip lacks comes from Unifont, whatever else is installed and whichever cut the
+    /// text is in, and takes the cells everything in the kit counts for it.
+    #[test]
+    fn letters_cantrip_lacks_come_from_unifont_on_the_grid() {
+        use crate::tokens::Role;
+        if !with_wider_fonts() {
+            return;
+        }
+        let roles = [
+            Role::Body,
+            Role::Nav,
+            Role::Ask,
+            Role::ValueLg,
+            Role::HeadingSm,
+            Role::Code,
+            Role::Small,
+            Role::Label,
+            Role::Caption,
+            Role::Badge,
+        ];
+        let mut wrong = Vec::new();
+        for font in CUTS {
+            // 24 is what small text grows to under larger text
+            for size in roles.iter().map(|r| r.normal_size()).chain([24.]) {
+                for (letter, cells) in ELSEWHERE {
+                    assert_eq!(crate::text::cells(letter), cells, "{letter}");
+                    let got = glyphs(letter, font, size);
+                    let wide: f32 = got.iter().map(|g| g.width).sum();
+                    let want = cells as f32 * size / 2.;
+                    if got.iter().any(|g| g.family != FALLBACK[0]) || (wide - want).abs() > 0.01 {
+                        wrong.push(format!(
+                            "{letter} {size} {:?} {:?}: {got:?}, not {want} wide",
+                            font.weight, font.style
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Among Cantrip's own letters too: each glyph stands where the cells before it end, which is
+    /// where the kit puts the caret, and Cantrip's letters stay Cantrip's.
+    #[test]
+    fn mixed_text_keeps_every_letter_in_its_cell() {
+        if !with_wider_fonts() {
+            return;
+        }
+        let text = "őŻ: Жλ≤ 日本語 x ≈ y № ⠿ end";
+        for font in CUTS {
+            let got = glyphs(text, font, 16.);
+            assert_eq!(got.len(), text.chars().count());
+            let mut cell = 0;
+            for (letter, glyph) in text.chars().zip(got) {
+                let letter = letter.to_string();
+                assert_eq!(glyph.x, cell as f32 * 8., "{letter} in {font:?}");
+                let own = !ELSEWHERE.iter().any(|(l, _)| *l == letter) && !"本語".contains(&letter);
+                assert_eq!(
+                    glyph.family,
+                    if own { MONO_FAMILY } else { FALLBACK[0] },
+                    "{letter} in {font:?}"
+                );
+                cell += crate::text::cells(&letter);
+            }
+        }
+    }
+
+    /// An emoji is never a box: in colour where there is a colour font, in every cut.
+    #[test]
+    fn emoji_are_drawn_in_every_cut() {
+        if load().dir.is_none() {
+            return;
+        }
+        let coloured = font_system()
+            .write()
+            .unwrap()
+            .raw()
+            .db()
+            .faces()
+            .any(|f| f.families.iter().any(|(name, _)| name == EMOJI));
+        for font in CUTS {
+            for glyph in glyphs("😀🌿", font, 16.) {
+                let from = if coloured { EMOJI } else { FALLBACK[1] };
+                assert_eq!(glyph.family, from, "{font:?}");
+            }
         }
     }
 }
