@@ -542,10 +542,13 @@ impl State {
             }
             Request::Blobs(request) => self.ipc_blobs(request),
             Request::OutputVirtual(request) => self.ipc_output_virtual(request),
-            Request::LogLevel(level) => {
-                tracing::info!("log level change requested: {level} (restart with HECATE_LOG to persist)");
-                Reply::unit()
-            }
+            Request::LogLevel(level) => match crate::cli::set_log_filter(&level) {
+                Ok(filter) => {
+                    tracing::info!("log level: {filter} (set HECATE_LOG to start with it)");
+                    Reply::unit()
+                }
+                Err(err) => Reply::error(err),
+            },
             Request::EventStream => {
                 if let Some(c) = self.ipc_client(id) {
                     c.event_stream = true;
