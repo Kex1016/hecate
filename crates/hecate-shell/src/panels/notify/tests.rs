@@ -431,7 +431,10 @@ fn a_hold_ends_when_the_list_no_longer_hears_the_pad() {
         n.bridge = pending(&[("r1", "nix build")]);
         n.allow(1, "r1".into(), t0 + kit::HOLD);
         assert!(n.allowed.is_empty(), "{what}");
-        assert!(n.pad.is_focused(&pad::card_id(1)), "{what}: the card keeps the focus");
+        assert!(
+            n.pad.is_focused(&pad::card_id(1)),
+            "{what}: the card keeps the focus"
+        );
     }
 }
 
@@ -445,6 +448,78 @@ fn a_locked_screen_ends_a_hold() {
     let _ = n.update(Message::PadTick(t0 + Duration::from_millis(100)), &ctx);
     assert!(!n.pad.ticking());
     assert!(n.down.is_none());
+}
+
+/// A question of another app, focused.
+fn question(summary: &str, says: &str) -> (Notification, Notify) {
+    let mut ask = note(1, 1);
+    ask.category = "permission".into();
+    ask.summary = summary.into();
+    ask.actions = vec![action(says), action("deny")];
+    let mut n = Notify {
+        notes: notes(vec![ask.clone(), note(2, 1)]),
+        list_open: true,
+        ..Default::default()
+    };
+    n.pad.set_focus(Some(pad::card_id(1)));
+    (ask, n)
+}
+
+fn answers(n: &Notify) -> Vec<&str> {
+    n.sent
+        .iter()
+        .map(|c| match c {
+            notifications::Command::Invoke { id: 1, action, .. } => action.as_str(),
+            _ => "something else",
+        })
+        .collect()
+}
+
+#[test]
+fn another_apps_question_gets_one_answer_for_a_full_hold() {
+    let ctx = Ctx::new(Default::default());
+    let t0 = Instant::now();
+    let mut n = holding(question("Show the weather?", "show").1, t0);
+    n.answer(1, "show".into(), t0 + Duration::from_millis(600));
+    assert!(n.sent.is_empty(), "let go halfway");
+    let mut n = holding(question("Show the weather?", "show").1, t0);
+    n.answer(1, "show".into(), t0 + kit::HOLD);
+    n.answer(1, "show".into(), t0 + kit::HOLD);
+    assert_eq!(answers(&n), ["show"]);
+    // a tap answers nothing and looks at nothing
+    let mut n = holding(question("Show the weather?", "show").1, t0);
+    assert_eq!(n.pad_input(UP, t0 + Duration::from_millis(100)).1, None);
+    let _ = n.update(Message::PadAnswer(1, "show".into()), &ctx);
+    assert!(n.sent.is_empty());
+}
+
+/// An app can put another question in the place of its first one while A is down.
+#[test]
+fn a_hold_answers_only_the_question_that_was_there() {
+    let t0 = Instant::now();
+    let changes: [(&str, fn(&mut Notification)); 4] = [
+        ("summary", |q| q.summary = "Share your files?".into()),
+        ("body", |q| q.body = "all of them".into()),
+        ("action", |q| q.actions = vec![action("share")]),
+        ("action's words", |q| q.actions[0].text = "share".into()),
+    ];
+    for (what, change) in changes {
+        let (mut ask, n) = question("Show the weather?", "show");
+        let mut n = holding(n, t0);
+        change(&mut ask);
+        let says = ask.actions[0].identifier.clone();
+        n.take(notes(vec![ask, note(2, 1)]), t0 + Duration::from_millis(950));
+        assert!(!n.pad.ticking(), "{what}: the ring stops");
+        n.answer(1, says, t0 + kit::HOLD);
+        assert!(n.sent.is_empty(), "{what}: {:?}", n.sent);
+    }
+    // another card, or a new time on this one, changes nothing
+    let (mut ask, n) = question("Show the weather?", "show");
+    let mut n = holding(n, t0);
+    ask.time = 2;
+    n.take(notes(vec![ask, note(2, 1), note(3, 3)]), t0);
+    n.answer(1, "show".into(), t0 + kit::HOLD);
+    assert_eq!(answers(&n), ["show"]);
 }
 
 #[test]

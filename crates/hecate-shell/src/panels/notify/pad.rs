@@ -108,13 +108,27 @@ fn focused(n: &Notify) -> Option<&Notification> {
     n.notes.list.iter().find(|x| n.pad.is_focused(&card_id(x.id)))
 }
 
-/// The focused card and the request that holding A on it allows.
-pub fn asked(n: &Notify) -> Option<(u32, String)> {
+/// What holding A says yes to, with everything the card shows of it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asked {
+    /// A session's request.
+    Request(String),
+    /// Another app's question, which it can change at any time.
+    Answer { words: [String; 3], action: Action },
+}
+
+/// The focused card and its question, if holding A answers it.
+pub fn asked(n: &Notify) -> Option<(u32, Asked)> {
     let note = focused(n)?;
-    match press(n, note) {
-        Press::Look(Some(r)) => Some((note.id, r.id.clone())),
-        _ => None,
-    }
+    let asked = match press(n, note) {
+        Press::Look(Some(r)) => Asked::Request(r.id.clone()),
+        Press::Answer(a) => Asked::Answer {
+            words: [&note.app_name, &note.summary, &note.body].map(Clone::clone),
+            action: a.clone(),
+        },
+        _ => return None,
+    };
+    Some((note.id, asked))
 }
 
 pub fn actions(n: &Notify) -> Actions {
@@ -206,7 +220,7 @@ fn card<'a>(n: &'a Notify, note: &'a Notification) -> Element<'a, Message> {
         Press::Open => Message::PadOpen(note.id),
         Press::Look(None) => Message::PadLook(note.id),
         Press::Look(Some(r)) => Message::PadAllow(note.id, r.id.clone()),
-        Press::Answer(a) => Message::Invoke(note.id, a.identifier.clone()),
+        Press::Answer(a) => Message::PadAnswer(note.id, a.identifier.clone()),
     };
     n.pad
         .item(

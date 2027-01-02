@@ -100,6 +100,8 @@ pub enum Message {
     PadLook(u32),
     /// A was held on a session's request: the card and the request it showed.
     PadAllow(u32, String),
+    /// A was held on another app's question: the card and the action.
+    PadAnswer(u32, String),
     PadClearAll,
     Pad(kit::Input),
     PadTick(Instant),
@@ -109,10 +111,10 @@ pub enum Message {
     Bridge(Arc<bridge::State>),
 }
 
-/// A went down on a session's request.
+/// A went down on a question.
 struct Down {
     card: u32,
-    request: String,
+    asked: pad::Asked,
     at: Instant,
 }
 
@@ -502,6 +504,11 @@ impl Notify {
 
     /// The new state. A card that goes hands the pad's focus to the one that takes its place.
     fn take(&mut self, s: Arc<notifications::State>, now: Instant) {
+        self.refocus(s, now);
+        self.recheck();
+    }
+
+    fn refocus(&mut self, s: Arc<notifications::State>, now: Instant) {
         let before: Vec<u32> = pad::listed(self).iter().map(|n| n.id).collect();
         self.notes = s;
         let Some(at) = before
@@ -543,15 +550,13 @@ impl Notify {
                     .contains(&kit::Cmd::A)
                     .then(|| pad::asked(self))
                     .flatten()
-                    .map(|(card, request)| Down {
-                        card,
-                        request,
-                        at: now,
-                    });
+                    .map(|(card, asked)| Down { card, asked, at: now });
             }
             kit::Input::Released(kit::Button::A) => {
-                let tap = self.down.take_if(|d| now.duration_since(d.at) < TAP);
-                let tap = tap.map(|d| d.card);
+                let tap = self.down.take().filter(|d| now.duration_since(d.at) < TAP);
+                let tap = tap
+                    .filter(|d| matches!(d.asked, pad::Asked::Request(_)))
+                    .map(|d| d.card);
                 return (cmds, tap.filter(|c| self.pad.is_focused(&pad::card_id(*c))));
             }
             _ => {}
@@ -583,14 +588,31 @@ impl Notify {
         self.set_list(false, ctx)
     }
 
+    /// What A was held on for the whole second, if the card still asks it. Once for each press.
+    fn held(&mut self, card: u32, now: Instant) -> Option<pad::Asked> {
+        let down = self.down.take()?;
+        let full = down.card == card && now.duration_since(down.at) >= kit::HOLD;
+        (full && self.still_asks(&down)).then_some(down.asked)
+    }
+
+    fn still_asks(&self, down: &Down) -> bool {
+        pad::asked(self).is_some_and(|(card, asked)| card == down.card && asked == down.asked)
+    }
+
+    /// Ends a hold whose question went or became another one.
+    fn recheck(&mut self) {
+        if self.down.as_ref().is_some_and(|d| !self.still_asks(d)) {
+            self.let_go();
+        }
+    }
+
     /// Allows the request A was held on, through the session service: what goes through a
     /// notification can be answered by whoever serves them. Only the one that was on the card
     /// when A went down, and only while it waits.
     fn allow(&mut self, card: u32, request: String, now: Instant) {
-        let Some(down) = self.down.take() else { return };
-        if now.duration_since(down.at) < kit::HOLD
-            || (down.card, &down.request) != (card, &request)
-            || !self.bridge.requests.iter().any(|r| r.id == request)
+        if !self
+            .held(card, now)
+            .is_some_and(|q| q == pad::Asked::Request(request.clone()))
         {
             return;
         }
@@ -598,6 +620,19 @@ impl Notify {
         self.allowed.push(request);
         #[cfg(not(test))]
         Handle::<Bridge>::get().send(bridge::Command::Allow(request));
+    }
+
+    /// Gives another app's question the answer A was held for, as it was when A went down.
+    fn answer(&mut self, card: u32, action: String, now: Instant) {
+        if !matches!(self.held(card, now), Some(pad::Asked::Answer { action: a, .. }) if a.identifier == action)
+        {
+            return;
+        }
+        self.send(notifications::Command::Invoke {
+            id: card,
+            action,
+            activation_token: None,
+        });
     }
 
     /// The pad's commands: Y clears the list, B closes it.
@@ -1060,7 +1095,15 @@ impl Panel for Notify {
                     self.allow(card, request, Instant::now());
                 }
             }
-            Message::Bridge(s) => self.bridge = s,
+            Message::PadAnswer(card, action) => {
+                if !ctx.locking {
+                    self.answer(card, action, Instant::now());
+                }
+            }
+            Message::Bridge(s) => {
+                self.bridge = s;
+                self.recheck();
+            }
             Message::PadClearAll => self.send(notifications::Command::DiscardAll),
             Message::Gamepad(_) => {
                 // toasts give way to the pad bar in pad mode, and come back after
