@@ -122,9 +122,40 @@ fn what_is_too_long_is_refused_or_cut() {
     match read(HELLO, body.as_bytes()).unwrap() {
         Said::Hello(hello) => {
             // the oldest goes
-            assert_eq!((hello.history.len(), &*hello.history[0]), (MOST_HISTORY, "1"));
+            assert_eq!(
+                (hello.history.len(), &*hello.history[0].line),
+                (MOST_HISTORY, "1")
+            );
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn what_is_known_of_an_earlier_line_is_read() {
+    // the first two are what nushell 0.115.1 and 0.117.0 give with each kind of history
+    let body = r#"{"nushell": "0.117.0", "history": [
+        {"line": "^false", "when": 1798902470926000000, "cwd": "/t\u202emp", "took": 9000000, "status": 1},
+        {"line": "cd /tmp", "when": null, "cwd": null, "took": null, "status": null},
+        "ls",
+        {"line": "x", "when": -1, "took": -1},
+        {"when": 1},
+        7
+    ]}"#;
+    let Ok(Said::Hello(hello)) = read(HELLO, body.as_bytes()) else {
+        panic!()
+    };
+    let lines: Vec<&str> = hello.history.iter().map(|past| &*past.line).collect();
+    assert_eq!(lines, ["^false", "cd /tmp", "ls", "x"]);
+    let known = Ran {
+        when: Some(SystemTime::UNIX_EPOCH + Duration::from_millis(1_798_902_470_926)),
+        folder: Some(Words::new("/tmp", 9)),
+        took: Some(Duration::from_millis(9)),
+        status: Some(1),
+    };
+    assert_eq!(hello.history[0].ran, known);
+    for past in &hello.history[1..] {
+        assert_eq!(past.ran, Ran::default(), "{}", past.line);
     }
 }
 

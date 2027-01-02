@@ -3,11 +3,13 @@
 //!
 //! | `POST` | Body | Answer |
 //! | --- | --- | --- |
-//! | `/hello` | `{nushell, history: [line]}` | 204 |
+//! | `/hello` | `{nushell, history: [past]}` | 204 |
 //! | `/line` | `{line, pos, cwd}`, what nushell gives its hinter | 200, `{number, rest, look}` |
 //! | `/list` | `{number, rows, more, place, signature}` | 204 |
 //! | `/ran` | `{line}`, null if nushell doesn't keep it | 204 |
 //!
+//! - a `past` is a line that ran before, as text, or `{line, when, cwd, took, status}` with what nushell
+//!   knows of it. `when` is in nanoseconds since 1970 and `took` in nanoseconds.
 //! - `look` is `"no"`, `"quiet"` or `"asked"`, and `rest` is null when there is none.
 //! - `rows` are those of `commandline complete --detailed` as they are. A row of a command may have a
 //!   `signature` on top, while there is room. Only `value` and `span` have to be there.
@@ -20,14 +22,15 @@
 //! What may be missing may be null too, and fields nobody knows are passed over. A row that makes no
 //! sense costs only itself.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Hello, Kind, List, Look, MOST_HISTORY, MOST_ROWS, Parameter, ParameterKind, Place, PlaceKind, Reply,
-    Signature, Source, Suggestion, Told, Words,
+    Hello, Kind, List, Look, MOST_HISTORY, MOST_ROWS, Parameter, ParameterKind, Past, Place, PlaceKind, Ran,
+    Reply, Signature, Source, Suggestion, Told, Words,
 };
 
 pub const HELLO: &str = "/hello";
@@ -86,7 +89,11 @@ pub fn read(path: &str, body: &[u8]) -> Result<Said, Wrong> {
             history.drain(..history.len().saturating_sub(MOST_HISTORY));
             Said::Hello(Hello {
                 nushell: hello.nushell,
-                history,
+                history: history
+                    .into_iter()
+                    .filter_map(some::<PastBody>)
+                    .map(Past::from)
+                    .collect(),
             })
         }
         LINE => {
@@ -123,7 +130,50 @@ struct ReplyBody<'a> {
 #[derive(Deserialize)]
 struct HelloBody {
     nushell: String,
-    history: Option<Vec<String>>,
+    history: Option<Vec<Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PastBody {
+    Line(String),
+    Known {
+        line: String,
+        when: Option<i64>,
+        cwd: Option<String>,
+        took: Option<i64>,
+        status: Option<i32>,
+    },
+}
+
+impl From<PastBody> for Past {
+    fn from(past: PastBody) -> Past {
+        let time = |nanos: Option<i64>| {
+            let nanos = nanos.and_then(|n| u64::try_from(n).ok());
+            nanos.map(Duration::from_nanos)
+        };
+        match past {
+            PastBody::Line(line) => Past {
+                line,
+                ran: Ran::default(),
+            },
+            PastBody::Known {
+                line,
+                when,
+                cwd,
+                took,
+                status,
+            } => Past {
+                line,
+                ran: Ran {
+                    when: time(when).and_then(|t| SystemTime::UNIX_EPOCH.checked_add(t)),
+                    folder: cwd.map(|cwd| Ran::folder(Path::new(&cwd))),
+                    took: time(took),
+                    status,
+                },
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]

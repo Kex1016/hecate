@@ -1,11 +1,12 @@
 //! The lines that ran before. They stay in memory and are never logged.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
 use rustc_hash::FxHashSet;
 
 use super::words::parts;
-use crate::suggest::{MOST_HISTORY, Typed};
+use crate::suggest::{MOST_HISTORY, Past, Ran, Typed};
 
 /// Words that are remembered with the time they were used.
 const MOST_WORDS: usize = 50_000;
@@ -16,7 +17,9 @@ const WORD: usize = 200;
 #[derive(Default)]
 pub struct History {
     /// The newest last, each once, and only those that can be typed again as they are.
-    lines: VecDeque<String>,
+    lines: VecDeque<Past>,
+    /// The newest of them isn't over yet.
+    running: bool,
     /// When a word was last used, by the first word of its command. Commands themselves are under "".
     words: HashMap<String, HashMap<String, u64>>,
     /// Counts the lines.
@@ -25,39 +28,50 @@ pub struct History {
 
 impl History {
     /// `lines` with the newest last.
-    pub fn new(lines: Vec<String>) -> History {
+    pub fn new(lines: Vec<Past>) -> History {
         let mut history = History::default();
-        for line in &lines {
-            history.remember(line);
+        for past in &lines {
+            history.remember(&past.line);
         }
         let mut seen = FxHashSet::default();
-        for line in lines.iter().rev().filter(|line| can_be_kept(line)) {
-            if history.lines.len() < MOST_HISTORY && seen.insert(line) {
-                history.lines.push_front(line.clone());
+        for past in lines.iter().rev().filter(|past| can_be_kept(&past.line)) {
+            if history.lines.len() < MOST_HISTORY && seen.insert(&past.line) {
+                history.lines.push_front(past.clone());
             }
         }
         history
     }
 
-    pub fn add(&mut self, line: &str) {
-        self.remember(line);
-        if can_be_kept(line) {
-            self.lines.retain(|old| old != line);
-            self.lines.push_back(line.to_owned());
+    /// A line starts to run. `None` is one that isn't kept.
+    pub fn add(&mut self, past: Option<Past>) {
+        self.running = false;
+        let Some(past) = past else { return };
+        self.remember(&past.line);
+        if can_be_kept(&past.line) {
+            self.lines.retain(|old| old.line != past.line);
+            self.lines.push_back(past);
             if self.lines.len() > MOST_HISTORY {
                 self.lines.pop_front();
             }
+            self.running = true;
+        }
+    }
+
+    /// The line that was added last is over.
+    pub fn ended(&mut self, took: Duration, status: Option<i32>) {
+        if std::mem::take(&mut self.running)
+            && let Some(past) = self.lines.back_mut()
+        {
+            (past.ran.took, past.ran.status) = (Some(took), status);
         }
     }
 
     /// What followed `start` in the lines that began with it, the newest first.
-    pub fn rests<'a>(&'a self, start: &'a str) -> impl Iterator<Item = Typed> + 'a {
-        self.lines
-            .iter()
-            .rev()
-            .filter_map(move |line| line.strip_prefix(start))
-            .filter(|rest| !rest.is_empty())
-            .filter_map(Typed::whole)
+    pub fn rests<'a>(&'a self, start: &'a str) -> impl Iterator<Item = (Typed, &'a Ran)> + 'a {
+        self.lines.iter().rev().filter_map(move |past| {
+            let rest = past.line.strip_prefix(start).filter(|rest| !rest.is_empty())?;
+            Some((Typed::whole(rest)?, &past.ran))
+        })
     }
 
     /// How lately `word` was used, in a command that begins with `command`, or as a command if that is
@@ -127,19 +141,26 @@ mod tests {
     use super::*;
     use crate::suggest::MOST_HISTORY;
 
+    fn past(line: &str) -> Past {
+        Past {
+            line: line.to_owned(),
+            ..Past::default()
+        }
+    }
+
     fn history(lines: &[&str]) -> History {
-        History::new(lines.iter().map(|l| (*l).to_owned()).collect())
+        History::new(lines.iter().map(|l| past(l)).collect())
     }
 
     fn rests(history: &History, start: &str) -> Vec<String> {
-        history.rests(start).map(|rest| rest.to_string()).collect()
+        history.rests(start).map(|(rest, _)| rest.to_string()).collect()
     }
 
     #[test]
     fn the_newest_line_comes_first_and_each_only_once() {
         let mut history = history(&["git log", "git push", "ls", "git log"]);
         assert_eq!(rests(&history, "git "), ["log", "push"]);
-        history.add("git push");
+        history.add(Some(past("git push")));
         assert_eq!(rests(&history, "git "), ["push", "log"]);
         assert_eq!(rests(&history, "git log"), [""; 0]);
         assert_eq!(rests(&history, "Git"), [""; 0]);
@@ -167,7 +188,7 @@ mod tests {
     fn it_does_not_grow_without_end() {
         let mut history = History::default();
         for n in 0..3 * MOST_HISTORY {
-            history.add(&format!("run a{n} b{n} c{n}"));
+            history.add(Some(past(&format!("run a{n} b{n} c{n}"))));
         }
         assert_eq!(history.rests("run").count(), MOST_HISTORY);
         assert!(history.size() <= MOST_WORDS, "{}", history.size());
