@@ -9,9 +9,9 @@
 //! - show a PIN or passkey to type on the device (Esc cancels the pairing).
 //!
 //! The dialog never answers for the user: a click on the veil does nothing, a yes waits until the
-//! question has been on screen for a moment ([`Arm`]), and each button names the question it was
-//! drawn for, so a press on one question never answers the next. Behind the lock screen nothing
-//! is drawn, and the wait starts at the unlock. The panel holds the service while it is switched
+//! question has been on screen for a moment and nobody types ([`Arm`]), and each button names the
+//! question it was drawn for, so a press on one question never answers the next. Behind the lock
+//! screen nothing is drawn, and the wait starts at the unlock. The panel holds the service while it is switched
 //! on, which keeps the agent registered for the whole session.
 
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{column, container, row, stack};
 use iced::{Element, Length, Subscription, Task, event};
 
-use crate::core::arm::Arm;
+use crate::core::arm::{Arm, May};
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
@@ -158,19 +158,34 @@ impl Pairing {
             }
             Message::Key(key, mods, captured, physical, repeat) => {
                 // every key goes through the arm, so keys held from before are known
-                let armed = self.arm.press(&physical, repeat);
-                let Some(q) = &self.state.pairing else {
+                let shape = self.state.pairing.as_ref().map(|q| shape(&q.ask));
+                let may = if shape == Some(Shape::YesNo) && !captured {
+                    let answers = match key.as_ref() {
+                        Key::Named(Named::Enter) => true,
+                        Key::Character("y" | "n") => mods.is_empty(),
+                        _ => false,
+                    };
+                    self.arm.answer(&key, &physical, repeat, answers)
+                } else {
+                    // what is typed here is the code
+                    self.arm.press(&physical, repeat);
+                    May {
+                        yes: false,
+                        no: false,
+                    }
+                };
+                let (Some(q), Some(shape)) = (&self.state.pairing, shape) else {
                     return Task::none();
                 };
-                match (shape(&q.ask), key.as_ref()) {
+                match (shape, key.as_ref()) {
                     (_, Key::Named(Named::Escape)) => self.no(),
                     // Enter or Space on a button or the toggle: that is what it does
                     (Shape::YesNo, _) if captured => Task::none(),
-                    (Shape::YesNo, Key::Named(Named::Enter)) if armed => self.yes(),
-                    (Shape::YesNo, Key::Character("y")) if armed && mods.is_empty() => self.yes(),
-                    (Shape::YesNo, Key::Character("n")) if mods.is_empty() => self.no(),
+                    (Shape::YesNo, Key::Named(Named::Enter)) if may.yes => self.yes(),
+                    (Shape::YesNo, Key::Character("y")) if may.yes && mods.is_empty() => self.yes(),
+                    (Shape::YesNo, Key::Character("n")) if may.no && mods.is_empty() => self.no(),
                     (Shape::YesNo, Key::Character("t"))
-                        if armed && mods.is_empty() && matches!(q.ask, Ask::Service { .. }) =>
+                        if may.yes && mods.is_empty() && matches!(q.ask, Ask::Service { .. }) =>
                     {
                         self.trust = !self.trust;
                         Task::none()
@@ -666,6 +681,7 @@ mod tests {
             let _ = p.update(key.clone(), &ctx());
             assert!(p.sent.is_empty(), "still the press from before");
             let _ = p.update(Message::KeyUp(up), &ctx());
+            p.arm.age(std::time::Duration::from_millis(1100));
             let _ = p.update(key, &ctx());
             assert_eq!(p.sent, [(1, Reply::Accept)]);
         }
@@ -699,6 +715,7 @@ mod tests {
         let _ = p.update(enter(), &ctx());
         assert_eq!(p.sent, [(1, Reply::Accept)], "the same press");
         let _ = p.update(Message::KeyUp(ENTER), &ctx());
+        p.arm.age(std::time::Duration::from_millis(1100));
         let _ = p.update(enter(), &ctx());
         assert_eq!(p.sent.len(), 2);
     }
@@ -786,5 +803,41 @@ mod tests {
         // answered elsewhere, or given up on, under the lock: nothing left to draw
         let _ = p.update(state(None), &locked);
         assert!(p.surfaces(&ctx()).is_empty());
+    }
+
+    /// A device can ask in the middle of a sentence. Nothing in the line answers it.
+    #[test]
+    fn typing_on_answers_nothing() {
+        use std::time::Duration;
+        for ask in [Ask::Confirm { passkey: 482_913 }, Ask::Authorize, service()] {
+            let mut p = Pairing::default();
+            let _ = p.update(state(Some(question(1, ask))), &ctx());
+            let _ = p.update(Message::Drawn(1), &ctx());
+            for (key, code) in crate::core::arm::line() {
+                p.arm.age(Duration::from_millis(200));
+                let what = format!("{key:?}");
+                let _ = p.update(Message::Key(key, Modifiers::empty(), false, code, false), &ctx());
+                let _ = p.update(Message::KeyUp(code), &ctx());
+                assert!(p.sent.is_empty() && !p.trust, "{what} answered");
+            }
+            let _ = p.update(Message::Yes(1), &ctx());
+            assert!(p.sent.is_empty(), "the button right after the line");
+            // a pause, and the same key is an answer
+            p.arm.age(Duration::from_millis(1100));
+            let _ = p.update(enter(), &ctx());
+            assert_eq!(p.sent, [(1, Reply::Accept)]);
+        }
+    }
+
+    /// A code is typed here, and its Enter sends it at once.
+    #[test]
+    fn a_typed_code_is_sent_without_a_pause() {
+        let mut p = Pairing::default();
+        asked(&mut p, 1, Ask::Pin);
+        // the first key slipped past the field, the others are the field's
+        let _ = p.update(ch("0", Code::Digit0), &ctx());
+        let _ = p.update(Message::Input("0000".into()), &ctx());
+        let _ = p.update(Message::Yes(1), &ctx());
+        assert_eq!(p.sent, [(1, Reply::Code("0000".into()))]);
     }
 }

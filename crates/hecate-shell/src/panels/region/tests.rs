@@ -268,3 +268,29 @@ fn larger_text_takes_what_was_selected() {
     assert_eq!(shot.global(selection), Rect::new(2020., 700., 600., 300.));
     assert_eq!(shot.on_board(2020, 700, 600, 300), selection);
 }
+
+/// The board can come up in the middle of a sentence. Nothing in the line hands a picture over.
+#[test]
+fn typing_on_hands_nothing_over() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let mut r = Region::default();
+    let c = ctx();
+    portal(&mut r, "region-portal-typing", "/tmp/never.png");
+    r.pointer = Some(("DP-1".into(), Point::new(10., 10.)));
+    let _ = r.update(Message::Drawn, &c);
+    for (key, code) in crate::core::arm::line() {
+        r.arm.age(Duration::from_millis(200));
+        let what = format!("{key:?}");
+        let _ = r.update(Message::KeyDown(key, Default::default(), code, false), &c);
+        let _ = r.update(Message::KeyUp(code), &c);
+        assert!(r.open && r.portal.is_some(), "{what} handed it over");
+    }
+    // a pause, and the same key is an answer
+    r.arm.age(Duration::from_millis(1100));
+    let enter = Physical::Code(Code::Enter);
+    let _ = r.update(
+        Message::KeyDown(Key::Named(Named::Enter), Default::default(), enter, false),
+        &c,
+    );
+    assert!(!r.open && r.portal.is_none());
+}

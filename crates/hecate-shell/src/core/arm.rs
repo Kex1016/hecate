@@ -12,6 +12,11 @@
 //! With slow keys on, a press reaches the dialog that much after the finger went down, so the
 //! delay is longer by as much: a key that went down for the question before doesn't answer.
 //!
+//! A question that comes up while somebody writes takes the rest of their line, and the y, the n or
+//! the Enter in it is no answer. A dialog that another program can open asks [`Arm::answer`]: no key
+//! answers until nothing was typed for [`QUIET`], counted from the first frame on, since what was
+//! typed before went to another window. Buttons wait after typing too.
+//!
 //! The toolkit can't be asked whether a press is a repeat: `exwlshellev` sends the repeats of a
 //! held key as fresh presses. A key that is down and hasn't been released is a repeat, whatever
 //! the event says ([`Held`]).
@@ -26,10 +31,16 @@ use std::time::{Duration, Instant};
 
 pub use haiiro_iced::held::Held;
 use haiiro_iced::held::moves;
-use haiiro_iced::iced::keyboard::key::Physical;
+use haiiro_iced::iced::keyboard::{
+    Key,
+    key::{Named, Physical},
+};
 
 /// How long a new dialog ignores answers.
 pub const DELAY: Duration = Duration::from_millis(500);
+
+/// How long nothing may have been typed before a key answers. A pause between two words is shorter.
+pub const QUIET: Duration = Duration::from_secs(1);
 
 /// How long a key is held before hecate hands it on, in milliseconds.
 static SLOW_KEYS: AtomicU32 = AtomicU32::new(0);
@@ -46,6 +57,41 @@ pub struct Arm {
     /// [`moves`] at the last key: the keys in `held` went down before the keyboard moved if it
     /// has changed since.
     moved: u64,
+    /// When something was last typed that was no answer ([`Arm::answer`]).
+    typed: Option<Instant>,
+}
+
+/// What a key that went down may say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct May {
+    /// A yes, or anything else that can't be taken back.
+    pub yes: bool,
+    /// A no. It doesn't wait for the dialog to be read, only for the typing to stop.
+    pub no: bool,
+}
+
+/// These write nothing, so they are no sign that somebody types on.
+fn writes(key: &Key) -> bool {
+    !matches!(
+        key,
+        Key::Named(
+            Named::Escape
+                | Named::Tab
+                | Named::ArrowUp
+                | Named::ArrowDown
+                | Named::ArrowLeft
+                | Named::ArrowRight
+                | Named::Shift
+                | Named::Control
+                | Named::Alt
+                | Named::AltGraph
+                | Named::Super
+                | Named::Meta
+                | Named::Hyper
+                | Named::CapsLock
+                | Named::NumLock
+        )
+    )
 }
 
 impl Arm {
@@ -68,8 +114,17 @@ impl Arm {
     }
 
     fn ready_with(&self, slow_keys: u32) -> bool {
-        let delay = DELAY + Duration::from_millis(slow_keys.into());
+        self.drawn_for(DELAY, slow_keys) && self.quiet()
+    }
+
+    fn drawn_for(&self, delay: Duration, slow_keys: u32) -> bool {
+        let delay = delay + Duration::from_millis(slow_keys.into());
         self.since.is_some_and(|t| t.elapsed() >= delay)
+    }
+
+    /// Nothing was typed for a while.
+    fn quiet(&self) -> bool {
+        self.typed.is_none_or(|t| t.elapsed() >= QUIET)
     }
 
     /// May a button's press answer? A focused button also takes Enter and Space, so not while
@@ -88,6 +143,21 @@ impl Arm {
         self.held.press(key, repeat) && self.ready()
     }
 
+    /// [`Arm::press`] for a dialog that can come up while somebody writes. `answers`: this key is one
+    /// of the dialog's yes or no keys. Any other key that writes, and an answer that comes too
+    /// early, starts the wait for quiet again. Not for a key that a button or a field took.
+    pub fn answer(&mut self, key: &Key, physical: &Physical, repeat: bool, answers: bool) -> May {
+        let fresh = self.press(physical, repeat);
+        let may = May {
+            yes: fresh && self.drawn_for(QUIET, SLOW_KEYS.load(Ordering::Relaxed)),
+            no: self.quiet(),
+        };
+        if writes(key) && !(answers && may.yes) {
+            self.typed = Some(Instant::now());
+        }
+        may
+    }
+
     /// A key went up.
     pub fn release(&mut self, key: &Physical) {
         self.held.release(key);
@@ -96,8 +166,30 @@ impl Arm {
     /// Tests: pretend the dialog has been up for a while.
     #[cfg(test)]
     pub fn backdate(&mut self) {
-        self.since = Some(Instant::now() - DELAY - Duration::from_millis(100));
+        self.since = Some(Instant::now() - QUIET - Duration::from_millis(100));
+        self.typed = None;
     }
+
+    /// Tests: this much time goes by.
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        self.since = self.since.map(|t| t - by);
+        self.typed = self.typed.map(|t| t - by);
+    }
+}
+
+/// Tests: a line somebody writes as a question comes up, with every key that answers one in it.
+#[cfg(test)]
+pub fn line() -> impl Iterator<Item = (haiiro_iced::iced::keyboard::Key, Physical)> {
+    use haiiro_iced::iced::keyboard::{Key, key::Code, key::Named};
+    "any way, type y or n here\n".chars().map(|c| match c {
+        '\n' => (Key::Named(Named::Enter), Physical::Code(Code::Enter)),
+        ' ' => (Key::Named(Named::Space), Physical::Code(Code::Space)),
+        'y' => (Key::Character("y".into()), Physical::Code(Code::KeyY)),
+        'n' => (Key::Character("n".into()), Physical::Code(Code::KeyN)),
+        'r' => (Key::Character("r".into()), Physical::Code(Code::KeyR)),
+        c => (Key::Character(c.to_string().into()), Physical::Code(Code::KeyA)),
+    })
 }
 
 #[cfg(test)]
@@ -174,5 +266,44 @@ mod tests {
         a.release(&ENTER);
         assert!(a.may_click());
         assert!(a.press(&ENTER, false));
+    }
+
+    #[test]
+    fn typing_starts_the_wait_again() {
+        let y = (Key::Character("y".into()), Physical::Code(Code::KeyY));
+        let a = (Key::Character("a".into()), Physical::Code(Code::KeyA));
+        let down = (Key::Named(Named::ArrowDown), Physical::Code(Code::ArrowDown));
+        let tap = |arm: &mut Arm, k: &(Key, Physical), answers| {
+            let may = arm.answer(&k.0, &k.1, false, answers);
+            arm.release(&k.1);
+            may
+        };
+        let (yes, no, wait) = (
+            May { yes: true, no: true },
+            May { yes: false, no: true },
+            May {
+                yes: false,
+                no: false,
+            },
+        );
+        let mut arm = Arm::default();
+        arm.start();
+        arm.drawn();
+        assert_eq!(tap(&mut arm, &y, true), no, "just drawn");
+        arm.age(Duration::from_millis(700));
+        assert!(!arm.ready(), "nor a button, after typing");
+        assert_eq!(tap(&mut arm, &y, true), wait, "too early counts as typing");
+        arm.age(Duration::from_millis(700));
+        assert_eq!(tap(&mut arm, &a, false), wait);
+        arm.age(Duration::from_millis(1000));
+        assert!(arm.ready());
+        assert_eq!(tap(&mut arm, &down, false), yes);
+        assert_eq!(tap(&mut arm, &y, true), yes, "an arrow types nothing");
+        // the next question comes up while the line goes on
+        tap(&mut arm, &a, false);
+        arm.start();
+        arm.drawn();
+        arm.age(Duration::from_millis(600));
+        assert!(!arm.ready());
     }
 }

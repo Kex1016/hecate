@@ -126,6 +126,7 @@ fn no_share_in_the_first_moments_nor_from_a_held_key() {
         "the Enter held since the picker opened still does nothing"
     );
     let _ = s.update(Message::KeyUp(enter), &ctx());
+    s.arm.age(std::time::Duration::from_millis(1100));
     let _ = s.update(press(false), &ctx());
     assert!(!s.open());
     assert_eq!(crate::core::portal::take_answer(&id).unwrap()["response"], 0);
@@ -242,6 +243,7 @@ fn a_changed_window_is_selected_not_shared() {
     let _ = s.update(Message::Share("w:5".into()), &ctx());
     assert!(s.open(), "nor through a focused button");
     let _ = s.update(Message::KeyUp(enter), &ctx());
+    s.arm.age(std::time::Duration::from_millis(1100));
     let _ = s.update(press(false), &ctx());
     assert!(!s.open(), "pressed again");
 }
@@ -295,5 +297,34 @@ fn a_held_share_does_not_share_with_the_next_program() {
         for (was, got) in said {
             assert!(got.is_empty(), "pressed {was:?}, said {got:?}");
         }
+    }
+}
+
+/// The picker, or "asks again" before it, can come up in the middle of a sentence.
+#[test]
+fn typing_on_shares_nothing() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    use std::time::Duration;
+    let enter = Physical::Code(Code::Enter);
+    for (multiple, again) in [(false, false), (true, false), (false, true)] {
+        let mut s = share(multiple);
+        s.again = again;
+        s.arm.start();
+        let _ = s.update(Message::Drawn, &ctx());
+        for (key, code) in crate::core::arm::line() {
+            s.arm.age(Duration::from_millis(200));
+            let what = format!("{key:?}");
+            let _ = s.update(Message::Press(key, code, false), &ctx());
+            let _ = s.update(Message::KeyUp(code), &ctx());
+            assert!(s.open() && s.again == again, "{what} answered");
+            assert!(!s.remember, "{what} remembers");
+        }
+        let _ = s.update(Message::Share("o:DP-1".into()), &ctx());
+        assert!(s.open(), "the button right after the line");
+        // a pause, and the same key is an answer
+        s.arm.age(Duration::from_millis(1100));
+        let press = Message::Press(Key::Named(Named::Enter), enter, false);
+        let _ = s.update(press, &ctx());
+        assert_eq!((s.open(), s.again), (again, false));
     }
 }

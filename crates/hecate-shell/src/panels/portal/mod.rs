@@ -31,6 +31,7 @@ use iced::widget::{container, stack};
 use iced::{Element, Length, Subscription, Task, event};
 use serde_json::Value;
 
+use crate::core::arm::May;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
@@ -177,8 +178,12 @@ impl Portal {
             Message::Cancel => self.decide(None, ctx),
             Message::Key(key, mods, captured, physical, repeat) => {
                 // every key goes through the arm, so keys held from before are known
-                let armed = self.arm.press(&physical, repeat) && self.active;
-                self.key(key, mods, captured, armed, ctx)
+                if captured {
+                    self.arm.press(&physical, repeat);
+                    return Task::none();
+                }
+                let may = self.arm.answer(&key, &physical, repeat, self.answers(&key, mods));
+                self.key(key, mods, may, ctx)
             }
             Message::KeyUp(physical) => {
                 self.arm.release(&physical);
@@ -283,9 +288,23 @@ impl Portal {
         }
     }
 
-    /// `armed`: this press may answer (the dialog has been up long enough and the key is new).
-    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, armed: bool, ctx: &Ctx) -> Task<Message> {
-        if !self.active || captured {
+    /// Whether this key says yes or no to what is asked now.
+    fn answers(&self, key: &Key, mods: Modifiers) -> bool {
+        let Some(q) = &self.shown else { return false };
+        if !plain_mods(mods) || matches!(&q.kind, Kind::Shortcuts(s) if s.listening) {
+            return false;
+        }
+        match key.as_ref() {
+            Key::Character(c) => c.eq_ignore_ascii_case("y") || c.eq_ignore_ascii_case("n"),
+            Key::Named(Named::Enter) => matches!(q.kind, Kind::Chooser(_)),
+            _ => false,
+        }
+    }
+
+    /// `may`: what this press may say ([`Arm::answer`](crate::core::arm::Arm::answer)). What makes an
+    /// answer last ("remember", "always") waits like a yes.
+    fn key(&mut self, key: Key, mods: Modifiers, may: May, ctx: &Ctx) -> Task<Message> {
+        if !self.active {
             return Task::none();
         }
         let Some(q) = &mut self.shown else {
@@ -295,7 +314,7 @@ impl Portal {
             Key::Character(c) => c.as_str().to_ascii_lowercase(),
             _ => String::new(),
         };
-        let plain = !(mods.control() || mods.alt() || mods.logo());
+        let plain = plain_mods(mods);
         let esc = key == Key::Named(Named::Escape);
         let enter = key == Key::Named(Named::Enter);
         let down = ch == "j" || key == Key::Named(Named::ArrowDown);
@@ -342,12 +361,12 @@ impl Portal {
                     let i = s.cursor;
                     self.edit(Message::Unbind(i));
                 } else if ch == "y" {
-                    return if armed {
+                    return if may.yes {
                         self.decide(Some(true), ctx)
                     } else {
                         Task::none()
                     };
-                } else if ch == "n" || esc {
+                } else if (ch == "n" && may.no) || esc {
                     return self.decide(Some(false), ctx);
                 }
                 return Task::none();
@@ -365,20 +384,20 @@ impl Portal {
                         return follow(LIST, c.cursor);
                     }
                 } else if ch == "a" {
-                    c.always = !c.always;
+                    c.always ^= may.yes;
                 } else if enter || ch == "y" {
-                    return if armed {
+                    return if may.yes {
                         self.decide(Some(true), ctx)
                     } else {
                         Task::none()
                     };
-                } else if esc || ch == "n" {
+                } else if esc || (ch == "n" && may.no) {
                     return self.decide(None, ctx);
                 }
                 return Task::none();
             }
             Kind::Background(b) if plain && ch == "r" => {
-                b.remember = !b.remember;
+                b.remember ^= may.yes;
                 return Task::none();
             }
             Kind::Wallpaper(w) if plain && ch == "d" => {
@@ -403,7 +422,7 @@ impl Portal {
                 return Task::none();
             }
             Kind::Remote(r) if plain && ch == "r" && r.persist > 0 => {
-                r.remember = !r.remember;
+                r.remember ^= may.yes;
                 return Task::none();
             }
             _ => {}
@@ -412,13 +431,20 @@ impl Portal {
             return Task::none();
         }
         if ch == "y" {
-            if armed {
+            if may.yes {
                 self.decide(Some(true), ctx)
             } else {
                 Task::none()
             }
         } else if ch == "n" {
-            self.decide(Some(false), ctx)
+            // "close it" ends a program, so it waits like a yes
+            let ends = matches!(self.shown.as_ref().map(|q| &q.kind), Some(Kind::Background(_)));
+            let may = if ends { may.yes } else { may.no };
+            if may {
+                self.decide(Some(false), ctx)
+            } else {
+                Task::none()
+            }
         } else if esc {
             self.decide(None, ctx)
         } else {
@@ -470,6 +496,10 @@ fn follow<M: 'static>(id: &'static str, cursor: usize) -> Task<M> {
             y: cursor.saturating_sub(1) as f32 * ROW,
         },
     )
+}
+
+fn plain_mods(mods: Modifiers) -> bool {
+    !(mods.control() || mods.alt() || mods.logo())
 }
 
 fn is_modifier(key: &Key) -> bool {

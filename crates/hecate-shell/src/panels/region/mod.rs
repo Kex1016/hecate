@@ -1011,8 +1011,9 @@ impl Panel for Region {
                 self.release(&output, right, ctx)
             }
             Message::KeyDown(key, modifiers, physical, repeat) => {
-                let may = self.arm.press(&physical, repeat);
-                if self.portal.is_some() && !may && matches!(key.as_ref(), Key::Named(Named::Enter)) {
+                let enter = matches!(key.as_ref(), Key::Named(Named::Enter));
+                let may = self.arm.answer(&key, &physical, repeat, enter);
+                if self.portal.is_some() && enter && !may.yes {
                     return Task::none();
                 }
                 self.update(Message::Key(key, modifiers), ctx)
