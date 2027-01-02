@@ -165,7 +165,7 @@ impl Pairing {
                         Key::Character("y" | "n") => mods.is_empty(),
                         _ => false,
                     };
-                    self.arm.answer(&key, &physical, repeat, answers)
+                    self.arm.answer_without_arrows(&key, &physical, repeat, answers)
                 } else {
                     // what is typed here is the code
                     self.arm.press(&physical, repeat);
@@ -839,5 +839,23 @@ mod tests {
         let _ = p.update(Message::Input("0000".into()), &ctx());
         let _ = p.update(Message::Yes(1), &ctx());
         assert_eq!(p.sent, [(1, Reply::Code("0000".into()))]);
+    }
+
+    /// Up, Up, Enter was meant for a terminal. The arrows do nothing here, so they always count.
+    #[test]
+    fn recalling_a_command_answers_nothing() {
+        for late in [0, 2000] {
+            let mut p = Pairing::default();
+            let _ = p.update(state(Some(question(1, Ask::Authorize))), &ctx());
+            let _ = p.update(Message::Drawn(1), &ctx());
+            p.arm.age(std::time::Duration::from_millis(late));
+            for (wait, key, code) in crate::core::arm::recall() {
+                p.arm.age(wait);
+                let _ = p.update(Message::Key(key, Modifiers::empty(), false, code, false), &ctx());
+                let _ = p.update(Message::KeyUp(code), &ctx());
+            }
+            let _ = p.update(enter(), &ctx());
+            assert!(p.sent.is_empty(), "{late} ms after the first frame");
+        }
     }
 }

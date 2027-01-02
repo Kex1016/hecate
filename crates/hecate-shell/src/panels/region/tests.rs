@@ -294,3 +294,29 @@ fn typing_on_hands_nothing_over() {
     );
     assert!(!r.open && r.portal.is_none());
 }
+
+/// Up, Up, Enter was meant for a terminal. The arrows do nothing here, so they always count.
+#[test]
+fn recalling_a_command_hands_nothing_over() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let c = ctx();
+    for late in [0, 2000] {
+        let mut r = Region::default();
+        portal(&mut r, "region-portal-recall", "/tmp/never.png");
+        r.pointer = Some(("DP-1".into(), Point::new(10., 10.)));
+        let _ = r.update(Message::Drawn, &c);
+        r.arm.age(Duration::from_millis(late));
+        for (wait, key, code) in crate::core::arm::recall() {
+            r.arm.age(wait);
+            let _ = r.update(Message::KeyDown(key, Default::default(), code, false), &c);
+            let _ = r.update(Message::KeyUp(code), &c);
+        }
+        let enter = Physical::Code(Code::Enter);
+        let _ = r.update(
+            Message::KeyDown(Key::Named(Named::Enter), Default::default(), enter, false),
+            &c,
+        );
+        assert!(r.open && r.portal.is_some(), "{late} ms after the first frame");
+        let _ = r.portal_close("region-portal-recall", &c);
+    }
+}

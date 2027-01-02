@@ -70,17 +70,21 @@ pub struct May {
     pub no: bool,
 }
 
-/// These write nothing, so they are no sign that somebody types on.
+fn arrow(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(Named::ArrowUp | Named::ArrowDown | Named::ArrowLeft | Named::ArrowRight)
+    )
+}
+
+/// The other keys write nothing, so they are no sign that somebody types on. An arrow is one: it
+/// gets an earlier command back in a terminal.
 fn writes(key: &Key) -> bool {
     !matches!(
         key,
         Key::Named(
             Named::Escape
                 | Named::Tab
-                | Named::ArrowUp
-                | Named::ArrowDown
-                | Named::ArrowLeft
-                | Named::ArrowRight
                 | Named::Shift
                 | Named::Control
                 | Named::Alt
@@ -146,13 +150,33 @@ impl Arm {
     /// [`Arm::press`] for a dialog that can come up while somebody writes. `answers`: this key is one
     /// of the dialog's yes or no keys. Any other key that writes, and an answer that comes too
     /// early, starts the wait for quiet again. Not for a key that a button or a field took.
+    ///
+    /// An arrow starts it only in the dialog's first second: later it picks something here. In a
+    /// dialog with nothing to pick, ask [`Arm::answer_without_arrows`].
     pub fn answer(&mut self, key: &Key, physical: &Physical, repeat: bool, answers: bool) -> May {
+        let picks = arrow(key) && self.drawn_for(QUIET, SLOW_KEYS.load(Ordering::Relaxed));
+        self.answer_if(key, physical, repeat, answers, !picks)
+    }
+
+    /// [`Arm::answer`] for a dialog where the arrows do nothing, so that they were always meant
+    /// for something else.
+    pub fn answer_without_arrows(
+        &mut self,
+        key: &Key,
+        physical: &Physical,
+        repeat: bool,
+        answers: bool,
+    ) -> May {
+        self.answer_if(key, physical, repeat, answers, true)
+    }
+
+    fn answer_if(&mut self, key: &Key, physical: &Physical, repeat: bool, answers: bool, types: bool) -> May {
         let fresh = self.press(physical, repeat);
         let may = May {
             yes: fresh && self.drawn_for(QUIET, SLOW_KEYS.load(Ordering::Relaxed)),
             no: self.quiet(),
         };
-        if writes(key) && !(answers && may.yes) {
+        if types && writes(key) && !(answers && may.yes) {
             self.typed = Some(Instant::now());
         }
         may
@@ -189,6 +213,20 @@ pub fn line() -> impl Iterator<Item = (haiiro_iced::iced::keyboard::Key, Physica
         'n' => (Key::Character("n".into()), Physical::Code(Code::KeyN)),
         'r' => (Key::Character("r".into()), Physical::Code(Code::KeyR)),
         c => (Key::Character(c.to_string().into()), Physical::Code(Code::KeyA)),
+    })
+}
+
+/// Tests: somebody runs an earlier command again in a terminal: Up every 300 ms. Their Enter comes 1.2 s
+/// after the first frame.
+#[cfg(test)]
+pub fn recall() -> [(Duration, Key, Physical); 4] {
+    use haiiro_iced::iced::keyboard::key::Code;
+    [300, 300, 300, 300].map(|ms| {
+        (
+            Duration::from_millis(ms),
+            Key::Named(Named::ArrowUp),
+            Physical::Code(Code::ArrowUp),
+        )
     })
 }
 
@@ -298,7 +336,7 @@ mod tests {
         arm.age(Duration::from_millis(1000));
         assert!(arm.ready());
         assert_eq!(tap(&mut arm, &down, false), yes);
-        assert_eq!(tap(&mut arm, &y, true), yes, "an arrow types nothing");
+        assert_eq!(tap(&mut arm, &y, true), yes, "a later arrow picks");
         // the next question comes up while the line goes on
         tap(&mut arm, &a, false);
         arm.start();
