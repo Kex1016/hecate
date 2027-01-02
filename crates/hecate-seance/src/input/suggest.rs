@@ -71,6 +71,15 @@ struct Order {
     runs: bool,
 }
 
+impl Order {
+    /// How many keys it took to this line: what was typed before the prompt was there comes as one.
+    fn keys(&self, told: &Told) -> u32 {
+        let before = self.lines.back().map_or(0, |line| line.chars().count());
+        let now = end_of(told.before()).chars().count();
+        now.abs_diff(before).max(1) as u32
+    }
+}
+
 /// What the socket's thread has.
 struct Ears {
     /// Held while the model works and until what came of it is sent, never while anything is looked up or
@@ -88,6 +97,13 @@ impl Ears {
         let _order = self.order();
         if self.model.popover().is_some() {
             self.model.hide();
+        }
+    }
+
+    /// A line ran, or is over. It may be one from before an editor was asked for.
+    fn over(&self, order: &mut Order) {
+        if order.aside == Aside::Menu {
+            self.back(order);
         }
     }
 
@@ -109,12 +125,14 @@ impl Listener for Ears {
         let mut order = self.order();
         match order.aside {
             Aside::Editor(since, 0) if since.elapsed() > AGAIN => self.back(&mut order),
-            Aside::Editor(since, before) => order.aside = Aside::Editor(since, before.saturating_sub(1)),
+            Aside::Editor(since, before) => {
+                order.aside = Aside::Editor(since, before.saturating_sub(order.keys(&told)));
+            }
             Aside::No | Aside::Menu => {}
         }
         // the first comes with the prompt and not for a key
         if !order.lines.is_empty() {
-            order.sent = order.sent.saturating_sub(1);
+            order.sent = order.sent.saturating_sub(order.keys(&told));
         }
         if order.lines.len() == KEPT {
             order.lines.pop_front();
@@ -134,8 +152,9 @@ impl Listener for Ears {
 
     fn ran(&self, line: Option<String>) {
         let mut order = self.order();
-        self.back(&mut order);
-        order.sent = 0;
+        self.over(&mut order);
+        // this was for Enter, and the rest is still on its way
+        order.sent = order.sent.saturating_sub(1);
         order.lines.clear();
         self.model.ran(line);
     }
@@ -223,7 +242,7 @@ impl Suggest {
             crate::widget::CommandState::Running => order.runs = true,
             crate::widget::CommandState::Ended(status) => {
                 order.runs = false;
-                self.ears.back(&mut order);
+                self.ears.over(&mut order);
                 self.ears.model.ended(command.took, status);
             }
         }
@@ -348,13 +367,16 @@ impl Suggest {
         match chord {
             Chord::Ends if order.aside == Aside::Menu => self.ears.back(order),
             // in a program it is something else
-            Chord::Opens | Chord::Edits if frame.alternate || order.runs => {}
+            Chord::Opens | Chord::Edits if frame.alternate => {}
+            Chord::Opens if order.runs => {}
             Chord::Opens if order.aside == Aside::No => {
                 order.aside = Aside::Menu;
                 self.ears.model.hide();
             }
             Chord::Edits => {
-                // one more, for what nushell tells by itself, as when the window gets another size
+                // One more, for what nushell tells by itself, as when the window gets another size. What is
+                // typed while a command runs comes as one line, after the empty one of the new prompt.
+                let before = if order.runs { 1 } else { before };
                 order.aside = Aside::Editor(Instant::now(), before + 1);
                 self.ears.model.hide();
             }

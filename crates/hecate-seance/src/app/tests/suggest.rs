@@ -55,12 +55,15 @@ fn with_each(test: impl Fn(&Path)) {
 
 struct Nu {
     live: Live,
+    /// What was typed last.
+    typed: String,
 }
 
 impl Nu {
     fn new(nu: &Path, settings: &str, config: &str) -> Nu {
         let mut this = Nu {
             live: Live::empty(settings),
+            typed: String::new(),
         };
         this.opens(nu, config);
         this
@@ -154,7 +157,8 @@ impl Nu {
     fn list(&mut self, row: &str) {
         self.until(row, |nu| {
             let there = nu.rows().iter().any(|r| r == row);
-            there && nu.line().ends_with(nu.shown().unwrap().list.told.before())
+            let line = nu.line();
+            there && line.ends_with(&nu.typed) && line.ends_with(nu.shown().unwrap().list.told.before())
         });
     }
 
@@ -181,6 +185,7 @@ impl Nu {
 
     /// As fast as it goes, without looking at anything in between.
     fn types(&mut self, text: &str) {
+        self.typed = text.to_owned();
         for c in text.chars() {
             let c = c.to_string();
             let at = match &*c {
@@ -287,7 +292,7 @@ fn a_held_arrow_goes_on_in_the_list_and_never_in_the_shell() {
         nu.types("'before'");
         nu.answers("before");
         nu.types("str ");
-        nu.until("rows", |nu| nu.rows().len() > 5);
+        nu.list("str upcase");
         let down = one(Named::ArrowDown);
         nu.action(down.clone(), Action::Press);
         for n in 1..4 {
@@ -434,11 +439,15 @@ fn an_editor_for_the_line_gets_all_keys() {
     with_each(|nu| {
         for screen in [true, false] {
             for burst in [false, true] {
+                // also before the prompt is there
+                let ahead = burst && screen;
                 let mut nu = Nu::new(nu, "", "");
                 let (program, out) = recorder(&nu, screen);
                 nu.types(&format!("$env.config.buffer_editor = '{}'", program.display()));
                 nu.key(Named::Enter);
-                nu.live.for_ms(200);
+                if !ahead {
+                    nu.live.for_ms(200);
+                }
                 nu.types("sort-");
                 if !burst {
                     nu.list("sort-by");
@@ -468,18 +477,27 @@ fn an_editor_for_the_line_gets_all_keys() {
 fn tab_after_a_line_was_typed_ahead_puts_nothing_in_the_middle() {
     with_each(|nu| {
         let mut nu = Nu::new(nu, "", "");
-        for wait in 0..40 {
+        let long = format!("'{}'", "abcdefghij".repeat(6));
+        nu.types(&long);
+        nu.answers(long.trim_matches('\''));
+        nu.until("the next prompt", |nu| nu.line() == "> ");
+        let typed = &long[..50];
+        for wait in (0..120).step_by(4) {
             nu.types("clear");
             nu.key(Named::Enter);
-            nu.types("sort-b");
+            nu.types(typed);
             nu.live.for_ms(wait);
             nu.key(Named::Tab);
-            nu.live.for_ms(150);
+            nu.until("the line", |nu| {
+                let line = nu.line();
+                line.strip_prefix("> ").is_some_and(|line| line.starts_with(typed))
+            });
+            nu.live.for_ms(200);
             let line = nu.line();
             let line = line.trim_start_matches("> ").trim_end();
-            assert!(matches!(line, "sort-b" | "sort-by"), "{wait}: {line}");
+            assert!(line == typed || line == long, "{wait}: {line}");
             nu.ctrl(Code::KeyC, "c");
-            nu.live.for_ms(100);
+            nu.until("the next prompt", |nu| nu.line() == "> ");
         }
     });
 }
@@ -683,6 +701,7 @@ fn a_click_takes_the_row_it_went_down_on() {
         for message in said {
             nu.live.say(message);
         }
+        nu.shows("str upcase");
         nu.answers("AB");
     });
 }
