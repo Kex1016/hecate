@@ -1302,12 +1302,12 @@ fn the_keyring_gets_the_password_as_it_is() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(run.join("keyring")).unwrap();
     let started = tmp.path().join("started");
-    let daemon = format!("#!/usr/bin/env bash\ncat > '{}'\n", started.display());
+    let daemon = format!("#!/bin/sh\ncat > '{}'\n", started.display());
     crate::services::testing::write_script(&bin.join("gnome-keyring-daemon"), &daemon);
     // the login keyring is locked
-    crate::services::testing::write_script(&bin.join("busctl"), "#!/usr/bin/env bash\necho b true\n");
+    crate::services::testing::write_script(&bin.join("busctl"), "#!/bin/sh\necho b true\n");
     let killed = tmp.path().join("killed");
-    let killall = format!("#!/usr/bin/env bash\n: > '{}'\n", killed.display());
+    let killall = format!("#!/bin/sh\n: > '{}'\n", killed.display());
     crate::services::testing::write_script(&bin.join("killall"), &killall);
     let unlock = || {
         let path = std::env::var("PATH").unwrap();

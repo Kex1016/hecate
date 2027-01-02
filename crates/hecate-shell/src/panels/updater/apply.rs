@@ -225,7 +225,7 @@ impl Tail {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
     use std::process::Command;
 
     use futures::StreamExt;
@@ -241,9 +241,9 @@ mod tests {
     fn stand_ins(programs: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, script) in programs {
-            let file = dir.path().join(name);
-            std::fs::write(&file, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // not /usr/bin/env: the Nix build sandbox has only /bin/sh
+            let script = format!("#!/bin/sh\n{script}\n");
+            crate::services::testing::write_script(&dir.path().join(name), &script);
         }
         dir
     }
