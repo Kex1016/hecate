@@ -9,9 +9,10 @@
 use std::sync::Arc;
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, InkButton, Pixelate, TextInput};
+use haiiro_iced::{Frame, Ink, InkButton, Pixelate, Role, TextInput};
+use iced::advanced::text::{LineHeight, Shaping, Wrapping};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
-use iced::widget::{column, container, row, stack};
+use iced::widget::{column, container, row, stack, text};
 use iced::{Element, Length, Subscription, Task, event};
 use zeroize::Zeroizing;
 
@@ -329,10 +330,15 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
         body = body.push(haiiro_iced::label(plain(&req.action_id, 120)).ink(Ink::Muted));
     }
     if !message.is_empty() {
+        // inside a word too: a long name would run past the edge, and the line above it with it
         body = body.push(
-            haiiro_iced::body(format!("{message}."))
-                .ink(Ink::Iris)
-                .wrap()
+            text(format!("{message}."))
+                .font(haiiro_iced::fonts::MONO)
+                .size(Role::Body.size())
+                .line_height(LineHeight::Absolute(iced::Pixels(Role::Body.line_box())))
+                .shaping(Shaping::Advanced)
+                .wrapping(Wrapping::WordOrGlyph)
+                .color(Ink::Iris.color())
                 .width(Length::Fill),
         );
     }
@@ -538,6 +544,17 @@ mod tests {
                 .map(|action| first_sight(action, &message, size));
             assert!(a != b, "the action is out of sight at {size:?}");
         }
+    }
+
+    /// A name without a space in it is broken at the edge, not drawn past it.
+    #[test]
+    fn the_end_of_a_long_name_is_drawn() {
+        haiiro_iced::fonts::load();
+        let [a, b] = ["photos", "backup"].map(|end| {
+            let message = format!("Delete “/srv/{}{end}” for good as root", "n".repeat(90));
+            first_sight("org.hecate.satchel.delete", &message, (800, 480))
+        });
+        assert!(a != b, "the end of the name is cut off");
     }
 
     /// Satchel's helper names every file, at most this long. A cut would hide some.
