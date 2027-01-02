@@ -672,6 +672,12 @@ impl Orrery {
         answers && may.yes
     }
 
+    /// Tests: the question has been on screen for long.
+    #[cfg(test)]
+    pub(super) fn seen_long_ago(&mut self) {
+        self.arm.backdate();
+    }
+
     /// The bar is on screen with the words of the question.
     fn drawn(&mut self, generation: u64) {
         if !self.busy && self.pending.as_ref().is_some_and(|p| p.generation == generation) {

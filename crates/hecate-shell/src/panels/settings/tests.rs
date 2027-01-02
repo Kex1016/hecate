@@ -1311,23 +1311,101 @@ fn delete_takes_out_a_pin() {
     assert_eq!(left(&mut p, Named::Delete), (json!([]), 0));
 }
 
+/// A page that draws itself does as it likes with a key, so a held one must not get that far.
 #[test]
-fn a_held_key_is_one_press_where_the_page_says_so() {
-    use haiiro_iced::iced::keyboard::key::{Code, Physical};
-    let x = Key::Character("x".into());
-    let f = Physical::Code(Code::KeyX);
-    let on = |page: &str, zone: Zone| {
+fn a_held_key_is_one_press_on_every_page() {
+    use keyboard::key::{Code, Physical};
+    let code = Physical::Code(Code::F13);
+    let on = |page: &str, zone: Zone, key: &Key| {
         let mut s = Settings::new(Arc::new(Config::default()));
         (s.open, s.home, s.zone, s.page) = (true, false, zone, page.into());
-        assert!(s.new_press(&x, false, &f, false), "the first press");
-        s.new_press(&x, false, &f, false)
+        assert!(s.new_press(key, false, &code, false), "{page}: the first press");
+        s.new_press(key, false, &code, false)
     };
-    assert!(
-        !on("privacy", Zone::Page),
-        "x asks: holding it isn't asking twice"
-    );
-    assert!(on("privacy", Zone::Rail), "not while the rail has the keys");
-    assert!(on("sound", Zone::Page), "other pages are as before");
+    let typed = |c: char| Key::Character(c.to_string().into());
+    let named = [
+        Named::Enter,
+        Named::Space,
+        Named::Delete,
+        Named::Backspace,
+        Named::Escape,
+    ];
+    let letters = ('a'..='z').chain('A'..='Z').chain('0'..='9');
+    let acts: Vec<Key> = letters
+        .filter(|c| !"hjklHJKL".contains(*c))
+        .map(typed)
+        .chain(named.map(Key::Named))
+        .collect();
+    let arrows = [
+        Named::ArrowUp,
+        Named::ArrowDown,
+        Named::ArrowLeft,
+        Named::ArrowRight,
+        Named::PageDown,
+        Named::Tab,
+    ];
+    let moves: Vec<Key> = "hjklJ+-"
+        .chars()
+        .map(typed)
+        .chain(arrows.map(Key::Named))
+        .collect();
+    for page in model::PAGES {
+        for key in &acts {
+            assert!(!on(page.id, Zone::Page, key), "{}: {key:?}", page.id);
+        }
+        for key in &moves {
+            assert!(on(page.id, Zone::Page, key), "{}: {key:?}", page.id);
+        }
+    }
+    assert!(on("sound", Zone::Rail, &typed('x')), "the rail searches for it");
+}
+
+/// Presses Enter on every stop of the pages that draw their own switches, and holds it.
+#[test]
+fn a_held_enter_flips_no_switch_twice_on_pages_that_draw_themselves() {
+    use keyboard::key::{Code, Physical};
+    let ctx = ctx();
+    for page in ["sound", "notifications", "region"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Settings::new(ctx.config.clone());
+        p.config_path = dir.path().join("config.json");
+        p.hecate = hecate::Settings::new(dir.path().join("hecate"));
+        p.hecate.load();
+        let _ = p.set_open(true, &ctx);
+        p.is_hecate = true;
+        (p.home, p.page, p.zone) = (false, page.into(), Zone::Page);
+        let saved = |p: &Settings| {
+            (
+                std::fs::read_to_string(&p.config_path).unwrap_or_default(),
+                p.hecate.edits.clone(),
+            )
+        };
+        let mut flips = 0;
+        for stop in 0..20 {
+            let was = saved(&p);
+            let _ = p.route(enter_down(), &ctx);
+            let once = saved(&p);
+            flips += usize::from(once != was);
+            for _ in 0..3 {
+                let _ = p.route(enter_down(), &ctx);
+                assert_eq!(saved(&p), once, "{page}: stop {stop}");
+            }
+            let _ = p.route(Message::KeyUp(Physical::Code(Code::Enter)), &ctx);
+            press(&mut p, Key::Named(Named::ArrowDown), &ctx);
+        }
+        assert!(flips > 0, "{page}: Enter changes something");
+    }
+}
+
+/// The screens may still be black: seen or not, nothing keeps in the first two seconds.
+#[test]
+fn a_layout_is_not_kept_while_the_screens_change() {
+    let ctx = ctx();
+    let mut p = asked_to_keep(&ctx);
+    p.orrery.seen_long_ago();
+    let _ = p.update(Message::Orrery(orrery::Msg::Keep), &ctx);
+    let _ = p.update(enter_down(), &ctx);
+    assert!(!p.orrery.pending.as_ref().unwrap().answered);
 }
 
 /// Mouse, keyboard and tablet rows whose value Nix sets after the page's own file.

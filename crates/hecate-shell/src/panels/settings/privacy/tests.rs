@@ -321,18 +321,6 @@ fn the_switches_write_the_shells_settings() {
 }
 
 #[test]
-fn a_held_key_is_one_press() {
-    let rig = Rig::new();
-    for k in ["f", "x", "X", "m", "s"] {
-        assert!(rig.page.once(&Key::Character(k.into())), "{k}");
-    }
-    assert!(rig.page.once(&Key::Named(Named::Enter)));
-    assert!(rig.page.once(&Key::Named(Named::Space)));
-    assert!(!rig.page.once(&Key::Character("j".into())));
-    assert!(!rig.page.once(&Key::Named(Named::ArrowDown)));
-}
-
-#[test]
 fn a_store_that_cannot_be_read_is_said_and_offers_nothing() {
     let mut rig = Rig::new();
     let _ = rig.page.update(

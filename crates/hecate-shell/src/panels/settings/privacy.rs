@@ -780,11 +780,6 @@ impl Slot for State {
         }
     }
 
-    fn once(&self, key: &Key) -> bool {
-        matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space))
-            || matches!(key.as_ref(), Key::Character(c) if ["f", "x", "m", "s"].iter().any(|k| c.eq_ignore_ascii_case(k)))
-    }
-
     fn shown(&mut self, _: &mut Settings, _: &Ctx) -> Task<Msg> {
         self.ask = None;
         self.error = None;

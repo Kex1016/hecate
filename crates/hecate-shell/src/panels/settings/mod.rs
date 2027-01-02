@@ -1545,8 +1545,8 @@ impl Settings {
         }
     }
 
-    /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
-    /// it isn't pressing it twice. A page on screen names such keys of its own ([`Slot::once`]).
+    /// Whether a key that went down counts. On a page a held key is one press, unless it only moves:
+    /// the page never hears of the repeats. D twice forgets a network, a VPN or a device anywhere.
     fn new_press(
         &mut self,
         key: &Key,
@@ -1558,8 +1558,9 @@ impl Settings {
         self.options.held = !new;
         self.stroke = (*physical, !new);
         let once = matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
-            || (self.zone == Zone::Page && self.slot_shown_now().is_some_and(|id| self.slots.once(id, key)));
-        new || captured || !once
+            || (self.zone == Zone::Page && !self.home && !moves(key));
+        // "keep these settings?" hears every key, to know who is typing
+        new || captured || !once || self.orrery.pending.is_some()
     }
 
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
@@ -1687,10 +1688,8 @@ impl Settings {
         if mods.control() || mods.alt() || mods.logo() {
             return None;
         }
-        let held = self.stroke.1;
         let o = &mut self.orrery;
         match key.as_ref() {
-            Key::Named(Named::Enter) if held => Some(Task::none()),
             Key::Named(Named::Enter) => Some(o.apply().map(Message::Orrery)),
             Key::Character(c) => {
                 let lower = c.to_lowercase();
@@ -1777,9 +1776,7 @@ impl Settings {
             return Task::none();
         }
         let id = s.id.clone();
-        // held, it is one press
-        let space_or_enter =
-            !self.stroke.1 && matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
+        let space_or_enter = matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space));
         match (&s.ctl, key.as_ref()) {
             (_, Key::Named(Named::ArrowLeft))
                 if !matches!(
@@ -1891,6 +1888,26 @@ impl Settings {
             }
             _ => Task::none(),
         }
+    }
+}
+
+/// A key that only moves along a page or turns a value: held, it goes on.
+fn moves(key: &Key) -> bool {
+    match key.as_ref() {
+        Key::Named(n) => matches!(
+            n,
+            Named::ArrowUp
+                | Named::ArrowDown
+                | Named::ArrowLeft
+                | Named::ArrowRight
+                | Named::PageUp
+                | Named::PageDown
+                | Named::Home
+                | Named::End
+                | Named::Tab
+        ),
+        Key::Character(c) => matches!(c, "h" | "j" | "k" | "l" | "H" | "J" | "K" | "L" | "+" | "=" | "-"),
+        Key::Unidentified => false,
     }
 }
 
