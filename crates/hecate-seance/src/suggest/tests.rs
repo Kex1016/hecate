@@ -22,6 +22,17 @@ fn a_label_shows_no_hidden_characters() {
 }
 
 #[test]
+fn facts_are_cleaned_and_few() {
+    let mut row = row("a", 0..0).fact("si\u{202e}ze", &"x\n".repeat(300));
+    let (word, says) = &row.facts[0];
+    assert_eq!((&**word, says.chars().count()), ("size", 200));
+    for _ in 0..9 {
+        row = row.fact("more", "");
+    }
+    assert_eq!(row.facts.len(), Suggestion::FACTS);
+}
+
+#[test]
 fn rows_that_dont_fit_the_line_are_left_out() {
     let told = Told::new("é ab c", 5, "/").unwrap();
     let list = |rows, word| List {
