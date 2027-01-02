@@ -148,6 +148,8 @@ fn the_sessions_widget_shows_the_command_it_allows() {
 /// Two tools with the same values must not look the same, however long their names are.
 #[test]
 fn the_sessions_widget_names_the_tool_a_request_uses() {
+    // without a font nothing is drawn, and nothing looks like nothing
+    haiiro_iced::fonts::load();
     use crate::services::claude::bridge;
     let ctx = Ctx::new(Arc::new(Config::default()));
     let drawn = |tool: &str, text_length: Option<u64>| {

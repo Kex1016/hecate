@@ -545,6 +545,8 @@ fn a_command_that_was_cut_can_only_be_looked_at() {
 /// Two tools with the same values must not look the same.
 #[test]
 fn a_request_to_use_a_tool_names_it() {
+    // without a font nothing is drawn, and nothing looks like nothing
+    haiiro_iced::fonts::load();
     let drawn = |tool: &str| {
         let (ask, mut n) = asking(r#"{"id": 7}"#);
         let r = &mut Arc::make_mut(&mut n.bridge).requests[0];

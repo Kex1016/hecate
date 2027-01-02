@@ -330,6 +330,8 @@ fn the_panel_says_that_a_command_was_cut() {
 /// Two tools with the same values must not look the same.
 #[test]
 fn the_panel_names_the_tool_a_request_uses() {
+    // without a font nothing is drawn, and nothing looks like nothing
+    haiiro_iced::fonts::load();
     let ctx = still();
     let drawn = |tool: &str| {
         let mut s = (*asked("one")).clone();
