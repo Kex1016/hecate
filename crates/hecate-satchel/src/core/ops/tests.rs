@@ -575,3 +575,72 @@ fn folders_keep_their_extended_attributes() {
         }
     }
 }
+
+/// A move across drives takes the source away only while it is still what was copied: another
+/// program may save it meanwhile, and a drive reached two ways shows the new copy as the source.
+#[test]
+fn a_source_that_is_no_longer_what_was_copied_is_kept() {
+    for same_file in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        std::fs::write(a.join("f"), b"first").unwrap();
+        std::fs::write(b.join("f"), b"old").unwrap();
+        let copy = b.join("f");
+        let faults = Faults::new().run(Point::Unlink, 0, move |src| {
+            if same_file {
+                std::fs::remove_file(src).unwrap();
+                std::fs::hard_link(&copy, src).unwrap();
+            } else {
+                std::fs::write(src, b"second").unwrap();
+            }
+        });
+        let ctx = Ctx {
+            faults: Some(Arc::new(cross_device(faults))),
+            ..Ctx::new()
+        };
+        let mut over = |_: &Conflict| Resolution {
+            choice: Choice::Overwrite,
+            apply_to_rest: false,
+        };
+        let report =
+            Transfer::new(&ctx, Mode::Move, CopyOpts::default(), &mut over).into_dir(&[a.join("f")], &b);
+        let want: &[u8] = if same_file { b"first" } else { b"second" };
+        assert_eq!(std::fs::read(a.join("f")).unwrap(), want);
+        assert_eq!(std::fs::read(b.join("f")).unwrap(), b"first");
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    }
+}
+
+/// The other ways a file can be pasted over itself, as the user.
+#[test]
+fn a_move_over_the_same_file_loses_neither_name() {
+    for source in ["a/d/f", "a/d"] {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["a/d", "b/d"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        std::fs::write(dir.path().join("a/d/f"), b"x").unwrap();
+        std::fs::hard_link(dir.path().join("a/d/f"), dir.path().join("b/d/f")).unwrap();
+        std::os::unix::fs::symlink("a", dir.path().join("via")).unwrap();
+        let before = snapshot(dir.path());
+        let src = dir.path().join(source);
+        for to in ["a", "via", "b"] {
+            let dest = dir.path().join(source.replacen('a', to, 1));
+            let mut over = |_: &Conflict| Resolution {
+                choice: Choice::Merge,
+                apply_to_rest: false,
+            };
+            for faults in [Faults::new(), cross_device(Faults::new())] {
+                let ctx = Ctx {
+                    faults: Some(Arc::new(faults)),
+                    ..Ctx::new()
+                };
+                let _ = Transfer::new(&ctx, Mode::Move, CopyOpts::default(), &mut over)
+                    .into_dir(std::slice::from_ref(&src), dest.parent().unwrap());
+                assert_eq!(snapshot(dir.path()), before, "{source} {to}");
+            }
+        }
+    }
+}

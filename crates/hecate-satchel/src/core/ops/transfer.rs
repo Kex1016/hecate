@@ -129,11 +129,11 @@ pub struct Transfer<'a> {
     made: HashSet<(u64, u64)>,
 }
 
-const INSIDE_ITSELF: &str = "a folder can't go inside itself";
+pub const INSIDE_ITSELF: &str = "a folder can't go inside itself";
 
 /// Whether the folder `dst` is to be made in is `src` or below it, by the disk's own account
 /// and not the paths': a symlink may lead there.
-fn lands_inside(src: &Path, dst: &Path) -> bool {
+pub fn lands_inside(src: &Path, dst: &Path) -> bool {
     let Ok(s) = std::fs::symlink_metadata(src) else {
         return false;
     };
@@ -147,6 +147,22 @@ fn lands_inside(src: &Path, dst: &Path) -> bool {
         .ancestors()
         .filter_map(|p| std::fs::symlink_metadata(p).ok())
         .any(|m| (m.dev(), m.ino()) == (s.dev(), s.ino()))
+}
+
+/// Whether `src` is still the file it was when `was` was read, asked just before a move takes it
+/// away: another program may have saved it since, and where a drive is reached two ways the copy
+/// that took its place shows up here too. Either way this is the only whole one.
+pub fn still(src: &Path, was: &Entry) -> Result<()> {
+    let now = Entry::from_path(src)?;
+    let same = (now.dev, now.ino, now.kind) == (was.dev, was.ino, was.kind)
+        && (was.kind != Kind::File || (now.size, now.mtime) == (was.size, was.mtime));
+    if same {
+        return Ok(());
+    }
+    Err(Error::Other(format!(
+        "{} changed while it was moved: it was copied, and left where it was",
+        src.display()
+    )))
 }
 
 /// What [`measure`] counted.
@@ -402,6 +418,7 @@ impl<'a> Transfer<'a> {
             let removed = self
                 .ctx
                 .fault(Point::Unlink, src)
+                .and_then(|()| still(src, s))
                 .and_then(|()| std::fs::remove_file(src).ctx(Op::Remove, src));
             return match removed {
                 Ok(()) => {
