@@ -262,11 +262,12 @@ The shell to bridge.py:
 
 Each permission request is also sent with `notify-send`: app name `claude`, category
 `permission`, no expiry, summary `~/src/cakeos wants to run nix build`, the command, path or
-URL as the body, the actions `allow`, `deny` and `look`, and the string hints
+URL as the body, the actions `deny` and `look`, and the string hints
 `x-hecate-claude-request` (the request id) and `x-hecate-claude-session`. The shell's toast
-shows it in the gold frame and it lands in the notification history. `allow` and `deny` answer
-the request, `look` focuses the session's terminal, and dismissing the toast leaves the request
-for the panel or the terminal. The notification is withdrawn when the request is answered
+shows it in the gold frame and it lands in the notification history. `deny` answers the request,
+`look` focuses the session's terminal, and dismissing the toast leaves the request for the panel
+or the terminal. There is no `allow`: a notification may cut the request and has no wait before
+its buttons, so that answer is given in the shell's own views or the terminal. The notification is withdrawn when the request is answered
 somewhere else.
 
 The bridge keeps one `notify-send --wait --print-id` running per request. It reads the action
