@@ -1064,3 +1064,18 @@ fn a_key_never_waits_for_long() {
     let each = start.elapsed() / many;
     assert!(each < crate::suggest::REPLY_WAIT, "{each:?}");
 }
+
+#[test]
+fn a_row_of_two_sources_has_the_facts_of_either() {
+    let tab = Tab::new(&[]);
+    let number = tab.typed("open C", 5, &["Cargo.toml"]);
+    let found = Suggestion::new("Cargo.toml", Kind::File, 5..6).fact("size", "3.1 kB");
+    tab.model.list(List {
+        rows: vec![found],
+        ..List::new(number, Source::Quiet)
+    });
+    let list = tab.see();
+    assert_eq!(list.rows.len(), 1);
+    assert_eq!(&*list.rows[0].suggestion.facts[0].1, "3.1 kB");
+    assert_eq!(list.told.line(), "open C");
+}
