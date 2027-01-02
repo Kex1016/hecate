@@ -240,6 +240,8 @@ pub enum Message {
     Done(Action, bool, String, String),
     Translated(String, Result<String, String>),
     AskDone(bool, f32, f32),
+    /// The image search's page, when the upload worked.
+    Searched(Option<String>),
     ToastHide(u64),
     ToastClosed,
     Tick,
@@ -729,9 +731,13 @@ impl Region {
                 Task::none()
             }
             Action::Search => {
-                let engine = &ctx.config.search.image_search.image_search_engine_base_url;
-                actions::search(&path, &px, engine);
-                Task::none()
+                let engine = ctx
+                    .config
+                    .search
+                    .image_search
+                    .image_search_engine_base_url
+                    .clone();
+                Task::perform(actions::search(path, px, engine), Message::Searched)
             }
             Action::Record | Action::RecordWithSound => {
                 let rec = &ctx.config.screen_record;
@@ -1137,6 +1143,10 @@ impl Panel for Region {
                         None,
                     )
                 }
+            }
+            Message::Searched(page) => {
+                actions::searched(page);
+                Task::none()
             }
             Message::ToastHide(serial) => {
                 if let Some(t) = self.toast.as_mut().filter(|t| t.serial == serial) {

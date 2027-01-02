@@ -72,21 +72,42 @@ pub fn edit(path: &str, px: &Rect, satty: bool) -> String {
 /// file for some hours. `Action::note` names it.
 pub const SEARCH_HOST: &str = "uguu.se";
 
-/// search: upload the region and open the image search with its URL. `$1` is the capture, `$2`
-/// the crop, `$3` the search engine's address, `$4` the host.
+/// search: upload the region and print its address. `$1` is the capture, `$2` the crop, `$3`
+/// the host.
 const SEARCH: &str = r#"set -o pipefail
 trap 'rm -f "$1"' EXIT
-url=$(magick "png:$1" -crop "$2" +repage png:- |
-    curl -sf --connect-timeout 10 --max-time 120 -F 'files[]=@-;filename=region.png' "https://$4/upload" |
-    jq -r '.files[0].url')
-rm -f "$1"
-case $url in
-https://*) xdg-open "$3$url" ;;
-*) notify-send -a "Screen Snip" -i image-x-generic "Image search failed" "could not upload the region to $4" ;;
-esac"#;
+magick "png:$1" -crop "$2" +repage png:- |
+    curl -sf --connect-timeout 10 --max-time 120 -F 'files[]=@-;filename=region.png' "https://$3/upload" |
+    jq -r '.files[0].url'"#;
 
-pub fn search(path: &str, px: &Rect, engine: &str) {
-    apps::sh_args(SEARCH, &[path, &px.crop(), engine, SEARCH_HOST]);
+/// The image search for the region, to open in the browser; nothing when the upload failed.
+pub async fn search(path: String, px: Rect, engine: String) -> Option<String> {
+    let (ok, out) = run_args(SEARCH, &[&path, &px.crop(), SEARCH_HOST]).await;
+    search_page(&engine, ok, &out)
+}
+
+fn search_page(engine: &str, ok: bool, out: &str) -> Option<String> {
+    let picture = out.trim();
+    (ok && picture.starts_with("https://")).then(|| format!("{engine}{picture}"))
+}
+
+/// Open the search, as the user's own browser with their own `PATH`, or say that there is none.
+pub fn searched(page: Option<String>) {
+    match page {
+        Some(url) => apps::open(&url),
+        None => notify(
+            "Image search failed",
+            &format!("could not upload the region to {SEARCH_HOST}"),
+        ),
+    }
+}
+
+/// A notification of the tool's, sent with the shell's own `notify-send`.
+pub fn notify(title: &str, body: &str) {
+    apps::sh_args(
+        "exec notify-send -a 'Screen Snip' -i image-x-generic -- \"$1\" \"$2\"",
+        &[title, body],
+    );
 }
 
 /// record: Memento on the region, in global logical pixels (the output under its centre is
@@ -145,8 +166,14 @@ pub fn ask(path: &str, px: &Rect, to: &str) -> String {
 
 /// Run `bash -c script` on the services' runtime: its status and stdout.
 pub async fn run(script: String) -> (bool, String) {
+    run_args(&script, &[]).await
+}
+
+/// [`run`], with what the script gets as `$1`.. without any quoting.
+async fn run_args(script: &str, args: &[&str]) -> (bool, String) {
     let fut = tokio::process::Command::new("bash")
-        .args(["-c", &script])
+        .args(["-c", script, "_"])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output();
@@ -227,20 +254,21 @@ mod tests {
             self.0.join("capture/cap.png").display().to_string()
         }
 
-        fn run(&self, script: &str, args: &[&str]) {
+        fn run(&self, script: &str, args: &[&str]) -> (bool, String) {
             let path = format!(
                 "{}:{}",
                 self.0.join("bin").display(),
                 std::env::var("PATH").unwrap()
             );
-            std::process::Command::new("bash")
+            let out = std::process::Command::new("bash")
                 .args(["-c", script, "_"])
                 .args(args)
                 .env("PATH", path)
                 .env("TMPDIR", self.0.join("tmp"))
                 .current_dir(&self.0)
-                .status()
+                .output()
                 .unwrap();
+            (out.status.success(), String::from_utf8(out.stdout).unwrap())
         }
 
         fn log(&self, tool: &str) -> String {
@@ -320,32 +348,29 @@ mod tests {
     }
 
     #[test]
-    fn a_search_opens_the_uploaded_picture_and_runs_nothing_from_the_config() {
+    fn a_search_finds_the_uploaded_picture_and_runs_nothing_from_the_config() {
         let b = Bench::new(
             "search",
             &[
                 ("magick", "echo crop"),
-                (
-                    "curl",
-                    r#"cat > uploaded; echo '{"files":[{"url":"https://a.uguu.se/x.png"}]}'"#,
-                ),
+                ("curl", "cat > uploaded; echo answer"),
                 ("jq", "cat > /dev/null; echo https://a.uguu.se/x.png"),
-                ("xdg-open", "ls -A capture > left"),
-                ("notify-send", ""),
             ],
         );
+        let (ok, out) = b.run(SEARCH, &[&b.cap(), &PX.crop(), SEARCH_HOST]);
         let engine = "https://lens/$(touch ran)\"?url=";
-        b.run(SEARCH, &[&b.cap(), &PX.crop(), engine, SEARCH_HOST]);
-        assert_eq!(b.log("xdg-open"), format!("{engine}https://a.uguu.se/x.png\n"));
-        assert!(!b.0.join("ran").exists());
+        assert_eq!(
+            search_page(engine, ok, &out),
+            Some(format!("{engine}https://a.uguu.se/x.png"))
+        );
         assert_eq!(std::fs::read_to_string(b.0.join("uploaded")).unwrap(), "crop\n");
-        assert_eq!(std::fs::read_to_string(b.0.join("left")).unwrap(), "");
         assert!(b.log("curl").contains("--max-time"));
-        assert_eq!(b.log("notify-send"), "");
+        assert!(b.log("curl").contains("https://uguu.se/upload"));
+        assert_eq!(b.left("capture"), 0);
     }
 
     #[test]
-    fn a_failed_upload_opens_nothing_and_says_so() {
+    fn a_failed_upload_has_no_page_to_open() {
         for (magick, curl) in [
             ("exit 1", "cat > /dev/null; echo '{}'"),
             ("echo crop", "cat > /dev/null; exit 7"),
@@ -357,13 +382,14 @@ mod tests {
                     ("magick", magick),
                     ("curl", curl),
                     ("jq", "cat > /dev/null; echo null"),
-                    ("xdg-open", ""),
-                    ("notify-send", ""),
                 ],
             );
-            b.run(SEARCH, &[&b.cap(), &PX.crop(), "https://lens/?url=", SEARCH_HOST]);
-            assert_eq!(b.log("xdg-open"), "", "{magick} / {curl}");
-            assert!(b.log("notify-send").contains("uguu.se"));
+            let (ok, out) = b.run(SEARCH, &[&b.cap(), &PX.crop(), SEARCH_HOST]);
+            assert_eq!(
+                search_page("https://lens/?url=", ok, &out),
+                None,
+                "{magick} / {curl}"
+            );
             assert_eq!(b.left("capture"), 0);
         }
     }
