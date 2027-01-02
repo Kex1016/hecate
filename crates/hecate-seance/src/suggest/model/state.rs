@@ -12,14 +12,16 @@ use super::rank::{self, Typing};
 use super::words::parts;
 use super::{Did, Event, Key, Lookup};
 use crate::suggest::{
-    Act, Arguments, Enter, Hello, Kind, List, Look, MOST_ROWS, ParameterKind, Past, Popover, Ran, Reply, Row,
-    Settings, Signature, Source, Suggestion, TELL_AGAIN, Told, Typed, When,
+    Act, Arguments, Enter, Hello, Kind, List, Look, MOST_ROWS, ParameterKind, Past, PlaceKind, Popover, Ran,
+    Reply, Row, Settings, Signature, Source, Suggestion, TELL_AGAIN, Told, Typed, When,
 };
 
 /// How long a question waits for the shell to tell its line.
 const QUESTION: Duration = Duration::from_secs(1);
 /// How long a program that is asked isn't asked once more.
 const ANSWER: Duration = Duration::from_secs(3);
+/// How long Tab waits for what may come before the folder's files. Mostly that takes some 50 ms.
+const BETTER: Duration = Duration::from_secs(1);
 
 /// Why the list is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +85,8 @@ pub struct State {
     again_before: u32,
     again_at: Instant,
     want: Option<Want>,
+    /// Since when Tab waits for what comes before the folder's files.
+    better: Option<Instant>,
     /// What stands before the cursor once the row that was taken has arrived.
     taking: Option<String>,
 
@@ -118,6 +122,7 @@ impl State {
             again_before: 0,
             again_at: Instant::now(),
             want: None,
+            better: None,
             taking: None,
             chosen: 0,
             moved: false,
@@ -160,7 +165,7 @@ impl State {
     }
 
     pub fn hide(&mut self) {
-        (self.question, self.want) = (None, None);
+        (self.question, self.want, self.better) = (None, None, None);
         if self.shut == Shut::No {
             self.close(Shut::Edit);
         }
@@ -209,6 +214,7 @@ impl State {
         self.word = word;
         if !same {
             (self.chosen, self.moved) = (0, false);
+            self.better = None;
             self.on_way = self.on_way.saturating_sub(1);
         }
         let settled = same && self.settles();
@@ -332,6 +338,29 @@ impl State {
             }
         }
         self.refresh();
+        if let Some(since) = self.better
+            && !self.better_may_come()
+        {
+            self.better = None;
+            if since.elapsed() < BETTER
+                && let Did::Type(keys) = self.take_first()
+            {
+                self.events.push(Event::Type(keys));
+            }
+        }
+    }
+
+    /// What a program takes comes before the files that the shell knows, and that is still looked up.
+    fn better_may_come(&self) -> bool {
+        let here = |held: &&Held| held.list.number == self.number;
+        self.at_program() && self.quiet.as_ref().filter(here).is_none()
+    }
+
+    /// The word is for a program that the shell knows nothing of.
+    fn at_program(&self) -> bool {
+        let lists = [&self.asked, &self.shell].into_iter().flatten();
+        let mut places = lists.filter_map(|held| held.list.place.as_ref());
+        places.any(|place| matches!(place.kind, PlaceKind::External(_)))
     }
 
     pub fn key(&mut self, key: Key) -> Did {
@@ -340,6 +369,7 @@ impl State {
             self.browsing = matches!(key, Key::Up | Key::Down);
             self.question = None;
             self.want = None;
+            self.better = None;
             self.taking = None;
             // what goes to a program never comes back as a line
             self.on_way += u32::from(self.now.is_some());
@@ -360,14 +390,14 @@ impl State {
         if self.now.is_none() {
             return Did::Pass;
         }
+        if key != Key::Tab {
+            self.better = None;
+        }
         let open = self.popover.clone();
         let rows = open.as_ref().map_or(0, |list| list.rows.len());
-        let offers = open
-            .as_ref()
-            .is_some_and(|list| list.only.is_some() && !list.asking);
+        let offers = self.offers();
         match key {
-            Key::Tab if rows == 0 || offers && !self.moved => self.ask(),
-            Key::Tab if !self.moved => self.take_or_wait(Want::First),
+            Key::Tab if !self.moved => self.take_first(),
             Key::Tab => self.take_chosen(),
             Key::Down | Key::Up if rows > 0 && (self.moved || key == Key::Down) => {
                 self.chosen = match key {
@@ -417,6 +447,21 @@ impl State {
         }
     }
 
+    /// A program could be asked.
+    fn offers(&self) -> bool {
+        let open = self.popover.as_ref();
+        open.is_some_and(|list| list.only.is_some() && !list.asking)
+    }
+
+    /// Tab, as long as nobody moved in the list.
+    fn take_first(&mut self) -> Did {
+        let none = self.popover.as_ref().is_none_or(|list| list.rows.is_empty());
+        if none || self.offers() {
+            return self.ask();
+        }
+        self.take_or_wait(Want::First)
+    }
+
     fn fold(&mut self) -> Did {
         self.details = !self.details;
         self.events.push(Event::Details(self.details));
@@ -430,7 +475,7 @@ impl State {
         }
         self.asked_at = Instant::now();
         self.question = Some(self.asked_at);
-        self.want = None;
+        (self.want, self.better) = (None, None);
         self.refresh();
         Did::Type(self.tell_again())
     }
@@ -461,6 +506,16 @@ impl State {
     }
 
     fn take_wanted(&mut self, want: &Want) -> Did {
+        let first = self.popover.as_ref().and_then(|list| list.rows.first());
+        let file = first.is_some_and(|row| is_file(&row.suggestion));
+        if matches!(want, Want::First) && file && self.better_may_come() {
+            // a file that is about to move down isn't what Tab was pressed for
+            let since = *self.better.get_or_insert_with(Instant::now);
+            if since.elapsed() < BETTER {
+                return Did::Keep;
+            }
+        }
+        self.better = None;
         let rows = self.popover.iter().flat_map(|list| &list.rows);
         let at = match want {
             Want::First => Some(0),
@@ -520,8 +575,7 @@ impl State {
         self.shut = shut;
         self.look = Look::No;
         self.stop.store(true, Ordering::Relaxed);
-        self.question = None;
-        self.want = None;
+        (self.question, self.want, self.better) = (None, None, None);
         (self.chosen, self.moved) = (0, false);
         self.forget_lists();
         self.refresh();
@@ -559,7 +613,11 @@ impl State {
             return None;
         }
         // what a program was asked for fits better than what is there anyway
-        let lists = [&self.asked, &self.shell, &self.quiet];
+        let program = self.at_program();
+        let lists = match program {
+            true => [&self.asked, &self.quiet, &self.shell],
+            false => [&self.asked, &self.shell, &self.quiet],
+        };
         let under = lists.iter().copied().flatten().find_map(Held::start);
         let under = under.unwrap_or(self.word);
         let mut rows = gather(
@@ -569,6 +627,7 @@ impl State {
             lists,
             under,
             self.asked.is_some() || self.shell.is_some(),
+            program,
         );
         if self.moved
             && let Some(old) = &self.popover
@@ -619,6 +678,11 @@ impl State {
     }
 
     #[cfg(test)]
+    pub fn waited_long(&mut self) {
+        self.better = self.better.and_then(|at| at.checked_sub(BETTER));
+    }
+
+    #[cfg(test)]
     pub fn asked_long_ago(&mut self) {
         self.question = self.question.and_then(|at| at.checked_sub(QUESTION));
     }
@@ -655,6 +719,8 @@ impl Held {
 }
 
 /// The rows of `lists` that fit `told`, and lines of the history if they are to be there, the best first.
+/// `program`: it is for one that the shell knows nothing of. All the shell has then is the folder's files, so they
+/// come after what somebody knows to fit.
 fn gather(
     matcher: &mut Matcher,
     history: &History,
@@ -662,6 +728,7 @@ fn gather(
     lists: [&Option<Held>; 3],
     under: usize,
     lines: bool,
+    program: bool,
 ) -> Vec<Row> {
     let before = told.before();
     let parts = parts(before);
@@ -683,8 +750,11 @@ fn gather(
                 .iter_mut()
                 .find(|(_, there)| same_row(&there.suggestion, row))
             {
-                // the same from two sources: the one that knows what it is
-                if there.suggestion.kind == Kind::Value && row.kind != Kind::Value {
+                // the same from two sources: the one that knows what it is. What a program named isn't just a file
+                if there.suggestion.kind == Kind::Value
+                    && row.kind != Kind::Value
+                    && !(program && is_file(row))
+                {
                     there.suggestion.kind = row.kind;
                     if there.suggestion.about.is_empty() {
                         there.suggestion.about = row.about.clone();
@@ -719,6 +789,14 @@ fn gather(
             rows.push((rank, Row { suggestion, lit }));
         }
     }
+    if program {
+        let spare: Vec<bool> = rows.iter().map(|(_, row)| is_file(&row.suggestion)).collect();
+        if spare.contains(&false) {
+            for ((rank, _), _) in rows.iter_mut().zip(spare).filter(|(_, spare)| *spare) {
+                rank.later();
+            }
+        }
+    }
     if lines && told.pos() == told.line().len() {
         let typing = Typing::new(&before[under..]);
         let mut left = rank::MOST_LINES;
@@ -742,6 +820,10 @@ fn gather(
         }
     }
     rank::sort(rows)
+}
+
+fn is_file(row: &Suggestion) -> bool {
+    matches!(row.kind, Kind::File | Kind::Folder)
 }
 
 fn same_row(a: &Suggestion, b: &Suggestion) -> bool {

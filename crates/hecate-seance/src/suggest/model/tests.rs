@@ -1211,3 +1211,210 @@ fn a_row_of_two_sources_has_the_facts_of_either() {
     assert_eq!(&*list.rows[0].suggestion.facts[0].1, "3.1 kB");
     assert_eq!(list.told.line(), "open C");
 }
+
+// what a program takes, and the files of the folder
+
+/// Types a line with the argument of a program, and the shell answers with the folder's files.
+fn files(tab: &Tab, line: &str, start: usize, files: &[(&str, Kind)]) -> u64 {
+    let number = tab.types(line).number;
+    the_shell_has(tab, number, start..line.len(), files);
+    number
+}
+
+fn the_shell_has(tab: &Tab, number: u64, word: Range<usize>, rows: &[(&str, Kind)]) {
+    tab.model.list(List {
+        place: Some(place(PlaceKind::External(1), word.clone())),
+        rows: rows
+            .iter()
+            .map(|(text, kind)| Suggestion::new(text, *kind, word.clone()))
+            .collect(),
+        ..List::new(number, Source::Shell)
+    });
+}
+
+const CHECKOUT: &str = "git checkout ";
+const FOLDER: [(&str, Kind); 2] = [("Cargo.toml", Kind::File), ("crates/", Kind::Folder)];
+const BRANCHES: [(&str, Kind); 2] = [("main", Kind::Branch), ("next", Kind::Branch)];
+
+#[test]
+fn files_come_after_what_the_program_takes() {
+    // also one that was used here before
+    let tab = Tab::new(&["git checkout Cargo.toml x"]);
+    let number = files(&tab, "git checkout c", 13, &[("Cargo.toml", Kind::File)]);
+    tab.answer(number, Source::Quiet, 13, 14, &[("fix-cache", Kind::Branch)]);
+    assert_eq!(tab.rows(), ["fix-cache", "Cargo.toml"]);
+
+    let number = files(&tab, "git re", 4, &[("README.md", Kind::File)]);
+    assert_eq!(tab.rows(), ["README.md"], "straight away");
+    tab.answer(number, Source::Quiet, 4, 6, &[("rebase", Kind::Program)]);
+    assert_eq!(tab.rows(), ["rebase", "README.md"]);
+
+    // somebody who wrote all of it means it
+    let number = files(&tab, "git checkout next", 13, &[("next", Kind::File)]);
+    tab.answer(number, Source::Quiet, 13, 17, &[("next-one", Kind::Branch)]);
+    assert_eq!(tab.rows(), ["next", "next-one"]);
+}
+
+#[test]
+fn a_branch_with_the_name_of_a_file_is_a_branch() {
+    let tab = Tab::new(&[]);
+    let number = files(
+        &tab,
+        CHECKOUT,
+        13,
+        &[("Makefile", Kind::File), ("docs", Kind::File)],
+    );
+    tab.answer(
+        number,
+        Source::Quiet,
+        13,
+        13,
+        &[("main", Kind::Branch), ("docs", Kind::Branch)],
+    );
+    assert_eq!(tab.rows(), ["main", "docs", "Makefile"]);
+    assert_eq!(tab.see().rows[1].suggestion.kind, Kind::Branch);
+}
+
+#[test]
+fn files_come_after_what_was_answered_when_asked() {
+    let tab = Tab::new(&[]);
+    files(&tab, CHECKOUT, 13, &[]);
+    assert_eq!(tab.model.key(Key::Ask), again());
+    let reply = tab.told(CHECKOUT, 13);
+    assert_eq!(reply.look, Look::Asked);
+    the_shell_has(
+        &tab,
+        reply.number,
+        13..13,
+        &[("main", Kind::Value), ("maintain", Kind::Value)],
+    );
+    // the next letter brings the files back
+    files(&tab, "git checkout m", 13, &[("Makefile", Kind::File)]);
+    assert_eq!(tab.rows(), ["main", "maintain", "Makefile"]);
+}
+
+#[test]
+fn a_command_of_the_shell_has_its_files_where_they_were() {
+    let tab = Tab::new(&[]);
+    let number = tab.types("open ").number;
+    tab.answer(
+        number,
+        Source::Shell,
+        5,
+        5,
+        &[("a.txt", Kind::File), ("--raw", Kind::Flag)],
+    );
+    assert_eq!(tab.rows(), ["a.txt", "--raw"]);
+    assert_eq!(tab.model.key(Key::Tab), paste("a.txt"));
+}
+
+#[test]
+fn a_fast_tab_waits_for_what_comes_before_the_files() {
+    let tab = Tab::new(&[]);
+    let number = files(&tab, CHECKOUT, 13, &FOLDER);
+    assert_eq!(tab.rows(), ["Cargo.toml", "crates/"]);
+    assert_eq!(tab.model.key(Key::Tab), Did::Keep);
+    assert_eq!(tab.model.key(Key::Tab), Did::Keep, "once more changes nothing");
+    assert!(tab.sent().is_empty());
+    tab.answer(number, Source::Quiet, 13, 13, &BRANCHES);
+    assert_eq!(tab.sent(), ["\x1b[200~main\x1b[201~"]);
+}
+
+#[test]
+fn a_fast_tab_takes_a_file_where_files_belong() {
+    let tab = Tab::new(&[]);
+    let number = files(&tab, "cat ", 4, &FOLDER);
+    assert_eq!(tab.model.key(Key::Tab), Did::Keep);
+    tab.answer(number, Source::Quiet, 4, 4, &[]);
+    assert_eq!(tab.sent(), ["\x1b[200~Cargo.toml\x1b[201~"]);
+    // and with no wait once that is known
+    let tab = Tab::new(&[]);
+    let number = files(&tab, "cat Cargo.toml c", 15, &[("crates/", Kind::Folder)]);
+    tab.answer(number, Source::Quiet, 15, 16, &[]);
+    assert_eq!(tab.model.key(Key::Tab), paste("rates/"));
+}
+
+#[test]
+fn a_fast_tab_asks_the_program_that_has_to_be_asked() {
+    let tab = Tab::new(&[]);
+    let number = files(&tab, CHECKOUT, 13, &FOLDER);
+    assert_eq!(tab.model.key(Key::Tab), Did::Keep);
+    tab.model.list(only(number, "git"));
+    assert_eq!(tab.sent(), [TELL_AGAIN]);
+    assert_eq!(tab.told(CHECKOUT, 13).look, Look::Asked);
+}
+
+#[test]
+fn a_fast_tab_behind_a_fast_letter_waits_for_both() {
+    let tab = Tab::new(&[]);
+    let number = files(&tab, CHECKOUT, 13, &FOLDER);
+    tab.answer(number, Source::Quiet, 13, 13, &[]);
+    let line = "git checkout c";
+    tab.model.key(Key::Other);
+    assert_eq!(tab.model.key(Key::Tab), again());
+    tab.told(line, 14);
+    let number = tab.told(line, 14).number;
+    tab.sent();
+    the_shell_has(&tab, number, 13..14, &FOLDER);
+    assert!(
+        tab.sent().is_empty(),
+        "what was found for the line before doesn't count"
+    );
+    // told once more: the lookup begins again
+    let number = tab.told(line, 14).number;
+    the_shell_has(&tab, number, 13..14, &FOLDER);
+    assert!(tab.sent().is_empty());
+    tab.answer(number, Source::Quiet, 13, 14, &[("cache", Kind::Branch)]);
+    assert_eq!(tab.sent(), ["\x1b[200~ache\x1b[201~"]);
+}
+
+#[test]
+fn a_tab_that_waits_is_over_with_the_next_thing_done() {
+    let others: [fn(&Tab); 7] = [
+        |tab| drop(tab.types("git checkout x")),
+        |tab| drop(tab.model.key(Key::Other)),
+        |tab| drop(tab.model.key(Key::Down)),
+        |tab| drop(tab.model.key(Key::Escape)),
+        |tab| drop(tab.model.key(Key::Enter)),
+        |tab| tab.model.hide(),
+        |tab| tab.model.ran(None),
+    ];
+    for (n, other) in others.into_iter().enumerate() {
+        let tab = Tab::new(&[]);
+        let number = files(&tab, CHECKOUT, 13, &FOLDER);
+        assert_eq!(tab.model.key(Key::Tab), Did::Keep);
+        other(&tab);
+        tab.answer(number, Source::Quiet, 13, 13, &BRANCHES);
+        assert!(tab.sent().is_empty(), "{n}");
+    }
+}
+
+#[test]
+fn a_tab_doesnt_wait_forever() {
+    let tab = Tab::new(&[]);
+    let number = files(&tab, CHECKOUT, 13, &FOLDER);
+    assert_eq!(tab.model.key(Key::Tab), Did::Keep);
+    tab.model.lock().waited_long();
+    tab.answer(number, Source::Quiet, 13, 13, &BRANCHES);
+    assert!(tab.sent().is_empty(), "nothing is typed out of the blue");
+
+    let tab = Tab::new(&[]);
+    files(&tab, CHECKOUT, 13, &FOLDER);
+    assert_eq!(tab.model.key(Key::Tab), Did::Keep);
+    tab.model.lock().waited_long();
+    assert_eq!(tab.model.key(Key::Tab), paste("Cargo.toml"));
+}
+
+#[test]
+fn files_you_moved_in_stay_where_they_are() {
+    let tab = Tab::new(&[]);
+    let number = files(&tab, CHECKOUT, 13, &FOLDER);
+    tab.model.key(Key::Down);
+    tab.answer(number, Source::Quiet, 13, 13, &BRANCHES);
+    assert_eq!(tab.rows(), ["Cargo.toml", "crates/", "main", "next"]);
+    assert_eq!(
+        tab.model.key(Key::Tab),
+        paste("Cargo.toml"),
+        "that one was chosen"
+    );
+}

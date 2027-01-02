@@ -376,6 +376,66 @@ fn tab_right_after_a_burst_takes_what_fits_all_of_it() {
     });
 }
 
+/// Tab takes the first row, and `git checkout Cargo.toml` throws work away. This needs carapace on `PATH`.
+#[test]
+fn what_a_program_takes_comes_before_the_folders_files_however_fast_tab_is() {
+    with_each(|nu| {
+        // an older one can't say that the word is for a program, so nothing is looked up for it
+        let version = std::process::Command::new(nu).arg("--version").output().unwrap();
+        if String::from_utf8_lossy(&version.stdout).starts_with("0.115") {
+            return;
+        }
+        let mut nu = Nu::new(nu, "", "");
+        let home = nu.home();
+        for file in ["Cargo.toml", "README.md"] {
+            std::fs::write(home.join(file), "").unwrap();
+        }
+        std::fs::create_dir_all(home.join(".git/refs/heads")).unwrap();
+        std::fs::create_dir_all(home.join(".git/objects")).unwrap();
+        std::fs::write(home.join(".git/HEAD"), "ref: refs/heads/topic\n").unwrap();
+        std::fs::write(home.join(".git/refs/heads/topic"), format!("{:040}\n", 1)).unwrap();
+        nu.types(&format!("cd '{}'", home.display()));
+        nu.key(Named::Enter);
+        nu.live.for_ms(150);
+
+        let is_file = |nu: &Nu| {
+            let first = nu.shown().and_then(|s| s.list.rows.first().cloned());
+            first.is_some_and(|row| matches!(row.suggestion.kind, Is::File | Is::Folder))
+        };
+        for (line, better, file) in [
+            ("git checkout ", "topic", "Cargo.toml"),
+            ("git re", "rebase", "README.md"),
+        ] {
+            nu.types(line);
+            nu.list(better);
+            nu.list(file);
+            assert!(!is_file(&nu), "{line}: {:?}", nu.rows());
+            nu.ctrl(Code::KeyU, "u");
+            nu.live.for_ms(50);
+        }
+
+        // as soon as there is a list, and a little later each time
+        for round in 0..12 {
+            nu.types("git checkout ");
+            nu.until("a list", |nu| {
+                nu.shown()
+                    .is_some_and(|s| s.list.told.before() == "git checkout " && !s.list.rows.is_empty())
+            });
+            nu.live.for_ms(round % 4);
+            nu.key(Named::Tab);
+            nu.until("the branch", |nu| nu.line().trim_end() == "> git checkout topic");
+            nu.ctrl(Code::KeyU, "u");
+            nu.live.for_ms(50);
+        }
+
+        nu.types("cat Ca");
+        nu.list("Cargo.toml");
+        assert!(is_file(&nu));
+        nu.key(Named::Tab);
+        nu.until("the file", |nu| nu.line().trim_end() == "> cat Cargo.toml");
+    });
+}
+
 /// Writes each byte it gets to a file, as `od` has them, until `q`.
 fn recorder(nu: &Nu, screen: bool) -> (PathBuf, PathBuf) {
     let (program, out) = (nu.home().join("records"), nu.home().join("bytes"));
