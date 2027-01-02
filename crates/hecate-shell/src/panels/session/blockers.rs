@@ -22,6 +22,9 @@ pub const SUSPEND: u32 = 4;
 /// `QueryEnd` waits up to 5 s for the apps; this is the backstop.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// What a question says when Crossroads gave no answer.
+pub const UNHEARD: &str = "Couldn't ask the apps whether something would be lost.";
+
 /// One app keeping the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocker {

@@ -164,6 +164,8 @@ pub struct Session {
     reading: (bool, bool),
     /// It wasn't read in time, so nobody knows what runs.
     unread: bool,
+    /// Crossroads gave no answer to the last `QueryEnd`, so nobody knows about the apps.
+    unheard: bool,
     /// The row chosen while it is read: decided once it is.
     waiting: Option<usize>,
     /// Counts the openings.
@@ -213,6 +215,7 @@ impl Session {
         self.querying = None;
         self.reading = (true, true);
         self.unread = false;
+        self.unheard = false;
         self.waiting = None;
         self.opened += 1;
         let opened = self.opened;
@@ -261,7 +264,7 @@ impl Session {
     /// Whether `choice` asks first.
     fn asks(&self, choice: Choice) -> bool {
         let warned = ITEMS.iter().any(|i| i.choice == choice && i.warn) && self.warned();
-        warned || !self.blocking(choice).is_empty()
+        warned || (ends(choice) && self.unheard) || !self.blocking(choice).is_empty()
     }
 
     /// Ask first, or do it.
@@ -662,6 +665,7 @@ impl Panel for Session {
                 self.queried = true;
                 // QueryEnd's answer is the current word on the session; keep the sleep ones.
                 // Without one, what was known at the opening still counts.
+                self.unheard = b.is_none();
                 if let Some(b) = b {
                     self.blockers.retain(|x| x.flags & blockers::LOGOUT == 0);
                     self.blockers.extend(b);
@@ -887,6 +891,9 @@ pub(super) fn why(s: &Session) -> Vec<String> {
         }
         let sleep = sleeps(choice);
         lines.extend(s.blocking(choice).iter().map(|b| b.words(sleep)));
+        if ends(choice) && s.unheard {
+            lines.push(blockers::UNHEARD.into());
+        }
     }
     lines
 }
@@ -1159,7 +1166,24 @@ mod tests {
         let _ = s.update(tap(Key::Character("p".into())), &ctx);
         let _ = s.update(Message::Queried(Choice::Shutdown, None), &ctx);
         assert_eq!(s.pending, Some(Choice::Shutdown));
-        assert_eq!(why(&s), ["Zen is keeping the session: Download in progress"]);
+        assert_eq!(
+            why(&s),
+            [
+                "Zen is keeping the session: Download in progress",
+                blockers::UNHEARD
+            ]
+        );
+
+        // nobody was known to keep it: still no go
+        let _ = s.set_open(false);
+        let _ = s.set_open(true);
+        let _ = s.update(Message::Warnings(false, false), &ctx);
+        let _ = s.update(Message::Blockers(Some(vec![])), &ctx);
+        let _ = s.update(tap(Key::Character("p".into())), &ctx);
+        let _ = s.update(Message::Queried(Choice::Shutdown, None), &ctx);
+        assert!(s.open);
+        assert_eq!(s.pending, Some(Choice::Shutdown));
+        assert_eq!(why(&s), [blockers::UNHEARD]);
     }
 
     /// Enter held since `choose`: the toolkit's repeats look like new presses.

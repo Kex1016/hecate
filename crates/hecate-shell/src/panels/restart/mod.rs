@@ -504,8 +504,6 @@ impl Panel for Restart {
     }
 }
 
-const UNKNOWN: &str = "Couldn't ask the apps whether something would be lost.";
-
 fn dialog(r: &Restart) -> Element<'_, Message> {
     let say = |words: String, ink| haiiro_iced::body(words).ink(ink).wrap().width(Length::Fill);
     let mut body = Column::new().spacing(8.).width(Length::Fill);
@@ -521,7 +519,7 @@ fn dialog(r: &Restart) -> Element<'_, Message> {
             body = body.push(say(b.words(false), Ink::Rose));
         }
         if r.unknown {
-            body = body.push(say(UNKNOWN.into(), Ink::Rose));
+            body = body.push(say(blockers::UNHEARD.into(), Ink::Rose));
         }
     }
     if evdev::leaking() {
