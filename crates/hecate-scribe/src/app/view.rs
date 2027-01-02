@@ -322,7 +322,7 @@ impl App {
                 if saving {
                     "waiting for the password prompt"
                 } else {
-                    "saving asks for your password once; owner and mode stay as they are"
+                    "every save asks for your password; owner and mode stay as they are"
                 },
                 Ink::Subtle,
             ),

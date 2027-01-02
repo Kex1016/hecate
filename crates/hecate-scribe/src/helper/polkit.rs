@@ -88,6 +88,18 @@ pub async fn check(conn: &zbus::Connection, sender: &str, path: &str) -> Result<
 mod tests {
     use super::*;
 
+    /// A kept answer would let other programs of the user save files without a prompt.
+    #[test]
+    fn every_save_asks_for_an_admin() {
+        let policy = include_str!("../../dist/org.hecate.scribe.policy");
+        assert_eq!(policy.matches("<action ").count(), 1);
+        assert!(policy.contains(&format!("<action id=\"{}\">", crate::helper::ACTION)));
+        for who in ["any", "inactive", "active"] {
+            let rule = format!("<allow_{who}>auth_admin</allow_{who}>");
+            assert_eq!(policy.matches(&rule).count(), 1, "{who}");
+        }
+    }
+
     #[test]
     fn a_path_can_not_rewrite_the_prompt() {
         let m = message("/etc/hosts");
