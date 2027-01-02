@@ -1547,3 +1547,38 @@ fn a_rumble_goes_to_the_pads_that_can() {
     assert!(nodes(Some(1)).is_empty());
     assert!(nodes(Some(9)).is_empty());
 }
+
+/// While a game is played every stick report comes through: it must not read all of `/proc`
+/// each time.
+#[test]
+fn a_game_is_not_checked_on_every_input() {
+    let t = Instant::now();
+    assert!(super::check_for_input(Mode::Desktop, Some(t), t));
+    assert!(!super::check_for_input(Mode::Pad, None, t));
+    assert!(super::check_for_input(Mode::Game, None, t));
+    assert!(!super::check_for_input(
+        Mode::Game,
+        Some(t),
+        t + Duration::from_millis(20)
+    ));
+    assert!(super::check_for_input(Mode::Game, Some(t), t + super::GAME_CHECK));
+}
+
+/// A release may be among the events a slow listener missed.
+#[tokio::test]
+async fn a_listener_that_fell_behind_hears_a_up() {
+    let (tx, mut rx) = tokio::sync::broadcast::channel(1);
+    let ev = |b| super::PadEvent {
+        pad: PadId(0),
+        input: super::Input::Pressed(b),
+        at: Instant::now(),
+    };
+    tx.send(ev(Button::A)).unwrap();
+    tx.send(ev(Button::B)).unwrap();
+    let first = super::next_event(&mut rx).await.unwrap();
+    assert_eq!(first.input, super::Input::Released(Button::A));
+    assert_eq!(
+        super::next_event(&mut rx).await.unwrap().input,
+        super::Input::Pressed(Button::B)
+    );
+}
