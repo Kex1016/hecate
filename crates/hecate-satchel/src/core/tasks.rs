@@ -726,7 +726,19 @@ fn worker(inner: Arc<Inner>) {
         } else {
             task.set_state(TaskState::Running);
             let dest_for_sync = sync_target(&job);
-            let mut out = run(&task, job);
+            // a bug in one job ends that job, not the worker and with it every later task
+            let run = std::panic::AssertUnwindSafe(|| run(&task, job));
+            let mut out = std::panic::catch_unwind(run).unwrap_or_else(|why| {
+                let why = why
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| why.downcast_ref::<&str>().copied())
+                    .unwrap_or("no reason given");
+                Outcome {
+                    fatal: Some(Error::Other(format!("Satchel failed: {why}"))),
+                    ..Outcome::default()
+                }
+            });
             if let Some(dest) = dest_for_sync
                 && out.fatal.is_none()
             {
@@ -1188,6 +1200,45 @@ mod tests {
             assert_eq!(s.undo_hint().as_deref(), Some("restore d"));
             s.shutdown();
         });
+    }
+
+    /// A job that panics, once.
+    struct Panics;
+
+    impl CustomJob for Panics {
+        fn title(&self) -> String {
+            "panics".into()
+        }
+        fn paths(&self) -> Vec<PathBuf> {
+            vec![]
+        }
+        fn run(&mut self, _: &TaskCtx) -> Outcome {
+            panic!("a bug in a job")
+        }
+    }
+
+    #[test]
+    fn a_job_that_panics_fails_and_the_next_one_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, rx) = scheduler(None);
+        let finished = || loop {
+            if let TaskEvent::Finished(f) = rx.recv_timeout(Duration::from_secs(10)).expect("it hangs") {
+                break f;
+            }
+        };
+        // more of them than there are workers
+        for _ in 0..3 {
+            s.submit(Job::Custom(Box::new(Panics)));
+            let f = finished();
+            assert_eq!(f.info.state, TaskState::Failed);
+            assert!(f.fatal.unwrap().to_string().contains("a bug in a job"));
+        }
+        s.submit(Job::Mkdir {
+            path: dir.path().join("d"),
+        });
+        assert_eq!(finished().info.state, TaskState::Done);
+        assert!(dir.path().join("d").is_dir() && s.tasks().is_empty());
+        s.shutdown();
     }
 
     #[test]
