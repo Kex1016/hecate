@@ -329,7 +329,7 @@ pub enum BorderLine {
     Double,
 }
 
-/// The window's name in a notch on its top border: "app: title" in the IBM VGA 8x16 face
+/// The window's name in a notch on its top border: "app: title" in the Cantrip face
 /// (GNU Unifont for what that lacks; a title neither can draw leaves the app name alone).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]

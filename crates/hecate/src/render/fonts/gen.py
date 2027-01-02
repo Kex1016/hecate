@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """Regenerate the bitmap font data next to this script. See README.md for the sources.
 
-    python3 gen.py --vga PxPlus_IBM_VGA_8x16.ttf \
-        --unifont unifont_all-18.0.01.hex --combining unifont-combining-18.0.01.txt
+    python3 gen.py            # the Cantrip table, from its drawings
+    python3 gen.py --check    # does the committed table still match the drawings?
+    python3 gen.py --unifont unifont_all-18.0.01.hex --combining unifont-combining-18.0.01.txt
 
-Needs fontTools and Pillow. Writes vga8x16.bin, unifont.idx and unifont.png.
+The first two need nothing but Python. The third writes the Cantrip table too, then
+unifont.idx and unifont.png, and needs Pillow.
 """
 
 import argparse
 import struct
+import sys
 from pathlib import Path
 
-from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw, ImageFont
-
 HERE = Path(__file__).resolve().parent
+# Cantrip's drawings and the script that composes its accents and box characters.
+CANTRIP = HERE.parents[4] / "resources/fonts/haiiro/src"
 
 # Scripts drawn right to left, or that need shaping, reordering or conjuncts: a row of
 # their glyphs in logical order is not their text, so they stay out and a title that uses
@@ -58,22 +60,23 @@ def wanted(cp):
     return not any(a <= cp <= b for a, b in EXCLUDED)
 
 
-def vga_glyphs(path):
-    """{codepoint: 16 bytes, one per row, bit 7 the leftmost pixel}."""
-    cmap = TTFont(path).getBestCmap()
-    font = ImageFont.truetype(str(path), 16)
+def cantrip_glyphs():
+    """{codepoint: 16 bytes, one per row, bit 7 the leftmost pixel} of the regular face."""
+    sys.dont_write_bytecode = True  # no __pycache__ among the font sources
+    sys.path.insert(0, str(CANTRIP))
+    from glyphs import faces
+
     out = {}
-    for cp in sorted(cmap):
-        if cp < 0x20 or not wanted(cp):
-            continue
-        im = Image.new("1", (8, 16), 0)
-        draw = ImageDraw.Draw(im)
-        draw.fontmode = "1"
-        draw.text((0, 0), chr(cp), font=font, fill=1)
-        out[cp] = bytes(
-            sum(1 << (7 - x) for x in range(8) if im.getpixel((x, y))) for y in range(16)
-        )
+    for char, rows in faces()["Regular"].items():
+        if wanted(ord(char)):
+            out[ord(char)] = bytes(
+                sum(1 << (7 - x) for x, on in enumerate(row) if on) for row in rows
+            )
     return out
+
+
+def table(glyphs):
+    return b"".join(struct.pack("<I", cp) + rows for cp, rows in sorted(glyphs.items()))
 
 
 def unifont_glyphs(path, skip):
@@ -90,23 +93,31 @@ def unifont_glyphs(path, skip):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--vga", required=True)
-    ap.add_argument("--unifont", required=True)
-    ap.add_argument("--combining", required=True)
+    ap.add_argument("--unifont")
+    ap.add_argument("--combining")
+    ap.add_argument("--check", action="store_true")
     ap.add_argument("--out", default=str(HERE))
     args = ap.parse_args()
+    if bool(args.unifont) != bool(args.combining):
+        ap.error("--unifont and --combining go together")
     out = Path(args.out)
 
-    vga = vga_glyphs(args.vga)
-    with open(out / "vga8x16.bin", "wb") as f:
-        for cp, rows in sorted(vga.items()):
-            f.write(struct.pack("<I", cp) + rows)
+    cantrip = cantrip_glyphs()
+    if args.check:
+        if (out / "cantrip8x16.bin").read_bytes() != table(cantrip):
+            sys.exit("cantrip8x16.bin does not match the drawings: run gen.py")
+        return
+    (out / "cantrip8x16.bin").write_bytes(table(cantrip))
+    print(f"cantrip8x16.bin: {len(cantrip)} glyphs")
+    if not args.unifont:
+        return
+    from PIL import Image
 
     combining = {}
     for line in Path(args.combining).read_text().splitlines():
         cp, _, offset = line.partition(":")
         combining[int(cp, 16)] = int(offset)
-    uni = unifont_glyphs(args.unifont, vga)
+    uni = unifont_glyphs(args.unifont, cantrip)
 
     # The picture is a strip of 8x16 cells, 256 to a row; a wide glyph is two cells in a
     # row (wrapping to the next line when it must). The index lists runs of consecutive
@@ -142,7 +153,6 @@ def main():
     im = Image.frombytes("1", (per_row * 8, height), bytes(raw))
     im.save(out / "unifont.png", optimize=True)
 
-    print(f"vga8x16.bin: {len(vga)} glyphs")
     print(f"unifont: {len(uni)} glyphs in {len(runs)} runs, {len(cells)} cells")
 
 
