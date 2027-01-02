@@ -126,7 +126,8 @@ def build(face, glyphs, style, bold, italic, out):
     selection = (0x20 if bold else 0) | (0x01 if italic else 0) or 0x40
     fb.setupOS2(
         sTypoAscender=ASC, sTypoDescender=-DESC, sTypoLineGap=0, usWinAscent=ASC, usWinDescent=DESC,
-        usWeightClass=700 if bold else 400, fsSelection=selection, fsType=0, xAvgCharWidth=W * PX,
+        usWeightClass=700 if bold else 400, fsSelection=selection, fsType=0,
+        yStrikeoutSize=PX, yStrikeoutPosition=6 * PX, xAvgCharWidth=W * PX,
         sxHeight=7 * PX, sCapHeight=9 * PX,
         panose=dict(bFamilyType=2, bSerifStyle=11, bWeight=8 if bold else 5, bProportion=9,
                     bContrast=0, bStrokeVariation=0, bArmStyle=0, bLetterForm=0, bMidline=0,
