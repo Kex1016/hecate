@@ -23,14 +23,18 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as dt
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -50,7 +54,11 @@ APPLE = "{http://apple.com/ns/ical/}"
 
 ICLOUD_CONTACTS = "https://contacts.icloud.com/"
 USER_AGENT = "hecate-calendars/1 (CalDAV/CardDAV)"
-TIMEOUT = 30
+TIMEOUT = 30  # seconds without a byte
+REQUEST_LIMIT = 120  # seconds for one whole answer, however slowly it drips
+RUN_LIMIT = 600  # seconds after which no more servers are asked; the last good copies stand in
+LOCK_WAIT = 60  # seconds a new event waits for a sync that is running
+MAX_BODY = 32 << 20  # bytes of one answer
 # How far the synced events reach: the dashboard and quick panel browse months.
 BACK_DAYS = 100
 AHEAD_DAYS = 400
@@ -118,11 +126,30 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
+# Names under which strangers' hosts sit side by side: one more label tells them apart.
+SHARED_SECOND_LEVEL = {"ac", "co", "com", "edu", "gob", "gouv", "gov", "go", "ltd", "me", "ne", "net", "nom", "or", "org", "plc"}
+SHARED_HOSTS = {
+    "ddns.net", "duckdns.org", "dynv6.net", "fly.dev", "freeddns.org", "github.io", "gitlab.io", "herokuapp.com",
+    "hopto.org", "myfritz.net", "netlify.app", "ngrok.io", "ngrok-free.app", "nip.io", "no-ip.org", "onrender.com",
+    "pages.dev", "sslip.io", "synology.me", "ts.net", "vercel.app", "workers.dev", "zapto.org",
+}
+
+
+def site(host: str) -> str:
+    """The part of a host name that belongs to one owner: example.org, example.co.uk, me.duckdns.org."""
+    if ":" in host or re.fullmatch(r"[\d.]+", host):
+        return host  # an address is nobody's sibling
+    labels = host.lower().rstrip(".").split(".")
+    shared = ".".join(labels[-2:]) in SHARED_HOSTS or (
+        len(labels) > 2 and len(labels[-1]) == 2 and labels[-2] in SHARED_SECOND_LEVEL)
+    return ".".join(labels[-3 if shared else -2:])
+
+
 def same_site(a: str, b: str) -> bool:
-    """Whether credentials may follow a redirect from a to b (same registrable-ish domain:
-    caldav.icloud.com → p42-caldav.icloud.com)."""
+    """Whether credentials may follow a redirect from a to b: the same host, or one of the same
+    owner (caldav.icloud.com → p42-caldav.icloud.com)."""
     ha, hb = urllib.parse.urlsplit(a).hostname or "", urllib.parse.urlsplit(b).hostname or ""
-    return ha == hb or ".".join(ha.split(".")[-2:]) == ".".join(hb.split(".")[-2:])
+    return ha == hb or site(ha) == site(hb)
 
 
 def secure(url: str) -> bool:
@@ -139,12 +166,58 @@ class Response:
         return self.body.decode("utf-8", "replace")
 
 
+RUN_ENDS = float("inf")
+
+
+def start_clock() -> None:
+    """The run's own limit counts from now."""
+    global RUN_ENDS
+    RUN_ENDS = time.monotonic() + RUN_LIMIT
+
+
+def out_of_time(_signal, _frame):
+    raise TimeoutError("the server took too long")
+
+
+@contextlib.contextmanager
+def deadline(seconds: float):
+    """Ends what is inside after `seconds`, also where a socket's own timeout starts again with
+    every byte. Main thread only, as the whole script is."""
+    before = signal.signal(signal.SIGALRM, out_of_time)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def read_body(r) -> bytes:
+    body = r.read(MAX_BODY + 1)
+    if len(body) > MAX_BODY:
+        raise Failure(f"The server's answer is too large (more than {MAX_BODY >> 20} MB).")
+    return body
+
+
 def request(method: str, url: str, auth: tuple[str, str] | None = None, body: str | None = None,
             headers: dict | None = None) -> Response:
+    left = min(REQUEST_LIMIT, RUN_ENDS - time.monotonic())
+    if left <= 0:
+        raise Failure("The sync took too long. It goes on with the next one.")
+    try:
+        with deadline(left):
+            return ask(method, url, auth, body, headers)
+    except (http.client.HTTPException, OSError, ValueError) as e:
+        raise Failure("Could not reach the server.") from e
+
+
+def ask(method: str, url: str, auth, body: str | None, headers: dict | None) -> Response:
     hdrs = {"User-Agent": USER_AGENT, **(headers or {})}
     data = body.encode("utf-8") if body is not None else None
     for _ in range(6):
         h = dict(hdrs)
+        if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
+            raise Failure("Only https and http addresses can be synced.")
         if auth and not secure(url):
             raise Failure("The password is only sent over https. Use the server's https address.")
         if auth:
@@ -153,7 +226,7 @@ def request(method: str, url: str, auth: tuple[str, str] | None = None, body: st
         req = urllib.request.Request(url, data=data, method=method, headers=h)
         try:
             with OPENER.open(req, timeout=TIMEOUT) as r:
-                return Response(r.status, r.read(), r.headers, url)
+                return Response(r.status, read_body(r), r.headers, url)
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
                 nxt = urllib.parse.urljoin(url, e.headers["Location"])
@@ -163,9 +236,7 @@ def request(method: str, url: str, auth: tuple[str, str] | None = None, body: st
                     method, data = "GET", None
                 url = nxt
                 continue
-            return Response(e.code, e.read() or b"", e.headers, url)
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            raise Failure("Could not reach the server.") from e
+            return Response(e.code, read_body(e), e.headers, url)
     raise Failure("The server sent the request in circles (too many redirects).")
 
 
@@ -501,6 +572,10 @@ class Sync:
                 except Failure as e:
                     error = error or str(e)
                     objects = self.cached_objects(account, cal)  # keep the last good copy
+                except Exception as e:  # nor may one calendar cost the others
+                    print(f"dav.py: {cal.get('name')}: {type(e).__name__}: {e}", file=sys.stderr)
+                    error = error or "That calendar could not be read."
+                    objects = self.cached_objects(account, cal)
                 events += self.instances(objects, account, cal, writable)
                 if error and "password" in error:
                     # the rest of this account will be refused too
@@ -606,7 +681,14 @@ class Sync:
             etag = r.headers.get("ETag", "")
             acc_name, acc_id, cal_name, href = account["name"], account["id"], cal.get("name", ""), cal["href"]
             self.cache_file(f"{account['id']}|{cal['href']}").unlink(missing_ok=True)
-        ev = ical.events_from_ics(text, dt.datetime(1900, 1, 1, tzinfo=dt.timezone.utc), dt.datetime(9000, 1, 1, tzinfo=dt.timezone.utc))[0]
+        # the event is saved by now: whatever can't be read back must not say that it failed
+        try:
+            around = [dt.datetime.combine(t, dt.time(), dt.timezone.utc) for t in (start, end)]
+            ev = ical.events_from_ics(text, around[0] - dt.timedelta(days=2), around[1] + dt.timedelta(days=2))[0]
+        except (IndexError, ValueError, OverflowError):
+            ev = {"uid": uid, "title": title, "start": ical.iso(start), "end": ical.iso(end), "allDay": all_day,
+                  "location": str(req.get("location") or ""), "notes": str(req.get("notes") or ""),
+                  "recurring": False, "alarms": []}
         ev.update({"account": acc_name, "accountId": acc_id, "calendar": cal_name, "href": href,
                    "url": url, "etag": etag, "color": (cal or {}).get("color", ""), "writable": True})
         return ev
@@ -671,6 +753,18 @@ class Sync:
         os.replace(tmp, self.local)
 
 
+def take_lock(lock) -> None:
+    """For a new or removed event: a card waits for the answer."""
+    ends = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() > ends:
+                raise Failure("The calendars are still syncing. Try again in a moment.") from None
+            time.sleep(0.1)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["sync", "create", "delete"])
@@ -687,7 +781,15 @@ def main() -> int:
     state.mkdir(parents=True, exist_ok=True)
     # One run at a time: a create while the timer's sync runs waits for it.
     with open(state / ".lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.command == "sync":
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            try:
+                take_lock(lock)
+            except Failure as e:
+                emit({"ok": False, "error": str(e)})
+                return 0
+        start_clock()
         s = Sync(args)
         if args.command in ("create", "delete"):
             try:
