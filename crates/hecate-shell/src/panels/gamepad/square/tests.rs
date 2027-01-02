@@ -110,3 +110,31 @@ fn shortcuts_drive_it() {
     let _ = s.shortcut("padSquareRelease", true, &ctx);
     assert_eq!(s.last_run.as_deref(), Some("home"));
 }
+
+/// Every action Settings offers for a cell does something.
+#[test]
+fn every_offered_action_runs() {
+    use crate::panels::gamepad::menu::actions::{self, Action};
+    for &name in actions::NAMES.iter().filter(|n| **n != "menu") {
+        assert!(runs(name).is_some(), "{name}");
+    }
+    assert_eq!(runs("record"), Some(Runs::Action(Action::Record)));
+    assert_eq!(runs("volume +5"), Some(Runs::Action(Action::VolumeBy(5))));
+    assert_eq!(runs("sh:true"), Some(Runs::Action(Action::Sh("true".into()))));
+    assert_eq!(runs("home"), Some(Runs::Home));
+    assert_eq!(runs("screenshot"), Some(Runs::Region));
+    assert_eq!(runs("nonsense"), None);
+}
+
+#[test]
+fn nothing_runs_under_the_lock() {
+    let mut ctx = ctx();
+    let mut s = PadSquare::dry();
+    let _ = s.input(Input::Open, &ctx);
+    let _ = s.input(Input::Point(Dir::Down), &ctx);
+    ctx.locking = true;
+    let _ = s.input(Input::Release, &ctx);
+    assert_eq!(s.last_run, None);
+    let _ = s.shortcut("padSquareOpen", true, &ctx);
+    assert!(!s.open);
+}

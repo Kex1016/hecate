@@ -188,6 +188,8 @@ pub enum Out {
     HoldMove { pad: u32, dir: Dir },
     /// The shell button released after a hold.
     HoldEnd { pad: u32 },
+    /// B while it is held: nothing runs.
+    HoldCancel { pad: u32 },
     /// A chord: the action bound to it in `gamepad.binds`.
     Chord { pad: u32, action: String },
 }
@@ -377,6 +379,13 @@ impl ShellButton {
         self.pads.get(&pad).and_then(|p| p.pending).map(|(b, _)| b)
     }
 
+    /// Whether the shell button is being held, past [`HOLD`].
+    pub fn holding(&self) -> bool {
+        self.pads
+            .values()
+            .any(|p| p.shell.as_ref().is_some_and(|s| s.held))
+    }
+
     /// Forget a pad (unplugged): nothing it started fires later.
     pub fn forget(&mut self, pad: u32) {
         self.pads.remove(&pad);
@@ -499,6 +508,11 @@ impl ShellButton {
                         pad,
                         action: action.clone(),
                     });
+                } else if s.held && ev.button == Button::B {
+                    // neither a hold nor a tap any more: letting go does nothing
+                    s.held = false;
+                    s.chorded = true;
+                    out.push(Out::HoldCancel { pad });
                 }
             } else if s.held && ev.button.is_direction() {
                 out.push(Out::HoldMove {

@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use futures::SinkExt;
+use futures::{SinkExt, StreamExt};
 use haiiro_iced::iced;
 use haiiro_iced::tokens::Ink;
 use haiiro_iced::{Frame, ListRow, Pixelate, hint, hr};
@@ -50,13 +50,15 @@ use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
 };
 use crate::panels::common;
-use crate::panels::gamepad::square;
+use crate::panels::gamepad::{shut, square};
 use crate::panels::session;
 use crate::panels::wisp;
 use crate::services::{self, audio, gamepad, hub::Handle, notifications};
 
 /// Held this long, A does what can't be undone.
 pub const HOLD_A: Duration = Duration::from_secs(1);
+/// The most one tick adds to a held A: after a stall the release may still be waiting to be heard.
+const STEP: Duration = Duration::from_millis(50);
 /// How long a chord's toast stays.
 pub const TOAST_FOR: Duration = Duration::from_millis(1500);
 /// Gamepad mode that began this shortly before a tap was woken by the tap's own press.
@@ -149,6 +151,8 @@ pub fn needs_hold(choice: session::Choice) -> bool {
 #[derive(Debug, Clone)]
 pub enum Message {
     Pad(Input),
+    /// Pad events were missed: a release may be among them.
+    Lagged,
     Tick,
     Hover(usize),
     Choose(usize),
@@ -167,6 +171,18 @@ pub enum Message {
     WispDone(String),
     /// The programs reading a pad's hidraw node ([`hid_readers`]), looked for as the menu opened.
     HidReaders(Vec<String>),
+}
+
+/// A held A, and the row it went down on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    pub row: usize,
+    page: Page,
+    /// The main page's rows follow the config: what the row was.
+    action: Option<Action>,
+    /// Counted by the ticks, and the last of them.
+    held: Duration,
+    last: Instant,
 }
 
 /// The chord toast.
@@ -190,8 +206,8 @@ pub struct ShellMenu {
     mapped: bool,
     pub page: Page,
     pub current: usize,
-    /// The row whose A is held, and since when.
-    pub hold: Option<(usize, Instant)>,
+    /// The row whose A is held.
+    pub hold: Option<Held>,
     pub game: Option<Game>,
     /// The last pad input while open (the grab's deadline follows it).
     last_input: Option<Instant>,
@@ -200,6 +216,8 @@ pub struct ShellMenu {
     /// Open, but a pad button is still down: the grab waits until every one is up, so the game
     /// sees each release of a press it saw (the shell button's second release above all).
     grab_wait: bool,
+    /// Pad events were missed: what is down is the reader's word until the next grab.
+    lagged: bool,
     after_close: Option<Action>,
     pub toast: Option<Toast>,
     pub audio: Arc<audio::State>,
@@ -270,7 +288,7 @@ impl ShellMenu {
             evdev::set_controllers(&g.controllers);
             self.controllers = Some(g.controllers.clone());
             // The same press may now be another button: nothing half-seen carries over.
-            self.button.reset();
+            self.forget_presses(ShellButton::reset);
         }
         let now = (g.button.clone(), g.binds.clone());
         if self.built_from.as_ref() == Some(&now) {
@@ -281,12 +299,22 @@ impl ShellMenu {
         for bad in &binds.bad {
             tracing::warn!("gamepad.binds: \"{bad}\" doesn't name the shell button and known buttons");
         }
-        self.button = ShellButton::new(which, binds);
+        self.forget_presses(|b| *b = ShellButton::new(which, binds));
         self.built_from = Some(now);
     }
 
+    /// Drop what the recognizer saw. A hold it forgets ends nowhere else: the square menu is
+    /// told.
+    fn forget_presses(&mut self, how: impl FnOnce(&mut ShellButton)) {
+        let held = self.button.holding();
+        how(&mut self.button);
+        if held && !self.button.holding() {
+            square::post(square::Input::Cancel);
+        }
+    }
+
     fn set_open(&mut self, open: bool, ctx: &Ctx) -> Task<Message> {
-        if open == self.open || (open && ASKING.load(Ordering::Relaxed)) {
+        if open == self.open || (open && (ASKING.load(Ordering::Relaxed) || shut(ctx))) {
             return Task::none();
         }
         if self.open != open {
@@ -400,6 +428,10 @@ impl ShellMenu {
         if !self.open || !self.grab_wait || self.button.any_down() {
             return;
         }
+        if self.lagged && evdev::any_down() {
+            return;
+        }
+        self.lagged = false;
         self.grab_wait = false;
         self.grab_renewed = Some(now);
         evdev::grab(Some(now + GRAB_FOR));
@@ -450,7 +482,9 @@ impl ShellMenu {
                 Task::batch([opened, self.enter_wisp(ctx)])
             }
             Action::QuitGame => {
-                self.note = quit_game(self.game.clone().or_else(|| self.game_now(ctx)), ctx).err();
+                // the game kept from the last open is no use once the menu is closed
+                let over = self.game.clone().filter(|_| self.open);
+                self.note = quit_game(over.or_else(|| self.game_now(ctx)), ctx).err();
                 if self.note.is_none() {
                     return self.set_open(false, ctx);
                 }
@@ -459,11 +493,13 @@ impl ShellMenu {
             Action::Session if self.open => {
                 self.page = Page::Session;
                 self.current = 0;
+                self.hold = None;
                 Task::none()
             }
             Action::Notifications if self.open => {
                 self.page = Page::Notifications;
                 self.current = 0;
+                self.hold = None;
                 Task::none()
             }
             // Stay open: the row shows the new value.
@@ -522,6 +558,10 @@ impl ShellMenu {
             }
             Out::HoldEnd { .. } if !over_game => {
                 square::post(square::Input::Release);
+                Task::none()
+            }
+            Out::HoldCancel { .. } => {
+                square::post(square::Input::Cancel);
                 Task::none()
             }
             Out::HoldStart { .. } | Out::HoldEnd { .. } | Out::HoldMove { .. } => Task::none(),
@@ -618,6 +658,7 @@ impl ShellMenu {
                 } else {
                     self.page = Page::Main;
                     self.current = 0;
+                    self.hold = None;
                     Task::none()
                 }
             }
@@ -655,10 +696,34 @@ impl ShellMenu {
     fn press(&mut self, i: usize, ctx: &Ctx, pad: bool) -> Task<Message> {
         self.current = i;
         if pad && self.row_needs_hold(i, ctx) {
-            self.hold = Some((i, Instant::now()));
+            self.hold = Some(Held {
+                row: i,
+                page: self.page,
+                action: self.row_action(i, ctx),
+                held: Duration::ZERO,
+                last: Instant::now(),
+            });
             return Task::none();
         }
         self.activate(i, ctx)
+    }
+
+    fn row_action(&self, i: usize, ctx: &Ctx) -> Option<Action> {
+        (self.page == Page::Main)
+            .then(|| Self::items(ctx).get(i).cloned())
+            .flatten()
+    }
+
+    /// The held A, once it has been held long enough on the row it went down on.
+    fn held_long_enough(&mut self, now: Instant, ctx: &Ctx) -> Option<usize> {
+        let hold = self.hold.as_mut()?;
+        hold.held += now.saturating_duration_since(hold.last).min(STEP);
+        hold.last = now;
+        if hold.held < HOLD_A {
+            return None;
+        }
+        let hold = self.hold.take()?;
+        (hold.page == self.page && hold.action == self.row_action(hold.row, ctx)).then_some(hold.row)
     }
 
     fn activate(&mut self, i: usize, ctx: &Ctx) -> Task<Message> {
@@ -682,7 +747,11 @@ impl ShellMenu {
     fn tick(&mut self, ctx: &Ctx) -> Task<Message> {
         let now = Instant::now();
         let mut task = Task::none();
-        if self.open && ASKING.load(Ordering::Relaxed) {
+        if shut(ctx) {
+            // a hold that runs out behind the lock or a question opens nothing
+            self.forget_presses(ShellButton::reset);
+        }
+        if self.open && (ASKING.load(Ordering::Relaxed) || shut(ctx)) {
             return self.set_open(false, ctx);
         }
         if let (Some(w), Some(last)) = (self.wisp.as_mut(), self.wisp_tick)
@@ -695,14 +764,13 @@ impl ShellMenu {
         for out in self.button.tick(now) {
             task = Task::batch([task, self.out(out, ctx)]);
         }
-        if let Some((i, since)) = self.hold
-            && now >= since + HOLD_A
-        {
+        if let Some(i) = self.held_long_enough(now, ctx) {
             if ctx.config.gamepad.rumble && Handle::<gamepad::Gamepad>::is_running() {
                 Handle::<gamepad::Gamepad>::get().send(gamepad::Command::Rumble { pad: None, ms: 120 });
             }
             task = Task::batch([task, self.activate(i, ctx)]);
         }
+        self.try_grab(now);
         if self.toast.as_ref().is_some_and(|t| now >= t.until) {
             self.toast = None;
         }
@@ -724,8 +792,10 @@ impl ShellMenu {
                     .map(|p| p.id)
                     .collect();
                 for id in gone {
-                    self.button.forget(id);
+                    self.forget_presses(|b| b.forget(id));
                 }
+                // a pad came or went: nothing held counts on
+                self.hold = None;
                 self.pads = pads;
                 if self.open && self.pads.is_empty() {
                     return self.set_open(false, ctx);
@@ -735,6 +805,9 @@ impl ShellMenu {
             Input::Key { .. } => Task::none(),
             Input::Grabbed(g) => {
                 self.grabbed = g;
+                if !g {
+                    self.hold = None;
+                }
                 // The reader let go on its own (the deadline): the menu goes too.
                 if !g && self.open {
                     return self.set_open(false, ctx);
@@ -744,10 +817,13 @@ impl ShellMenu {
             Input::Event(ev) => {
                 if REMAPPING.load(Ordering::Relaxed)
                     || ASKING.load(Ordering::Relaxed)
-                    || ctx.locking
+                    || shut(ctx)
                     || !ctx.config.gamepad.enable
                 {
-                    self.button.reset();
+                    self.forget_presses(ShellButton::reset);
+                    if self.open && shut(ctx) {
+                        return self.set_open(false, ctx);
+                    }
                     return Task::none();
                 }
                 let now = Instant::now();
@@ -896,18 +972,25 @@ async fn find_hid_readers() -> Vec<String> {
 
 /// The pads, as a stream for the subscription. The reader runs while it is subscribed.
 pub fn pads() -> impl futures::Stream<Item = Input> {
+    heard().filter_map(|i| async { i })
+}
+
+/// [`pads`], with `None` where events were missed.
+fn heard() -> impl futures::Stream<Item = Option<Input>> {
     stream::channel(64, async move |mut out| {
         let mut rx = evdev::subscribe();
         loop {
             match rx.recv().await {
                 Ok(i) => {
-                    if out.send(i).await.is_err() {
+                    if out.send(Some(i)).await.is_err() {
                         break;
                     }
                 }
                 // a release may be among what was missed: nothing held counts on
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    if out.send(Input::Pads(evdev::nodes())).await.is_err() {
+                    if out.send(None).await.is_err()
+                        || out.send(Some(Input::Pads(evdev::nodes()))).await.is_err()
+                    {
                         break;
                     }
                 }
@@ -974,6 +1057,13 @@ impl Panel for ShellMenu {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Pad(input) => self.pad(input, ctx),
+            // nothing held counts on
+            Message::Lagged => {
+                self.hold = None;
+                self.lagged = true;
+                self.forget_presses(ShellButton::reset);
+                Task::none()
+            }
             Message::Tick => self.tick(ctx),
             Message::Hover(i) => {
                 if self.hold.is_none() {
@@ -1037,7 +1127,14 @@ impl Panel for ShellMenu {
                 Task::none()
             }
             Message::Notes(n) => {
+                // a new one moves the rows down: the cursor stays with its notification
+                let on = self.note_at(self.current);
                 self.notes = n;
+                if self.page == Page::Notifications
+                    && let Some(i) = self.notes.list.iter().rev().position(|n| Some(n.id) == on)
+                {
+                    self.current = i;
+                }
                 let rows = self.rows(ctx);
                 if self.page == Page::Notifications && self.current >= rows {
                     self.current = rows.saturating_sub(1);
@@ -1057,7 +1154,8 @@ impl Panel for ShellMenu {
                     self.toast = None;
                     self.hold = None;
                     self.grab_wait = false;
-                    self.button.reset();
+                    self.forget_presses(ShellButton::reset);
+                    self.leave_wisp();
                     evdev::grab(None);
                 }
                 Task::none()
@@ -1092,7 +1190,7 @@ impl Panel for ShellMenu {
             return Subscription::none();
         }
         let mut subs = vec![
-            Subscription::run(pads).map(Message::Pad),
+            Subscription::run(heard).map(|i| i.map_or(Message::Lagged, Message::Pad)),
             services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
         ];
         let wisp_ticking = self.wisp.as_ref().is_some_and(|w| w.overlay.ticking());
@@ -1120,6 +1218,13 @@ impl Panel for ShellMenu {
     fn shortcut(&mut self, name: &str, pressed: bool, ctx: &Ctx) -> Task<Message> {
         if !pressed {
             return Task::none();
+        }
+        // under the lock or a question only closing is left
+        if shut(ctx) {
+            return match name {
+                "padMenu" | "padMenuClose" => self.set_open(false, ctx),
+                _ => Task::none(),
+            };
         }
         match name {
             "padMenu" => self.set_open(!self.open, ctx),
@@ -1232,8 +1337,8 @@ pub fn ring(progress: f32) -> String {
 }
 
 fn hold_progress(s: &ShellMenu, i: usize) -> f32 {
-    match s.hold {
-        Some((row, since)) if row == i => since.elapsed().as_secs_f32() / HOLD_A.as_secs_f32(),
+    match &s.hold {
+        Some(h) if h.row == i => h.held.as_secs_f32() / HOLD_A.as_secs_f32(),
         _ => 0.0,
     }
 }

@@ -2,7 +2,7 @@
 //! `hecate_shell::services::gamepad::testpad`).
 //!
 //! ```text
-//! hecate-testpad pad [--steam]      make a pad, print its event node, run steps from stdin
+//! hecate-testpad pad [--steam|--dinput]  make a pad, print its event node, run steps from stdin
 //!                                   (press a | release a | tap a [ms] | axis lx 0.8 | sleep ms)
 //!                                   until EOF; the pad goes away on exit
 //! hecate-testpad hold <node>... [--app-id <id>] -- <command>...
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
         Some("rumble") => rumble(&args[1..]),
         _ => {
             eprintln!(
-                "usage: hecate-testpad pad [--steam] | hold <node>... [--app-id <id>] -- <command>... | rumble <node> [ms]"
+                "usage: hecate-testpad pad [--steam|--dinput] | hold <node>... [--app-id <id>] -- <command>... | rumble <node> [ms]"
             );
             ExitCode::from(2)
         }
@@ -34,6 +34,8 @@ fn main() -> ExitCode {
 fn pad(args: &[String]) -> ExitCode {
     let model = if args.iter().any(|a| a == "--steam") {
         Model::SteamVirtual
+    } else if args.iter().any(|a| a == "--dinput") {
+        Model::DInput
     } else {
         Model::X360
     };

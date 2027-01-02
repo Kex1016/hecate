@@ -34,8 +34,11 @@ use crate::config::schema::GamepadController;
 
 /// How long a grab lasts after the last pad input the menu saw.
 pub const GRAB_FOR: Duration = Duration::from_secs(30);
-/// How often the reader looks for pads that came or went.
+/// How often the reader looks for pads that came or went, where the kernel doesn't tell it
+/// ([`Watch`]) or a pad it found would not open.
 const RESCAN: Duration = Duration::from_secs(2);
+/// How long the reader sleeps with nothing to wait for: only to see that nobody listens any more.
+const IDLE: Duration = Duration::from_secs(30);
 
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
@@ -44,6 +47,8 @@ const BTN_GAMEPAD: usize = 0x130;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
 const ABS_Z: u16 = 0x02;
+const ABS_RX: u16 = 0x03;
+const ABS_RY: u16 = 0x04;
 const ABS_RZ: u16 = 0x05;
 const ABS_GAS: u16 = 0x09;
 const ABS_BRAKE: u16 = 0x0a;
@@ -201,13 +206,20 @@ pub struct Range {
 impl Range {
     /// -1 to 1 for a stick, 0 to 1 for a trigger (when `min` is 0).
     pub fn norm(self, v: i32) -> f32 {
-        let span = (self.max - self.min).max(1) as f32;
-        if self.min < 0 {
-            ((v - self.min) as f32 / span) * 2.0 - 1.0
-        } else {
-            (v - self.min) as f32 / span
-        }
+        // the device picks the range: the difference of two `i32`s needs 33 bits
+        let (min, max) = (i64::from(self.min), i64::from(self.max));
+        let span = (max - min).max(1) as f32;
+        let up = (i64::from(v) - min) as f32 / span;
+        if self.min < 0 { up * 2.0 - 1.0 } else { up }
     }
+}
+
+/// Whether a node's `ABS_Z` and `ABS_RZ` are its right stick, as many HID pads report it,
+/// rather than its triggers. `has_right`: it has `ABS_RX` and `ABS_RY`, a right stick elsewhere.
+/// `rests`: where its Z axis was, 0 to 1 of its range, when it was opened. A trigger rests at
+/// one end of its range and a stick in the middle.
+pub fn z_is_stick(has_right: bool, rests: Option<f32>) -> bool {
+    rests.is_some_and(|v| !has_right || (v - 0.5).abs() < 0.15)
 }
 
 /// Turns one node's raw events into button events: keys as they are, the D-pad hat and the
@@ -226,6 +238,8 @@ pub struct Decoder {
     /// The directions as last sent (D-pad and stick together).
     dirs: BTreeSet<Button>,
     triggers: BTreeSet<Button>,
+    /// `ABS_Z` and `ABS_RZ` are the right stick, not the triggers ([`z_is_stick`]).
+    pub z_stick: bool,
     x: f32,
     y: f32,
 }
@@ -343,6 +357,7 @@ impl Decoder {
                         self.stick_dirs();
                         self.directions(pad)
                     }
+                    ABS_Z | ABS_RZ if self.z_stick => vec![],
                     ABS_Z | ABS_BRAKE => {
                         let v = r.norm(value);
                         self.trigger_level(pad, Button::LT, v)
@@ -482,23 +497,74 @@ fn control() -> &'static Mutex<Control> {
     })
 }
 
-/// A pipe that wakes the reader's `poll` when the grab changes.
-fn wake_pipe() -> Option<&'static (OwnedFd, OwnedFd)> {
-    static P: OnceLock<Option<(OwnedFd, OwnedFd)>> = OnceLock::new();
-    P.get_or_init(|| {
-        let mut fds = [0; 2];
-        // SAFETY: fds is two ints.
-        let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
-        // SAFETY: pipe2 just made both.
-        (r == 0).then(|| unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
-    })
-    .as_ref()
+/// A pipe that wakes a reader's `poll`: read end, write end.
+fn pipe() -> Option<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: fds is two ints.
+    let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+    // SAFETY: pipe2 just made both.
+    (r == 0).then(|| unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// The newest reader's write end. Each reader has its own pipe: one on its way out must not
+/// take a wake meant for the next.
+fn waker() -> &'static Mutex<Option<OwnedFd>> {
+    static W: Mutex<Option<OwnedFd>> = Mutex::new(None);
+    &W
 }
 
 fn wake() {
-    if let Some((_, w)) = wake_pipe() {
+    if let Ok(w) = waker().lock()
+        && let Some(w) = w.as_ref()
+    {
         // SAFETY: one byte from a valid buffer.
         unsafe { libc::write(w.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+    }
+}
+
+/// The kernel's word that a node came to `dir` or left it, or that udev changed who may open one.
+pub struct Watch(OwnedFd);
+
+impl Watch {
+    pub fn new(dir: &Path) -> Option<Watch> {
+        // SAFETY: no pointers.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: inotify_init1 just returned it.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
+        let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB;
+        // SAFETY: a valid C string.
+        let w = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) };
+        (w >= 0).then_some(Watch(fd))
+    }
+
+    /// Whether anything happened since the last call.
+    pub fn changed(&self) -> bool {
+        drain(self.0.as_raw_fd())
+    }
+}
+
+/// Reads everything `fd` (non-blocking) has; whether there was anything.
+fn drain(fd: RawFd) -> bool {
+    let mut sink = [0u8; 512];
+    let mut any = false;
+    // SAFETY: reads into a valid buffer.
+    while unsafe { libc::read(fd, sink.as_mut_ptr().cast(), sink.len()) } > 0 {
+        any = true;
+    }
+    any
+}
+
+/// How long the reader sleeps. `retry`: pads can come without waking it, or one would not open
+/// or be grabbed.
+pub fn sleep_for(retry: bool, grab_until: Option<Instant>, now: Instant) -> Duration {
+    let most = if retry { RESCAN } else { IDLE };
+    match grab_until {
+        Some(until) if until > now => most.min(until - now),
+        _ => most,
     }
 }
 
@@ -513,8 +579,12 @@ pub fn grab(until: Option<Instant>) {
 
 /// The stick dead zone the reader uses (`gamepad.deadzone`).
 pub fn set_deadzone(dz: f64) {
-    if let Ok(mut c) = control().lock() {
+    if let Ok(mut c) = control().lock()
+        && c.deadzone != dz as f32
+    {
         c.deadzone = dz as f32;
+        drop(c);
+        wake();
     }
 }
 
@@ -525,6 +595,8 @@ pub fn set_controllers(controllers: &BTreeMap<String, GamepadController>) {
     {
         c.controllers = controllers.clone();
         c.generation += 1;
+        drop(c);
+        wake();
     }
 }
 
@@ -536,6 +608,8 @@ pub fn set_hardware(hardware: BTreeMap<(u16, u16), Hw>) {
     {
         c.hardware = hardware;
         c.generation += 1;
+        drop(c);
+        wake();
     }
 }
 
@@ -596,27 +670,43 @@ fn want_grab(now: Instant) -> bool {
         .is_some_and(|t| now < t)
 }
 
-fn broadcaster() -> &'static Mutex<Option<broadcast::Sender<Input>>> {
-    static B: OnceLock<Mutex<Option<broadcast::Sender<Input>>>> = OnceLock::new();
-    B.get_or_init(|| Mutex::new(None))
+type Reader = (broadcast::Sender<Input>, std::thread::JoinHandle<()>);
+
+fn broadcaster() -> &'static Mutex<Option<Reader>> {
+    static B: Mutex<Option<Reader>> = Mutex::new(None);
+    &B
 }
 
 /// Listen to the pads. The first listener starts the reader; it stops (closing every node,
 /// which ends any grab) once the last listener is gone.
 pub fn subscribe() -> broadcast::Receiver<Input> {
     let mut b = broadcaster().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(tx) = b.as_ref()
+    // a reader that ended (a panic, a thread that would not start) is started again
+    if let Some((tx, thread)) = b.as_ref()
         && tx.receiver_count() > 0
+        && !thread.is_finished()
     {
         return tx.subscribe();
     }
+    // the one nobody listens to any more leaves now
+    wake();
     let (tx, rx) = broadcast::channel(256);
-    *b = Some(tx.clone());
     forget_grab();
-    std::thread::Builder::new()
+    let (wake_read, wake_write) = pipe().unzip();
+    if let Ok(mut w) = waker().lock() {
+        *w = wake_write;
+    }
+    let theirs = tx.clone();
+    match std::thread::Builder::new()
         .name("pad-reader".into())
-        .spawn(move || reader(tx))
-        .ok();
+        .spawn(move || reader(theirs, wake_read))
+    {
+        Ok(thread) => *b = Some((tx, thread)),
+        Err(e) => {
+            *b = None;
+            tracing::warn!("gamepad: pad reader: {e}");
+        }
+    }
     rx
 }
 
@@ -690,24 +780,31 @@ fn open_node(node: &Node, deadzone: f32) -> Option<Open> {
     // SAFETY: open just returned it.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut ranges = BTreeMap::new();
+    let mut values = BTreeMap::new();
     for code in [
-        ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_GAS, ABS_BRAKE, ABS_HAT0X, ABS_HAT0Y,
+        ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_GAS, ABS_BRAKE, ABS_HAT0X, ABS_HAT0Y,
     ] {
         let mut info = [0i32; 6];
         // SAFETY: input_absinfo is six i32s.
         if unsafe { libc::ioctl(fd.as_raw_fd(), eviocgabs(code), info.as_mut_ptr()) } == 0
             && info[2] != info[1]
         {
-            ranges.insert(
-                code,
-                Range {
-                    min: info[1],
-                    max: info[2],
-                },
-            );
+            let range = Range {
+                min: info[1],
+                max: info[2],
+            };
+            ranges.insert(code, range);
+            values.insert(code, (info[0], range));
         }
     }
+    let has_right = ranges.contains_key(&ABS_RX) && ranges.contains_key(&ABS_RY);
+    let rests = values.get(&ABS_Z).map(|(v, r)| {
+        // 0 to 1 whatever the sign of the range
+        let up = r.norm(*v);
+        if r.min < 0 { (up + 1.0) / 2.0 } else { up }
+    });
     let mut decoder = Decoder::new(ranges, deadzone);
+    decoder.z_stick = z_is_stick(has_right, rests);
     decoder.remap(node);
     Some(Open {
         node: node.clone(),
@@ -727,7 +824,10 @@ fn set_grab(fd: RawFd, on: bool) -> bool {
 /// One `struct input_event` on 64-bit: timeval (16), type, code (2 + 2), value (4).
 const EVENT_SIZE: usize = 24;
 
-fn reader(tx: broadcast::Sender<Input>) {
+fn reader(tx: broadcast::Sender<Input>, wake_read: Option<OwnedFd>) {
+    let watch = Watch::new(Path::new("/dev/input"));
+    // a pad is there that would not open
+    let mut unopened = false;
     let mut open: Vec<Open> = Vec::new();
     let mut last_scan: Option<Instant> = None;
     let mut hold = Hold::default();
@@ -740,7 +840,9 @@ fn reader(tx: broadcast::Sender<Input>) {
         }
         let now = Instant::now();
         let deadzone = control().lock().map(|c| c.deadzone).unwrap_or(0.35);
-        if last_scan.is_none_or(|t| now >= t + RESCAN) {
+        // with no watch, or a pad that would not open, look again every so often
+        let retry = watch.is_none() || wake_read.is_none() || unopened;
+        if last_scan.is_none_or(|t| retry && now >= t + RESCAN) {
             last_scan = Some(now);
             let nodes = pad_nodes();
             let before: Vec<u32> = open.iter().map(|o| o.node.id).collect();
@@ -759,6 +861,7 @@ fn reader(tx: broadcast::Sender<Input>) {
                     open.push(o);
                 }
             }
+            unopened = nodes.iter().any(|n| !open.iter().any(|o| &o.node == n));
             let after: Vec<u32> = open.iter().map(|o| o.node.id).collect();
             if before != after || first {
                 first = false;
@@ -818,7 +921,7 @@ fn reader(tx: broadcast::Sender<Input>) {
             let _ = tx.send(Input::Grabbed(on));
         }
 
-        // Sleep until input, a wake, the grab's deadline or the next scan.
+        // Sleep until input, a pad coming or going, a wake or the grab's deadline.
         let mut pfds: Vec<libc::pollfd> = open
             .iter()
             .map(|o| libc::pollfd {
@@ -827,19 +930,24 @@ fn reader(tx: broadcast::Sender<Input>) {
                 revents: 0,
             })
             .collect();
-        if let Some((r, _)) = wake_pipe() {
+        // the watch and the wake pipe come after the pads, whose indexes are theirs
+        for fd in [
+            watch.as_ref().map(|w| w.0.as_raw_fd()),
+            wake_read.as_ref().map(AsRawFd::as_raw_fd),
+        ]
+        .into_iter()
+        .flatten()
+        {
             pfds.push(libc::pollfd {
-                fd: r.as_raw_fd(),
+                fd,
                 events: libc::POLLIN,
                 revents: 0,
             });
         }
-        let mut timeout = RESCAN.min(Duration::from_millis(500));
-        if let Some(until) = control().lock().ok().and_then(|c| c.grab_until)
-            && until > now
-        {
-            timeout = timeout.min(until - now);
-        }
+        // a grab that failed is tried again too
+        let again = retry || (want && open.iter().any(|o| !o.grabbed));
+        let until = control().lock().ok().and_then(|c| c.grab_until);
+        let timeout = sleep_for(again, until, now);
         // SAFETY: pfds is a valid array of pfds.len() entries.
         let n = unsafe {
             libc::poll(
@@ -851,12 +959,11 @@ fn reader(tx: broadcast::Sender<Input>) {
         if n <= 0 {
             continue;
         }
-        if let Some((r, _)) = wake_pipe()
-            && pfds.last().is_some_and(|p| p.revents != 0)
-        {
-            let mut sink = [0u8; 64];
-            // SAFETY: reads into a valid buffer.
-            while unsafe { libc::read(r.as_raw_fd(), sink.as_mut_ptr().cast(), sink.len()) } > 0 {}
+        if watch.as_ref().is_some_and(Watch::changed) {
+            last_scan = None;
+        }
+        if let Some(r) = &wake_read {
+            drain(r.as_raw_fd());
         }
         let mut gone = Vec::new();
         for (i, o) in open.iter_mut().enumerate() {
@@ -920,9 +1027,31 @@ fn reader(tx: broadcast::Sender<Input>) {
     drop(open);
     // ... and the wish for one, unless a new reader has taken over.
     let b = broadcaster().lock().unwrap_or_else(|e| e.into_inner());
-    if b.as_ref().is_some_and(|now| now.same_channel(&tx)) {
+    if b.as_ref().is_some_and(|(now, _)| now.same_channel(&tx)) {
         forget_grab();
     }
     drop(b);
     tracing::debug!("gamepad: pad reader stopped");
+}
+
+#[cfg(test)]
+mod uinput {
+    use super::*;
+    use crate::services::gamepad::testpad::{Model, TestPad};
+
+    /// What the kernel reports for a pad with its right stick on `ABS_Z`/`ABS_RZ`. Needs
+    /// `/dev/uinput`: run with `--ignored` on a machine or a VM that has it.
+    #[test]
+    #[ignore = "needs /dev/uinput"]
+    fn the_kernel_says_which_pads_have_a_stick_on_z() {
+        for (model, stick) in [(Model::DInput, true), (Model::X360, false)] {
+            let pad = TestPad::new(model).expect("a uinput pad");
+            let node = pad_nodes_in(Path::new("/sys/class/input"), Path::new("/dev/input"), true)
+                .into_iter()
+                .find(|n| n.path == pad.node())
+                .expect("the pad is listed");
+            let open = open_node(&node, 0.35).expect("the node opens");
+            assert_eq!(open.decoder.z_stick, stick, "{model:?}");
+        }
+    }
 }

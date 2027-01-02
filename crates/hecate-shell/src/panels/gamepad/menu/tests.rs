@@ -1376,3 +1376,251 @@ fn the_wisp_names_parse_and_have_labels() {
     assert!(actions::NAMES.contains(&"wisp") && actions::NAMES.contains(&"wisp-toggle"));
     assert_eq!(actions::label(&Action::Wisp), "wisp");
 }
+
+// ── held A, chords and gates ──
+
+/// The menu open over a game.
+fn open_menu(ctx: &Ctx) -> ShellMenu {
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Enabled(true), ctx);
+    let _ = m.update(Message::Pad(Input::Pads(vec![pad_node()])), ctx);
+    let _ = m.shortcut("padMenuOpen", true, ctx);
+    assert!(m.open);
+    m
+}
+
+fn row_of(ctx: &Ctx, a: &actions::Action) -> usize {
+    ShellMenu::items(ctx).iter().position(|x| x == a).expect("a row")
+}
+
+#[test]
+fn a_stall_is_not_a_held_a_in_the_menu() {
+    let _pads = test_pads();
+    let ctx = ctx_with(true);
+    let mut m = open_menu(&ctx);
+    m.current = row_of(&ctx, &actions::Action::QuitGame);
+    feed(&mut m, Button::A, true, &ctx);
+    // the release is still queued while the tick that waited is handled
+    std::thread::sleep(HOLD_A + Duration::from_millis(100));
+    let _ = m.update(Message::Tick, &ctx);
+    assert!(m.open, "a tap after a stall quit the game");
+}
+
+#[test]
+fn b_ends_the_held_a_of_a_sub_page() {
+    let _pads = test_pads();
+    let mut ctx = ctx_with(true);
+    let mut config = Config::default();
+    config.gamepad.menu = ["volume", "mic-mute", "session", "quit-game"]
+        .map(str::to_owned)
+        .to_vec();
+    ctx.config = Arc::new(config);
+    let mut m = open_menu(&ctx);
+    m.page = Page::Session;
+    feed(&mut m, Button::A, false, &ctx);
+    // log out: a held row, and row 2 of the main page is "session"
+    m.current = 2;
+    feed(&mut m, Button::A, true, &ctx);
+    feed(&mut m, Button::B, true, &ctx);
+    assert_eq!(m.page, Page::Main);
+    for _ in 0..80 {
+        std::thread::sleep(Duration::from_millis(20));
+        let _ = m.update(Message::Tick, &ctx);
+    }
+    assert_eq!(m.page, Page::Main, "the hold went on and ran the main page's row");
+}
+
+#[test]
+fn a_quit_game_chord_takes_the_focused_game_not_the_one_the_menu_saw() {
+    let _pads = test_pads();
+    let ctx = ctx_with(true);
+    let mut m = open_menu(&ctx);
+    let _ = m.shortcut("padMenuClose", true, &ctx);
+    // nothing is focused now: there is no game to quit, whatever the menu was last over
+    let mut gone = ctx.clone();
+    gone.compositor.windows.clear();
+    gone.compositor.focused_window = None;
+    let _ = m.act(actions::Action::QuitGame, &gone);
+    assert!(
+        m.note.is_some(),
+        "the chord quit the game the menu was last opened over"
+    );
+}
+
+#[test]
+fn the_shortcuts_do_not_open_the_menu_under_the_lock() {
+    let _pads = test_pads();
+    let mut ctx = ctx_with(true);
+    ctx.locking = true;
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Enabled(true), &ctx);
+    for name in ["padMenuOpen", "padMenu", "padWisp"] {
+        let _ = m.shortcut(name, true, &ctx);
+        assert!(!m.open, "{name} under the lock");
+    }
+}
+
+/// X dismisses the notification the cursor was put on, also when a newer one pushed it down.
+#[test]
+fn the_notification_cursor_follows_its_notification() {
+    let _pads = test_pads();
+    let ctx = ctx_with(true);
+    let mut m = open_menu(&ctx);
+    m.page = Page::Notifications;
+    let note = |id| notifications::Notification {
+        id,
+        ..Default::default()
+    };
+    let list = |ids: &[u32]| {
+        Arc::new(notifications::State {
+            list: ids.iter().map(|&i| note(i)).collect(),
+            ..Default::default()
+        })
+    };
+    let _ = m.update(Message::Notes(list(&[1, 2])), &ctx);
+    assert_eq!(m.current, 0, "the newest, 2");
+    let _ = m.update(Message::Notes(list(&[1, 2, 3])), &ctx);
+    assert_eq!(m.current, 1, "still on 2");
+}
+
+#[test]
+fn b_and_a_gone_pad_cancel_the_square_menu() {
+    let _pads = test_pads();
+    let ctx = ctx_with(false);
+    let mut seen = square::test_inbox();
+    let mut drain = move || {
+        let mut got = Vec::new();
+        while let Ok(i) = seen.try_recv() {
+            got.push(i);
+        }
+        got
+    };
+    let mut m = ShellMenu::default();
+    let _ = m.event(&Event::Enabled(true), &ctx);
+    let _ = m.update(Message::Pad(Input::Pads(vec![pad_node()])), &ctx);
+    let mut desktop = ctx.clone();
+    desktop.compositor.focused_window = None;
+    let hold = |m: &mut ShellMenu| {
+        feed(m, Button::View, true, &desktop);
+        feed(m, Button::Menu, true, &desktop);
+        std::thread::sleep(button::HOLD + Duration::from_millis(20));
+        let _ = m.update(Message::Tick, &desktop);
+    };
+    hold(&mut m);
+    assert!(drain().contains(&square::Input::Open));
+    feed(&mut m, Button::B, true, &desktop);
+    assert!(drain().contains(&square::Input::Cancel), "B cancels");
+    feed(&mut m, Button::B, false, &desktop);
+    feed(&mut m, Button::Menu, false, &desktop);
+    assert!(
+        !drain().contains(&square::Input::Release),
+        "a cancelled square runs nothing"
+    );
+    feed(&mut m, Button::View, false, &desktop);
+    hold(&mut m);
+    drain();
+    let _ = m.update(Message::Pad(Input::Pads(vec![])), &desktop);
+    assert!(drain().contains(&square::Input::Cancel), "the pad went away");
+}
+
+#[test]
+fn switching_the_menu_off_leaves_wisp() {
+    let _pads = test_pads();
+    let ctx = ctx_with(true);
+    let mut m = open_menu(&ctx);
+    let _ = m.enter_wisp(&ctx);
+    assert!(wisp::INTERACTIVE.load(Ordering::Relaxed));
+    let _ = m.event(&Event::Enabled(false), &ctx);
+    assert!(!wisp::INTERACTIVE.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_device_with_absurd_ranges_does_not_panic() {
+    let r = Range {
+        min: -2,
+        max: i32::MAX,
+    };
+    assert!(r.norm(i32::MAX).is_finite());
+    let r = Range {
+        min: i32::MIN,
+        max: i32::MAX,
+    };
+    assert!(r.norm(5).is_finite());
+}
+
+/// Many HID pads have their right stick on `ABS_Z` and `ABS_RZ`, resting at 128 of 255: read as
+/// triggers that is LT and RT held for ever, no grab and no chords.
+#[test]
+fn a_right_stick_on_z_and_rz_is_not_a_held_trigger() {
+    use evdev::z_is_stick;
+    // no right stick anywhere else, or resting in the middle: it is the stick
+    assert!(z_is_stick(false, Some(128. / 255.)));
+    assert!(z_is_stick(false, Some(1.)));
+    assert!(z_is_stick(true, Some(0.5)));
+    // xpad and the rest: a trigger rests at an end
+    assert!(!z_is_stick(true, Some(0.)));
+    assert!(!z_is_stick(true, Some(1.)));
+    assert!(!z_is_stick(false, None));
+
+    let byte = Range { min: 0, max: 255 };
+    let mut d = Decoder::new([(0x02, byte), (0x05, byte)].into_iter().collect(), 0.35);
+    d.z_stick = true;
+    for (code, value) in [(0x02, 128), (0x05, 200), (0x05, 255)] {
+        assert!(d.decode(1, 0x03, code, value).is_empty());
+    }
+    assert!(!d.any_down());
+}
+
+#[test]
+fn the_reader_sleeps_until_something_happens() {
+    let now = Instant::now();
+    assert_eq!(evdev::sleep_for(false, None, now), Duration::from_secs(30));
+    assert_eq!(evdev::sleep_for(true, None, now), Duration::from_secs(2));
+    assert_eq!(
+        evdev::sleep_for(false, Some(ms(now, 700)), now),
+        Duration::from_millis(700)
+    );
+    assert_eq!(
+        evdev::sleep_for(false, Some(now), ms(now, 5)),
+        Duration::from_secs(30)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let watch = evdev::Watch::new(dir.path()).expect("inotify");
+    assert!(!watch.changed());
+    std::fs::write(dir.path().join("event3"), "").unwrap();
+    assert!(watch.changed());
+    assert!(!watch.changed());
+    std::fs::remove_file(dir.path().join("event3")).unwrap();
+    assert!(watch.changed());
+}
+
+#[test]
+fn a_question_that_blocks_the_pad_shuts_the_menu() {
+    use crate::panels::gamepad::TEST_BLOCKED;
+    let _pads = test_pads();
+    let ctx = ctx_with(true);
+    let mut m = open_menu(&ctx);
+    TEST_BLOCKED.set(true);
+    let _ = m.update(Message::Tick, &ctx);
+    assert!(!m.open);
+    assert_eq!(evdev::grab_until(), None);
+    let _ = m.shortcut("padMenuOpen", true, &ctx);
+    feed(&mut m, Button::View, true, &ctx);
+    feed(&mut m, Button::Menu, true, &ctx);
+    feed(&mut m, Button::Menu, false, &ctx);
+    assert!(!m.open, "neither the shortcut nor the shell button opens it");
+    TEST_BLOCKED.set(false);
+}
+
+#[test]
+fn missed_pad_events_end_the_held_a() {
+    let _pads = test_pads();
+    let ctx = ctx_with(true);
+    let mut m = open_menu(&ctx);
+    m.current = row_of(&ctx, &actions::Action::QuitGame);
+    feed(&mut m, Button::A, true, &ctx);
+    assert!(m.hold.is_some());
+    let _ = m.update(Message::Lagged, &ctx);
+    assert!(m.hold.is_none());
+}
