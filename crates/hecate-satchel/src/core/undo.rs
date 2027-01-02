@@ -118,9 +118,7 @@ impl Record {
     /// A short description for the status line ("undo: move 3 items").
     pub fn describe(&self) -> String {
         fn name(p: &Path) -> String {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.display().to_string())
+            crate::core::ops::names::title(p)
         }
         fn n(count: usize, one: &str, many: &str) -> String {
             if count == 1 {

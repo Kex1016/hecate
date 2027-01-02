@@ -433,7 +433,7 @@ impl App {
             left.push(seg(format!("  {}", fmt::short_time(e.mtime)), Ink::Subtle));
             if let Some(l) = &e.link_target {
                 left.push(seg(
-                    format!("  → {}", l.display()),
+                    format!("  → {}", fmt::name(l.as_os_str())),
                     if e.is_broken_link() { Ink::Love } else { Ink::Muted },
                 ));
             }

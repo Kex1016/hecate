@@ -152,7 +152,7 @@ fn items(n: usize) -> String {
 }
 
 fn short(p: &Path) -> String {
-    p.display().to_string()
+    hecate_satchel::core::ops::names::shown(p.as_os_str())
 }
 
 impl AdminOp {

@@ -118,9 +118,7 @@ pub enum Job {
 impl Job {
     pub fn title(&self) -> String {
         fn name(p: &Path) -> String {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.display().to_string())
+            crate::core::ops::names::title(p)
         }
         // One item goes by its name, more by their number: every job that takes a list says
         // it through here.
@@ -1263,6 +1261,23 @@ mod tests {
         assert_eq!(title(move_pairs(3)), "move 3 items");
         assert_eq!(title(Job::Trash { paths: paths(1) }), "trash 0");
         assert_eq!(title(Job::Trash { paths: paths(2) }), "trash 2 items");
+        // a name can't turn the title around, and two odd names stay apart
+        let odd = |n: &[u8]| {
+            use std::os::unix::ffi::OsStrExt;
+            vec![Path::new("/x").join(std::ffi::OsStr::from_bytes(n))]
+        };
+        assert_eq!(
+            title(Job::Delete {
+                paths: odd("a\u{202e}gpj.exe".as_bytes())
+            }),
+            "delete a\\u{202e}gpj.exe"
+        );
+        assert_eq!(
+            title(Job::Trash {
+                paths: odd(b"caf\xe9")
+            }),
+            "trash caf\\xe9"
+        );
     }
 
     /// The next state event of task `id`, skipping others, with what came on the way.

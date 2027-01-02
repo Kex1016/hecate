@@ -114,14 +114,10 @@ impl Extract {
 
 impl CustomJob for Extract {
     fn title(&self) -> String {
-        let name = self
-            .archive
-            .name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = self.archive.name().map(names::shown).unwrap_or_default();
         match &self.selection {
             Selection::Items(items) if items.len() == 1 => {
-                let item = items[0].file_name().map(|n| n.to_string_lossy().into_owned());
+                let item = items[0].file_name().map(names::shown);
                 format!("extract {} from {name}", item.unwrap_or_default())
             }
             Selection::Items(items) => format!("extract {} items from {name}", items.len()),

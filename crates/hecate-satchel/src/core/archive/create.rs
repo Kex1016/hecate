@@ -211,11 +211,7 @@ pub(crate) fn add_tree(
 
 impl CustomJob for Compress {
     fn title(&self) -> String {
-        let name = self
-            .dest
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = self.dest.file_name().map(names::shown).unwrap_or_default();
         format!("compress into {name}")
     }
 
