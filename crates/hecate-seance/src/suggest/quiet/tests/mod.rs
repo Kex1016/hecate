@@ -39,6 +39,10 @@ fn program(path: &Path, text: &str) {
     assert!(sh.wait().unwrap().success());
 }
 
+fn facts(row: &Suggestion) -> Vec<(&str, &str)> {
+    row.facts.iter().map(|(word, says)| (&**word, &**says)).collect()
+}
+
 /// Somebody's home, with a folder in it that the shell is in.
 struct Desk {
     top: TempDir,

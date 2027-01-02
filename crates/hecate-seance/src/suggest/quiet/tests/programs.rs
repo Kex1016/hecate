@@ -13,11 +13,14 @@ fn subcommands_and_flags_come_from_carapace() {
     let row = &list.rows[0];
     assert_eq!(
         (&*row.text, row.kind, row.space),
-        ("checkout", Kind::Command, true)
+        ("checkout", Kind::Program, true)
     );
+    assert_eq!(facts(row), [("from", "carapace")]);
     assert!(row.about.starts_with("Switch branches"), "{row:?}");
     let list = desk.look("git checkout --det");
     assert_eq!((&*list.rows[0].text, list.rows[0].kind), ("--detach", Kind::Flag));
+    let nothing = [("from", "carapace, which starts nothing here")];
+    assert_eq!(facts(&list.rows[0]), nothing);
     assert!(
         desk.texts("git log --decorate=sh")
             .contains(&"--decorate=short".into())
@@ -275,6 +278,9 @@ printf '%s' '{{"values":[{{"value":"ERR","display":"ERR"}},{{"value":"_"}},{{"va
             ("key=", "", false)
         ]
     );
+    for row in &list.rows {
+        assert_eq!((row.kind, facts(row)), (Kind::Value, vec![("from", "carapace")]));
+    }
     assert_eq!(list.only, None, "not a name");
     for nonsense in ["", "[]", "{", "{\"values\":3}", "null"] {
         let desk = Desk::with(&format!("#!/bin/sh\necho '{nonsense}'"));

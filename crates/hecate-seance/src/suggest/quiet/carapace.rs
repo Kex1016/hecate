@@ -230,7 +230,7 @@ fn read(export: &[u8], asked: &str) -> Option<Answer> {
         Some(Found {
             kind: match &*row.tag {
                 _ if row.value.starts_with('-') => Kind::Flag,
-                tag if tag.ends_with("commands") => Kind::Command,
+                tag if tag.ends_with("commands") => Kind::Program,
                 _ => Kind::Value,
             },
             space: !export.nospace.contains('*') && !row.value.ends_with(|c| export.nospace.contains(c)),

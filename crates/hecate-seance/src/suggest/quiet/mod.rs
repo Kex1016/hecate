@@ -6,6 +6,7 @@
 //! long it takes ([`aside`]).
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,11 @@ mod aside;
 mod carapace;
 mod git;
 mod names;
+
+/// What a row says of where it is from.
+const READ: &str = "from the folder’s files: git was not started";
+/// The remotes that one row names.
+const NAMED: usize = 3;
 
 /// Looks for what fits at `place`, which is the shell's reading of the line with this `number`. `env` is
 /// what the tab's shell was started with.
@@ -56,7 +62,7 @@ pub fn look(
     };
 
     let mut rows = Rows::new(raw, &word, place.word.clone());
-    match git::question(&words[1..], &word).filter(|_| program == "git") {
+    let (found, more) = match git::question(&words[1..], &word).filter(|_| program == "git") {
         Some(Question {
             folders,
             git_dir,
@@ -79,11 +85,16 @@ pub fn look(
                     if names.elsewhere && !wants.remotes {
                         list.only = Some(Words::new("git", Suggestion::LABEL));
                     }
-                    rows.names(names, &wants, at);
+                    rows.names(&names, &wants, at);
+                    let (found, more) = rows.best();
+                    (known(found, &names, wants.branches), more)
                 }
                 // no repository, so there is nothing to ask for either
-                Some(None) => {}
-                None => list.only = Some(Words::new("git", Suggestion::LABEL)),
+                Some(None) => return list,
+                None => {
+                    list.only = Some(Words::new("git", Suggestion::LABEL));
+                    return list;
+                }
             }
         }
         None => {
@@ -108,9 +119,14 @@ pub fn look(
                     rows.add(&found.text, 0, found.kind, &found.about, found.space);
                 }
             }
+            let (found, more) = rows.best();
+            let from = |row: Suggestion| match row.kind {
+                Kind::Flag => row.fact("from", "carapace, which starts nothing here"),
+                _ => row.fact("from", "carapace"),
+            };
+            (found.into_iter().map(from).collect(), more)
         }
-    }
-    let (found, more) = rows.best();
+    };
     list.rows = found;
     list.more |= more;
     list.fit(told)
@@ -143,40 +159,34 @@ impl<'a> Rows<'a> {
         }
     }
 
-    fn names(&mut self, names: Names, wants: &Wants, at: usize) {
+    fn names(&mut self, names: &Names, wants: &Wants, at: usize) {
         if wants.branches {
             for name in &names.branches {
                 let here = names.current.as_ref() == Some(name);
-                let about = if here { "the branch you are on" } else { "" };
+                let about = if here { "The branch you are on." } else { "" };
                 self.add(name, at, Kind::Branch, about, true);
             }
         }
         if wants.there != There::None {
             // one that is on two remotes is one name
-            let mut there: Vec<(&str, &str)> = names
+            let mut there: Vec<&str> = names
                 .away
                 .iter()
                 .filter(|(remote, name)| match &wants.there {
                     There::On(on) => remote == on,
                     _ => names.branches.binary_search(name).is_err(),
                 })
-                .map(|(remote, name)| (&**name, &**remote))
+                .map(|(_, name)| &**name)
                 .collect();
             there.sort_unstable();
-            there.dedup_by_key(|(name, _)| *name);
-            for (name, remote) in there {
-                self.add(name, at, Kind::Branch, &format!("on {remote}"), true);
+            there.dedup();
+            for name in there {
+                self.add(name, at, Kind::Branch, "", true);
             }
         }
         if wants.away {
             for (remote, name) in &names.away {
-                self.add(
-                    &format!("{remote}/{name}"),
-                    at,
-                    Kind::Branch,
-                    &format!("on {remote}"),
-                    true,
-                );
+                self.add(&format!("{remote}/{name}"), at, Kind::Branch, "", true);
             }
         }
         if wants.tags {
@@ -223,6 +233,42 @@ impl<'a> Rows<'a> {
                 .collect(),
             more,
         )
+    }
+}
+
+/// The rows with what else is known of a name from git. `here`: branches of this repository are among them.
+/// Only what is in the list is looked up, since there can be any number of names.
+fn known(rows: Vec<Suggestion>, names: &Names, here: bool) -> Vec<Suggestion> {
+    let branches = rows.iter().filter(|row| row.kind == Kind::Branch);
+    let mut on: HashMap<String, Vec<&str>> = branches.map(|row| (row.label.to_string(), vec![])).collect();
+    for (remote, name) in &names.away {
+        if let Some(on) = on.get_mut(name) {
+            on.push(remote);
+        }
+    }
+    rows.into_iter()
+        .map(|row| {
+            let on = on.get(&*row.label).filter(|_| row.kind == Kind::Branch);
+            let here = here
+                && names
+                    .branches
+                    .binary_search_by(|name| (**name).cmp(&row.label))
+                    .is_ok();
+            match on.filter(|on| !on.is_empty()) {
+                Some(on) => row.fact(if here { "also on" } else { "on" }, &few(on)),
+                None => row,
+            }
+            .fact("read", READ)
+        })
+        .collect()
+}
+
+/// The first of `names`, and how many more there are.
+fn few(names: &[&str]) -> String {
+    let (named, more) = names.split_at(names.len().min(NAMED));
+    match more.len() {
+        0 => named.join(", "),
+        more => format!("{} and {more} more", named.join(", ")),
     }
 }
 
