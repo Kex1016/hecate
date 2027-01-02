@@ -43,6 +43,8 @@ import ./vm-test.nix pkgs {
         extraGroups = [ "wheel" ];
         linger = true;
       };
+      # an account beside hers, with the same main group
+      users.users.bob.isNormalUser = true;
       home-manager.useGlobalPkgs = true;
       home-manager.users.alice = {
         home.stateVersion = "25.11";
@@ -79,6 +81,7 @@ import ./vm-test.nix pkgs {
 
     with subtest("Who started it can read how it went, and nobody else"):
         machine.succeed("su alice -s /bin/sh -c 'cat /run/hecate-update/log /run/hecate-update/run'")
+        machine.fail("su bob -s /bin/sh -c 'cat /run/hecate-update/log'")
         machine.fail("su nobody -s /bin/sh -c 'cat /run/hecate-update/log'")
         machine.succeed("grep -qx 'run-1 1000 switch' /run/hecate-update/run")
   '';

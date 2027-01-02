@@ -225,14 +225,17 @@ impl Tail {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::process::Command;
 
     use futures::StreamExt;
 
     use super::*;
 
-    const UID: u32 = 1234;
+    fn uid() -> u32 {
+        // SAFETY: getuid never fails.
+        unsafe { libc::getuid() }
+    }
 
     /// A folder with a stand-in for each of `programs` (name, script), to go first on `PATH`.
     fn stand_ins(programs: &[(&str, &str)]) -> tempfile::TempDir {
@@ -257,9 +260,7 @@ setsid "$@" > /dev/null 2>&1 < /dev/null &"#;
             .arg(bin.join("update-cakeos"))
             .args([mode, "run-1"])
             .env("PATH", format!("{}:{path}", bin.display()))
-            .env("SUDO_UID", UID.to_string())
-            // SAFETY: getgid never fails.
-            .env("SUDO_GID", unsafe { libc::getgid() }.to_string())
+            .env("SUDO_UID", uid().to_string())
             .output()
             .unwrap()
     }
@@ -299,20 +300,26 @@ setsid "$@" > /dev/null 2>&1 < /dev/null &"#;
         assert!(out.status.success(), "{out:?}");
         assert!(started.elapsed() < Duration::from_millis(900), "it waited for it");
         assert!(exit_code(&dir).is_none());
+        let log = dir.join("log").metadata().unwrap();
+        assert_eq!(
+            (log.uid(), log.mode() & 0o777),
+            (uid(), 0o600),
+            "nobody else reads it"
+        );
 
         // whoever reads is a new process with nothing but the folder
         let seen = tmp.path().join("seen");
-        let run = left_in(&dir, &seen, UID).expect("one to read on from");
+        let run = left_in(&dir, &seen, uid()).expect("one to read on from");
         assert_eq!((run.id.as_str(), run.mode), ("run-1", Mode::Switch));
         let (lines, code) = followed(&dir).await;
         assert_eq!(lines, ["==> apply --mode switch", "late", "no end"]);
         assert_eq!(code, 3);
 
         // one that ended between two shells is told too, once, and to who started it
-        assert!(left_in(&dir, &seen, UID).is_some());
-        assert!(left_in(&dir, &seen, UID + 1).is_none());
+        assert!(left_in(&dir, &seen, uid()).is_some());
+        assert!(left_in(&dir, &seen, uid() + 1).is_none());
         std::fs::write(&seen, "run-1").unwrap();
-        assert!(left_in(&dir, &seen, UID).is_none());
+        assert!(left_in(&dir, &seen, uid()).is_none());
     }
 
     #[test]
@@ -329,6 +336,19 @@ setsid "$@" > /dev/null 2>&1 < /dev/null &"#;
         assert!(String::from_utf8_lossy(&out.stderr).contains("running already"));
         let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
         assert_eq!(log, "the first\n");
+    }
+
+    #[test]
+    fn an_update_that_did_not_start_is_not_read_on_from() {
+        let bin = stand_ins(&[
+            ("systemctl", "echo inactive; exit 3"),
+            ("systemd-run", "echo no bus >&2; exit 4"),
+            ("update-cakeos", ""),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let out = script(bin.path(), dir.path(), "boot");
+        assert_eq!(out.status.code(), Some(4));
+        assert!(left_in(dir.path(), &dir.path().join("seen"), uid()).is_none());
     }
 
     #[test]

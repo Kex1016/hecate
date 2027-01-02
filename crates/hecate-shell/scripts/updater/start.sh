@@ -24,8 +24,8 @@ esac
 mkdir -p -m 755 "$dir"
 rm -f "$dir/exit"
 # only who started it reads what it prints
-install -m 640 /dev/null "$dir/log"
-chown ":${SUDO_GID:-0}" "$dir/log"
+install -m 600 /dev/null "$dir/log"
+chown "${SUDO_UID:-0}" "$dir/log"
 printf '%s %s %s\n' "$run" "${SUDO_UID:-0}" "$mode" > "$dir/run.new"
 mv -f "$dir/run.new" "$dir/run"
 
@@ -43,4 +43,9 @@ systemd-run --quiet --collect --service-type=exec --unit="$unit" \
         "$2" apply --mode "$3" >> "$1/log" 2>&1 < /dev/null || code=$?
         echo "$code" > "$1/exit.new"
         mv -f "$1/exit.new" "$1/exit"
-    ' hecate-update "$dir" "$tool" "$mode"
+    ' hecate-update "$dir" "$tool" "$mode" || {
+    code=$?
+    # nothing runs: the next shell has no end to wait for
+    rm -f "$dir/run"
+    exit "$code"
+}

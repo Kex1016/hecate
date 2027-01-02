@@ -168,6 +168,8 @@ fn a_failed_build_is_not_a_wrong_password() {
 #[test]
 fn a_new_shell_takes_the_running_update_over() {
     let mut u = updater();
+    let looks = u.event(&Event::Enabled(true), &ctx());
+    assert_eq!(looks.units(), 1, "it looks for one as it starts");
     let _ = u.handle(Message::Left(None), &ctx());
     assert!(!u.applying);
     let run = Run::new(Mode::Switch);
