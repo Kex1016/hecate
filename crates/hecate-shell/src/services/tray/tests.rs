@@ -42,12 +42,17 @@ impl OtherWatcher {
 struct FakeItem {
     log: Arc<Log>,
     status: String,
+    /// Takes a click and never answers it.
+    stuck: bool,
 }
 
 #[interface(name = "org.kde.StatusNotifierItem")]
 impl FakeItem {
-    fn activate(&self, x: i32, y: i32) {
+    async fn activate(&self, x: i32, y: i32) {
         self.log.0.lock().unwrap().push(format!("Activate {x} {y}"));
+        if self.stuck {
+            std::future::pending::<()>().await;
+        }
     }
     fn scroll(&self, delta: i32, orientation: &str) {
         self.log
@@ -98,7 +103,11 @@ struct FakeMenu {
     revision: u32,
 }
 
-fn node(id: i32, props: &[(&str, Value<'static>)], children: Vec<menu::Node>) -> menu::Node {
+/// A layout node as an app sends it.
+#[derive(serde::Serialize, zbus::zvariant::Type)]
+struct Node(i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+
+fn node(id: i32, props: &[(&str, Value<'static>)], children: Vec<Node>) -> Node {
     let props: HashMap<String, OwnedValue> = props
         .iter()
         .map(|(k, v)| {
@@ -115,12 +124,12 @@ fn node(id: i32, props: &[(&str, Value<'static>)], children: Vec<menu::Node>) ->
             OwnedValue::try_from(Value::from(s)).unwrap()
         })
         .collect();
-    menu::Node(id, props, children)
+    Node(id, props, children)
 }
 
 #[interface(name = "com.canonical.dbusmenu")]
 impl FakeMenu {
-    fn get_layout(&self, _parent: i32, _depth: i32, _props: Vec<String>) -> (u32, menu::Node) {
+    fn get_layout(&self, _parent: i32, _depth: i32, _props: Vec<String>) -> (u32, Node) {
         let label = if self.revision == 1 { "_Quit" } else { "_Quit now" };
         let sub = node(3, &[("label", Value::from("Inner"))], vec![]);
         let children = vec![
@@ -150,7 +159,7 @@ impl FakeMenu {
     async fn layout_updated(emitter: &SignalEmitter<'_>, revision: u32, parent: i32) -> zbus::Result<()>;
 }
 
-async fn fake_item(bus: &testing::Bus, log: Arc<Log>) -> zbus::Connection {
+async fn fake_item(bus: &testing::Bus, log: Arc<Log>, stuck: bool) -> zbus::Connection {
     let conn = testing::client(bus).await;
     conn.object_server()
         .at(
@@ -158,6 +167,7 @@ async fn fake_item(bus: &testing::Bus, log: Arc<Log>) -> zbus::Connection {
             FakeItem {
                 log: log.clone(),
                 status: "Active".into(),
+                stuck,
             },
         )
         .await
@@ -176,7 +186,7 @@ async fn hosts_items_and_menus() {
     let log = Arc::new(Log::default());
 
     // Another shell runs the watcher, with our fake item registered: we are its host.
-    let app = fake_item(bus, log.clone()).await;
+    let app = fake_item(bus, log.clone(), false).await;
     let app_name = app.unique_name().unwrap().to_string();
     let hosts = Arc::new(Log::default());
     let other = testing::client(bus).await;
@@ -328,6 +338,73 @@ async fn hosts_items_and_menus() {
         "calls: {:?}",
         log.0.lock().unwrap()
     );
+
+    // An app that hangs on a click holds up nobody else's item.
+    let register = |conn: zbus::Connection, service: String| async move {
+        conn.call_method(
+            Some(watcher::NAME),
+            watcher::PATH,
+            Some(watcher::NAME),
+            "RegisterStatusNotifierItem",
+            &(service,),
+        )
+        .await
+        .unwrap();
+    };
+    let hung = fake_item(bus, Arc::new(Log::default()), true).await;
+    register(hung.clone(), "/StatusNotifierItem".into()).await;
+    let hung_key = format!("{}/StatusNotifierItem", hung.unique_name().unwrap());
+    assert!(
+        h.wait_for(t, |s| s.item(&hung_key).is_some_and(|i| i.id == "fake-app"))
+            .await
+            .is_some()
+    );
+    log.take();
+    h.send(Command::Activate {
+        key: hung_key.clone(),
+        x: 0,
+        y: 0,
+    });
+    h.send(Command::Activate {
+        key: key.clone(),
+        x: 1,
+        y: 2,
+    });
+    // nor does one that takes the call for its properties and never answers that
+    let mute = testing::client(bus).await;
+    let _unanswered = zbus::MessageStream::from(&mute);
+    register(mute.clone(), "/StatusNotifierItem".into()).await;
+    let late = fake_item(bus, Arc::new(Log::default()), false).await;
+    register(late.clone(), "/StatusNotifierItem".into()).await;
+    let late_key = format!("{}/StatusNotifierItem", late.unique_name().unwrap());
+    assert!(
+        h.wait_for(Duration::from_secs(3), |s| {
+            s.item(&late_key).is_some_and(|i| i.id == "fake-app")
+        })
+        .await
+        .is_some(),
+        "the next app's item is read"
+    );
+    assert!(log.take().contains(&"Activate 1 2".to_string()));
+
+    // Names nobody has are not kept.
+    for i in 0..5 {
+        register(late.clone(), format!("test.Nobody{i}")).await;
+    }
+    let listed = super::super::dbus::get(
+        &late,
+        watcher::NAME,
+        watcher::PATH,
+        watcher::NAME,
+        "RegisteredStatusNotifierItems",
+    )
+    .await
+    .unwrap();
+    let listed = super::super::value::strs(&listed);
+    assert!(listed.iter().all(|i| !i.contains("Nobody")), "{listed:?}");
+    // its hanging call would keep a dropped one open
+    hung.close().await.unwrap();
+    drop((mute, _unanswered, late));
 
     // The app quits: its item goes.
     drop(item_iface);
