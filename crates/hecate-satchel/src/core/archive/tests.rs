@@ -73,7 +73,17 @@ fn hard(path: &str, target: &str) -> E {
 }
 
 fn build(out: &Path, fmt: WriteFormat, filt: i32, password: Option<&str>, entries: &[E]) {
-    let mut options = vec![];
+    build_with(out, fmt, filt, vec![], password, entries)
+}
+
+fn build_with(
+    out: &Path,
+    fmt: WriteFormat,
+    filt: i32,
+    mut options: Vec<String>,
+    password: Option<&str>,
+    entries: &[E],
+) {
     if password.is_some() {
         options.push("zip:encryption=aes256".to_owned());
     }
@@ -1025,6 +1035,66 @@ fn bombs_are_stopped_and_cleaned_up() {
     assert_eq!(problem(&e), Some(Problem::Bomb));
 }
 
+/// A tiny file with a path of many folders: the cursor resting on it used to end the app.
+#[test]
+fn paths_of_endless_folders_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = backend(tmp.path());
+    let deep = |levels: usize| {
+        let archive = tmp.path().join(format!("{levels}.tar.gz"));
+        let path = "a/".repeat(levels) + "f";
+        build(
+            &archive,
+            WriteFormat::Tar,
+            filter::GZIP,
+            None,
+            &[file(&path, b"x")],
+        );
+        archive
+    };
+    for levels in [12_000, 200_000] {
+        let archive = deep(levels);
+        assert!(fs::metadata(&archive).unwrap().len() < 8 * 1024);
+        let e = list(&a, inside(&archive, "")).unwrap_err();
+        assert_eq!(problem(&e), Some(Problem::TooDeep), "{levels}: {e}");
+        let dest = tmp.path().join(format!("dest-{levels}"));
+        fs::create_dir(&dest).unwrap();
+        let job = Extract::new(a.clone(), Loc::Local(archive), Selection::All, dest.clone());
+        let f = run(Box::new(job.limits(Limits::none())), never);
+        assert_eq!(problems(&f), vec![Problem::TooDeep]);
+        assert!(snapshot(&dest).is_empty());
+    }
+    // deeper than any path the system opens by name, and still listed
+    let fine = deep(1_000);
+    assert_eq!(list(&a, inside(&fine, "")).unwrap().len(), 1);
+    assert!(
+        list(&a, inside(&fine, &"a/".repeat(1_000)))
+            .unwrap()
+            .contains_key(OsStr::new("f"))
+    );
+}
+
+/// Folders an archive only implies count against the limit like its entries do.
+#[test]
+fn implied_folders_are_limited_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = backend(tmp.path());
+    a.set_limits(Limits {
+        entries_floor: 1_000,
+        entries_ceiling: 1_000,
+        ..Limits::default()
+    });
+    let archive = tmp.path().join("wide.tar.gz");
+    let entries: Vec<E> = (0..20)
+        .map(|i| file(&(format!("{i}/") + &"a/".repeat(100) + "f"), b""))
+        .collect();
+    build(&archive, WriteFormat::Tar, filter::GZIP, None, &entries);
+    let e = list(&a, inside(&archive, "")).unwrap_err();
+    assert_eq!(problem(&e), Some(Problem::Bomb), "{e}");
+    let small = tmp.path().join("small.tar.gz");
+    build(&small, WriteFormat::Tar, filter::GZIP, None, &entries[..5]);
+    assert_eq!(list(&a, inside(&small, "")).unwrap().len(), 5);
+}
 #[test]
 fn extract_here_is_smart() {
     let tmp = tempfile::tempdir().unwrap();

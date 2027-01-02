@@ -282,7 +282,7 @@ impl<'a> Run<'a> {
                         )
                     })?;
                     count(id);
-                    for (_, d) in index.descendants(id) {
+                    for d in index.descendants(id) {
                         count(d);
                     }
                 }
