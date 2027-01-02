@@ -324,6 +324,10 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
             .width(Length::Fill),
     ]
     .spacing(12.);
+    // above the message: whoever wrote a long one could push it out of sight
+    if !req.action_id.is_empty() {
+        body = body.push(haiiro_iced::label(plain(&req.action_id, 120)).ink(Ink::Muted));
+    }
     if !message.is_empty() {
         body = body.push(
             haiiro_iced::body(format!("{message}."))
@@ -331,9 +335,6 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
                 .wrap()
                 .width(Length::Fill),
         );
-    }
-    if !req.action_id.is_empty() {
-        body = body.push(haiiro_iced::label(plain(&req.action_id, 120)).ink(Ink::Muted));
     }
     let mut field = TextInput::new(p.typed.as_str())
         .id(FIELD)
@@ -491,6 +492,52 @@ mod tests {
         let _ = p.update(state(Some(request(2, true, 0))), &ctx());
         assert!(!p.seen);
         let _ = p.update(state(None), &ctx());
+    }
+
+    /// The box before anything is scrolled. `SHOTS=<folder>` keeps the pictures.
+    fn first_sight(action: &str, message: &str, (w, h): (u32, u32)) -> Vec<u8> {
+        use haiiro_iced::iced::Size;
+        use haiiro_iced::testing::{Ui, redraw};
+        let mut c = Config::default();
+        c.motion.reduced = true;
+        let ctx = Ctx::new(Arc::new(c));
+        let mut p = Polkit::default();
+        let mut r = request(1, true, 0);
+        r.action_id = action.into();
+        r.message = message.into();
+        let _ = p.update(state(Some(r)), &ctx);
+        let key = SurfaceKey {
+            panel: "polkit",
+            key: "main".into(),
+            output: None,
+        };
+        let mut ui = Ui::sized(p.view(&key, &ctx), Size::new(w as f32, h as f32));
+        let _ = ui.send(&[redraw()]);
+        let pixels = ui.draw();
+        if let Ok(dir) = std::env::var("SHOTS") {
+            let to = format!("{dir}/{action}-{w}x{h}.png");
+            image::save_buffer(to, &pixels, w, h, image::ColorType::Rgba8).unwrap();
+        }
+        pixels
+    }
+
+    /// Whoever writes a long message can't push the action below the edge with it.
+    #[test]
+    fn the_action_is_in_sight_above_a_long_message() {
+        haiiro_iced::fonts::load();
+        let names: Vec<_> = (10..30)
+            .map(|n| format!("“{n}-{}.jpg”", "n".repeat(80)))
+            .collect();
+        let message = format!(
+            "Delete 20 things in “/var/lib/photos” for good as root, folders with everything in them. \
+             They are: {}.",
+            names.join(", ")
+        );
+        for size in [(1366, 768), (800, 480), (640, 480)] {
+            let [a, b] = ["org.hecate.satchel.delete", "org.freedesktop.pkexec.ex"]
+                .map(|action| first_sight(action, &message, size));
+            assert!(a != b, "the action is out of sight at {size:?}");
+        }
     }
 
     /// Satchel's helper names every file, at most this long. A cut would hide some.
