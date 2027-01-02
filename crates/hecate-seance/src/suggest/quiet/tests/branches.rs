@@ -120,27 +120,55 @@ fn a_range_and_a_refspec_are_completed_behind_their_sign() {
 }
 
 #[test]
-fn a_row_says_what_it_is() {
+fn a_row_says_what_it_is_and_where_else() {
     let desk = cloned();
     let rows = desk.look("git checkout ").rows;
     let row = |name: &str| rows.iter().find(|row| &*row.label == name).unwrap();
-    assert_eq!(
-        (row("main").kind, &*row("main").about),
-        (Kind::Branch, "the branch you are on")
-    );
-    assert_eq!((row("loose").kind, &*row("loose").about), (Kind::Branch, ""));
-    assert_eq!(
-        (row("there").kind, &*row("there").about),
-        (Kind::Branch, "on origin")
-    );
-    assert_eq!(row("v1").kind, Kind::Tag);
-    assert!(row("main").space);
-    assert!(
-        desk.look("git push ")
-            .rows
-            .iter()
-            .all(|row| row.kind == Kind::Remote)
-    );
+    let read = ("read", "from the folder’s files: git was not started");
+    // without a sentence the view has one for each kind
+    for (name, kind, about, known) in [
+        (
+            "main",
+            Kind::Branch,
+            "The branch you are on.",
+            vec![("also on", "origin"), read],
+        ),
+        ("feature/one", Kind::Branch, "", vec![("also on", "origin"), read]),
+        ("loose", Kind::Branch, "", vec![read]),
+        ("there", Kind::Branch, "", vec![("on", "origin"), read]),
+        ("origin/main", Kind::Branch, "", vec![read]),
+        ("v1", Kind::Tag, "", vec![read]),
+    ] {
+        let row = row(name);
+        assert_eq!((row.kind, &*row.about), (kind, about), "{name}");
+        assert_eq!(facts(row), known, "{name}");
+        assert!(row.space);
+    }
+    let remotes = desk.look("git push ").rows;
+    assert_eq!(remotes.len(), 2);
+    for row in &remotes {
+        assert_eq!((row.kind, facts(row)), (Kind::Remote, vec![read]));
+    }
+    // what is asked for is the one there, whether or not it is here too
+    for row in desk.look("git push --delete origin ").rows {
+        assert_eq!(facts(&row), [("on", "origin"), read], "{row:?}");
+    }
+}
+
+#[test]
+fn of_many_remotes_a_row_names_a_few() {
+    let desk = cloned();
+    let id = "1111111111111111111111111111111111111111";
+    let mut packed = format!("{id} refs/remotes/b\u{202e}ad/loose\n{id} refs/remotes/b ad/loose\n");
+    for (most, says) in [(2, "r0, r1"), (3, "r0, r1, r2"), (9, "r0, r1, r2 and 6 more")] {
+        for n in 0..most {
+            packed += &format!("{id} refs/remotes/r{n}/loose\n");
+        }
+        fs::write(desk.folder.join(".git/packed-refs"), &packed).unwrap();
+        let list = desk.look("git switch loo");
+        assert_eq!(list.rows.len(), 1);
+        assert_eq!(facts(&list.rows[0])[0], ("also on", says));
+    }
 }
 
 #[test]
