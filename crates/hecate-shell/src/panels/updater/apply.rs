@@ -250,7 +250,7 @@ mod tests {
 
     /// systemd-run that leaves the command running on its own, as a service does.
     const SYSTEMD_RUN: &str = r#"while [ "$1" != -- ]; do shift; done; shift
-setsid "$@" > /dev/null 2>&1 < /dev/null &"#;
+"$@" > /dev/null 2>&1 < /dev/null &"#;
 
     fn script(bin: &Path, dir: &Path, mode: &str) -> std::process::Output {
         let path = std::env::var("PATH").unwrap();
