@@ -135,6 +135,8 @@ pub struct Notification {
     pub resident: bool,
     /// A Claude permission request (hint `x-hecate-claude-request`).
     pub claude_request: bool,
+    /// The session's request it says it is about, by that hint. Any program can say so.
+    pub request_id: String,
     /// Never times out (see [`is_urgent`]).
     pub urgent: bool,
     /// The `value` hint, 0 to 100: how far a copy or download has got.
@@ -217,6 +219,7 @@ pub struct Incoming {
     pub transient: bool,
     pub resident: bool,
     pub claude_request: bool,
+    pub request_id: String,
     /// The `value` hint, 0 to 100.
     pub progress: Option<u8>,
     pub reply: Option<ReplyLine>,
@@ -482,6 +485,7 @@ impl Store {
             transient: n.transient,
             resident: n.resident,
             claude_request: n.claude_request,
+            request_id: n.request_id,
             urgent,
             progress: n.progress,
             live: true,

@@ -37,6 +37,7 @@ use crate::ipc::compositor;
 use crate::panels::pad as pp;
 use crate::panels::widgets::art;
 use crate::services::casts::{self, Casts};
+use crate::services::claude::bridge::{self, Bridge};
 use crate::services::notifications::{self, Notification};
 use crate::services::recorder::{self, Recorder};
 use crate::services::schedule::face;
@@ -63,6 +64,8 @@ const REPLY_MAX: usize = 2000;
 const LASTS: Duration = Duration::from_secs(1);
 /// How long a pad's A does nothing after its focus moved to another card by itself.
 const SETTLE: Duration = Duration::from_millis(500);
+/// A let go sooner than this on a card that wants it held was a tap.
+const TAP: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -93,11 +96,24 @@ pub enum Message {
     ListClosed,
     /// A on a card: its default action, else it goes.
     PadOpen(u32),
+    /// A on a session's request: its terminal, else its panel. Answers nothing.
+    PadLook(u32),
+    /// A was held on a session's request: the card and the request it showed.
+    PadAllow(u32, String),
     PadClearAll,
     Pad(kit::Input),
     PadTick(Instant),
     PadEvent(kit::Event),
     Gamepad(Arc<crate::services::gamepad::State>),
+    /// The sessions' requests, while the pad list is open.
+    Bridge(Arc<bridge::State>),
+}
+
+/// A went down on a session's request.
+struct Down {
+    card: u32,
+    request: String,
+    at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +153,13 @@ pub struct Notify {
     pub pad: kit::Pad,
     /// When the pad's focus last moved by itself.
     moved: Option<Instant>,
+    bridge: Arc<bridge::State>,
+    down: Option<Down>,
+    /// What was sent, for the tests.
+    #[cfg(test)]
+    sent: Vec<notifications::Command>,
+    #[cfg(test)]
+    allowed: Vec<String>,
 }
 
 /// A request that needs an answer: the `permission` category, or Claude asking whether it may
@@ -148,6 +171,14 @@ pub fn is_permission(n: &Notification) -> bool {
     let s = n.summary.to_lowercase();
     n.app_name.to_lowercase().contains("claude")
         && ["permission", "allow", "approve"].iter().any(|w| s.contains(w))
+}
+
+/// Whether a button says no.
+pub fn refuses(label: &str) -> bool {
+    let label = label.to_lowercase();
+    ["deny", "refuse", "reject", "no", "block"]
+        .iter()
+        .any(|w| label.starts_with(w))
 }
 
 pub fn is_critical(n: &Notification) -> bool {
@@ -455,7 +486,9 @@ impl Notify {
         }
         self.list_open = open;
         let t = self.sync(ctx);
+        self.down = None;
         if !open {
+            self.bridge = Arc::default();
             return t;
         }
         self.list_mapped = true;
@@ -500,6 +533,60 @@ impl Notify {
         cmds
     }
 
+    /// What `input` asks for, and the card of a session's request it was a tap on. A press that is
+    /// let go halfway is neither a tap nor a hold.
+    fn pad_input(&mut self, input: kit::Input, now: Instant) -> (Vec<kit::Cmd>, Option<u32>) {
+        let cmds = self.pad.input(input, now);
+        let cmds = self.meant(cmds, now);
+        match input {
+            kit::Input::Pressed(kit::Button::A) => {
+                self.down = cmds
+                    .contains(&kit::Cmd::A)
+                    .then(|| pad::asked(self))
+                    .flatten()
+                    .map(|(card, request)| Down {
+                        card,
+                        request,
+                        at: now,
+                    });
+            }
+            kit::Input::Released(kit::Button::A) => {
+                let tap = self.down.take_if(|d| now.duration_since(d.at) < TAP);
+                let tap = tap.map(|d| d.card);
+                return (cmds, tap.filter(|c| self.pad.is_focused(&pad::card_id(*c))));
+            }
+            _ => {}
+        }
+        (cmds, None)
+    }
+
+    /// A session's request: its terminal, else the sessions panel.
+    fn look_at(&mut self, id: u32, ctx: &Ctx) -> Task<Message> {
+        self.send(notifications::Command::Invoke {
+            id,
+            action: pad::LOOK.into(),
+            activation_token: None,
+        });
+        self.set_list(false, ctx)
+    }
+
+    /// Allows the request A was held on, through the session service: what goes through a
+    /// notification can be answered by whoever serves them. Only the one that was on the card
+    /// when A went down, and only while it waits.
+    fn allow(&mut self, card: u32, request: String, now: Instant) {
+        let Some(down) = self.down.take() else { return };
+        if now.duration_since(down.at) < kit::HOLD
+            || (down.card, &down.request) != (card, &request)
+            || !self.bridge.requests.iter().any(|r| r.id == request)
+        {
+            return;
+        }
+        #[cfg(test)]
+        self.allowed.push(request);
+        #[cfg(not(test))]
+        Handle::<Bridge>::get().send(bridge::Command::Allow(request));
+    }
+
     /// The pad's commands: Y clears the list, B closes it.
     fn pad_cmds(&self, cmds: Vec<kit::Cmd>) -> Task<Message> {
         pp::handle(&self.pad, cmds, Message::PadEvent, |cmd| match cmd {
@@ -511,9 +598,10 @@ impl Notify {
 
     fn send(&mut self, c: notifications::Command) {
         // a panel's test has no bus to serve
-        if !cfg!(test) {
-            self.handle.get_or_insert_with(Handle::get).send(c);
-        }
+        #[cfg(test)]
+        self.sent.push(c);
+        #[cfg(not(test))]
+        self.handle.get_or_insert_with(Handle::get).send(c);
     }
 
     /// The surface's height: each toast's estimate, the gaps and the "more" line.
@@ -607,13 +695,9 @@ impl Notify {
         let buttons: Vec<&notifications::Action> =
             n.actions.iter().filter(|a| a.identifier != "default").collect();
         for (i, a) in buttons.iter().enumerate() {
-            let lower = a.text.to_lowercase();
             let ink = if let Some(ink) = reminder_ink(&n.app_name, &a.identifier) {
                 ink
-            } else if ["deny", "refuse", "reject", "no", "block"]
-                .iter()
-                .any(|w| lower.starts_with(w))
-            {
+            } else if refuses(&a.text) {
                 Ink::Love
             } else if i == 0 && (permission || critical) {
                 Ink::Gold
@@ -945,15 +1029,25 @@ impl Panel for Notify {
                 if !self.list_open {
                     return Task::none();
                 }
-                let now = Instant::now();
-                let cmds = self.pad.input(input, now);
-                return self.pad_cmds(self.meant(cmds, now));
+                let (cmds, tap) = self.pad_input(input, Instant::now());
+                let t = self.pad_cmds(cmds);
+                return match tap {
+                    Some(card) => Task::batch([t, self.look_at(card, ctx)]),
+                    None => t,
+                };
             }
             Message::PadTick(now) => {
                 let cmds = self.pad.tick(now);
                 return self.pad_cmds(cmds);
             }
             Message::PadEvent(e) => self.pad.apply(e, Instant::now()),
+            Message::PadLook(id) => return self.look_at(id, ctx),
+            Message::PadAllow(card, request) => {
+                if !ctx.locking {
+                    self.allow(card, request, Instant::now());
+                }
+            }
+            Message::Bridge(s) => self.bridge = s,
             Message::PadClearAll => self.send(notifications::Command::DiscardAll),
             Message::Gamepad(_) => {
                 // toasts give way to the pad bar in pad mode, and come back after
@@ -1049,6 +1143,10 @@ impl Panel for Notify {
         }
         if self.list_open {
             subs.push(self.pad.subscription().map(Message::PadTick));
+            // a request's card needs it; this list doesn't start it
+            if Handle::<Bridge>::is_running() {
+                subs.push(services::watch::<Bridge>(ctx).map(Message::Bridge));
+            }
             subs.push(iced::time::every(Duration::from_secs(15)).map(|_| Message::Tick));
         }
         // the ages only move while toasts show

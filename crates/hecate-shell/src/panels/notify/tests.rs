@@ -255,6 +255,146 @@ fn a_card_that_goes_hands_the_pads_focus_to_its_neighbour() {
     assert!(n.pad.is_focused(&pad::card_id(2)), "{:?}", n.pad.focused());
 }
 
+fn action(id: &str) -> notifications::Action {
+    notifications::Action {
+        identifier: id.into(),
+        text: id.into(),
+    }
+}
+
+/// A session's request as its notification comes, and the list with it open.
+fn asking(command: &str) -> (Notification, Notify) {
+    let ask = Notification {
+        category: "permission".into(),
+        body: "says it is harmless".into(),
+        actions: vec![action("deny"), action("look")],
+        claude_request: true,
+        request_id: "r1".into(),
+        ..note(1, 1)
+    };
+    let mut n = Notify {
+        notes: notes(vec![ask.clone(), note(2, 1)]),
+        list_open: true,
+        bridge: pending(&[("r1", command), ("r2", "rm -rf ~")]),
+        ..Default::default()
+    };
+    n.pad.set_focus(Some(pad::card_id(1)));
+    (ask, n)
+}
+
+fn pending(requests: &[(&str, &str)]) -> Arc<bridge::State> {
+    let request = |(id, detail): &(&str, &str)| bridge::Request {
+        id: (*id).into(),
+        detail: (*detail).into(),
+        ..Default::default()
+    };
+    Arc::new(bridge::State {
+        requests: requests.iter().map(request).collect(),
+        ..Default::default()
+    })
+}
+
+fn strip(n: &Notify) -> String {
+    format!("{:?}", pad::actions(n))
+}
+
+const DOWN: kit::Input = kit::Input::Pressed(kit::Button::A);
+const UP: kit::Input = kit::Input::Released(kit::Button::A);
+
+#[test]
+fn a_tap_on_a_request_only_looks_and_a_hold_allows_it() {
+    let ctx = Ctx::new(Default::default());
+    let (ask, mut n) = asking("nix build");
+    assert!(matches!(pad::press(&n, &ask), pad::Press::Look(Some(r)) if r.id == "r1"));
+    assert!(strip(&n).contains("look, hold to allow"), "{}", strip(&n));
+
+    let t0 = Instant::now();
+    assert_eq!(n.pad_input(DOWN, t0).1, None);
+    n.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert_eq!(n.allowed, ["r1"]);
+    // the same press allows nothing more
+    n.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert_eq!(n.allowed, ["r1"]);
+    assert!(
+        n.sent.is_empty(),
+        "nothing goes through the notification: {:?}",
+        n.sent
+    );
+
+    let _ = n.update(Message::PadLook(1), &ctx);
+    assert!(matches!(&n.sent[0], notifications::Command::Invoke { id: 1, action, .. } if action == "look"));
+    assert_eq!(n.allowed, ["r1"]);
+}
+
+#[test]
+fn a_press_let_go_halfway_does_nothing() {
+    let (_, mut n) = asking("nix build");
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    let _ = n.pad_input(DOWN, t0);
+    assert_eq!(n.pad_input(UP, t0 + ms(100)).1, Some(1), "a tap");
+    let _ = n.pad_input(DOWN, t0);
+    assert_eq!(n.pad_input(UP, t0 + ms(600)).1, None, "let go halfway");
+    n.allow(1, "r1".into(), t0 + ms(600));
+    assert!(n.allowed.is_empty());
+    // another card's A is none of this
+    n.pad.set_focus(Some(pad::card_id(2)));
+    let _ = n.pad_input(DOWN, t0);
+    assert_eq!(n.pad_input(UP, t0 + ms(100)).1, None);
+}
+
+/// A program can change its own notification while A is down, or name another request in it.
+#[test]
+fn a_hold_allows_only_what_the_card_showed() {
+    let ctx = Ctx::new(Default::default());
+    let (mut ask, mut n) = asking("nix build");
+    let t0 = Instant::now();
+    let _ = n.pad_input(DOWN, t0);
+    ask.request_id = "r2".into();
+    n.take(notes(vec![ask]), t0);
+    n.allow(1, "r2".into(), t0 + kit::HOLD);
+    assert!(n.allowed.is_empty());
+
+    // answered elsewhere meanwhile
+    let (_, mut n) = asking("nix build");
+    let _ = n.pad_input(DOWN, t0);
+    let _ = n.update(Message::Bridge(pending(&[("r2", "rm -rf ~")])), &ctx);
+    n.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert!(n.allowed.is_empty());
+}
+
+#[test]
+fn a_request_that_is_not_pending_or_not_all_there_can_only_be_looked_at() {
+    let long = "echo one two three\n".repeat(40);
+    let (ask, n) = asking(&long);
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+    assert!(strip(&n).contains("\"look\""), "{}", strip(&n));
+    let (mut ask, n) = asking("nix build");
+    ask.request_id = "made up".into();
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+}
+
+#[test]
+fn another_apps_question_is_answered_by_holding_a() {
+    let mut ask = note(1, 1);
+    ask.category = "permission".into();
+    ask.actions = vec![action("allow")];
+    let mut n = Notify {
+        notes: notes(vec![ask.clone(), note(2, 1)]),
+        ..Default::default()
+    };
+    assert_eq!(pad::press(&n, &ask), pad::Press::Answer(&ask.actions[0]));
+    n.pad.set_focus(Some(pad::card_id(1)));
+    assert!(strip(&n).contains("hold to allow"), "{}", strip(&n));
+    n.pad.set_focus(Some(pad::card_id(2)));
+    assert!(strip(&n).contains("open"), "{}", strip(&n));
+}
+
+#[test]
+fn a_no_is_never_the_gold_button() {
+    assert!(refuses("Deny") && refuses("no") && !refuses("look") && !refuses("allow"));
+}
+
 #[test]
 fn an_a_right_after_the_focus_moved_by_itself_does_nothing() {
     let mut n = Notify {

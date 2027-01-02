@@ -352,6 +352,10 @@ The shell keeps `org.freedesktop.Notifications` for as long as the service runs,
 the name, and the shell takes over when it ends. The history holds the newest 500; what is on screen
 or waits for an answer is never dropped.
 
+With a gamepad, a tap of A never answers a permission request in the list. On a session's request it
+looks; A held for a second allows it through the session service, never through the notification, and
+only when the card shows the whole command. On another app's question A held gives its first answer.
+
 `services/notifications` keeps the list, `rules.rs` decides. Settings › notifications writes the
 `notifications` section of the shell's config:
 

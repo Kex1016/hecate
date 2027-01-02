@@ -1,11 +1,16 @@
 //! The notification list in pad mode (the "session and notifications" board): newest first, one
-//! card per notification, A opens it (runs its default action; a permission request's first
-//! answer), X dismisses it, Y clears them all, B closes. In pad mode the toasts give way to the
-//! pad bar, which shows a new notification for 4 s instead of the clock; this list is where they
-//! wait. It opens from the square menu's bell cell (`shortcut trigger notificationsToggle`).
+//! card per notification, A opens it (runs its default action), X dismisses it, Y clears them all,
+//! B closes. In pad mode the toasts give way to the pad bar, which shows a new notification for 4 s
+//! instead of the clock; this list is where they wait. It opens from the square menu's bell cell
+//! (`shortcut trigger notificationsToggle`).
+//!
+//! A tap never answers a permission request. On a session's request it looks (the terminal, else
+//! the sessions panel), and A held for a second allows it, once the card shows the whole command.
+//! On another app's, A held gives its first answer.
 
 use haiiro_iced::iced;
-use haiiro_iced::pad::{self, Actions, Look};
+use haiiro_iced::pad::{self, Actions, Look, RingInk};
+use haiiro_iced::shell::code_block;
 use haiiro_iced::tokens::Ink;
 use haiiro_iced::{Pixelate, scroll};
 use iced::widget::{Column, Space, column, container, row};
@@ -13,9 +18,11 @@ use iced::{Alignment, Element, Length, Padding};
 
 use super::{Message, Notify, age, clip_body, is_critical, is_permission, plain};
 use crate::core::panel::Ctx;
+use crate::panels::claude::{format, sessions::code_lines};
 use crate::panels::common;
 use crate::panels::pad as pp;
-use crate::services::notifications::Notification;
+use crate::services::claude::bridge::Request;
+use crate::services::notifications::{Action, Notification};
 
 pub const WIDTH: f32 = 860.;
 /// How many cells of a card's text fit a line: the window less its frame and padding, the 44px of
@@ -34,25 +41,112 @@ pub fn listed(n: &Notify) -> Vec<&Notification> {
     v
 }
 
-/// What A does on a card: a permission request's first answer, else the default action, else
-/// nothing (the card just goes, as a click on a toast does).
-pub fn on_a(n: &Notification) -> Message {
-    if is_permission(n)
-        && let Some(a) = n.actions.iter().find(|a| a.identifier != "default")
-    {
-        return Message::Invoke(n.id, a.identifier.clone());
+/// The action of a session's request that only shows it.
+pub const LOOK: &str = "look";
+/// Cells of a request's command across its card.
+const COMMAND_CELLS: usize = 80;
+/// About how many characters of it are shown, as in the sessions panel.
+const COMMAND_CHARS: usize = 600;
+
+/// What A does on a card.
+#[derive(Debug, PartialEq)]
+pub enum Press<'a> {
+    /// The default action; without one the card just goes, as a click on a toast does.
+    Open,
+    /// A session's request: a tap looks. Held, it allows this one, if all of it is on the card.
+    Look(Option<&'a Request>),
+    /// Another app's question: held, its first answer.
+    Answer(&'a Action),
+}
+
+/// The pending request a card is about. The card shows this and none of the notification's own
+/// words, which any program could have written.
+fn request<'a>(n: &'a Notify, note: &Notification) -> Option<&'a Request> {
+    n.bridge
+        .requests
+        .iter()
+        .find(|r| !note.request_id.is_empty() && r.id == note.request_id)
+}
+
+/// The lines of a request's command and how many are left out, as the sessions panel has them.
+fn command(r: &Request) -> (Vec<String>, usize) {
+    let source = [&r.detail, &r.subject, &r.tool]
+        .into_iter()
+        .find(|x| !x.is_empty())
+        .map_or("", String::as_str);
+    format::shown(source, COMMAND_CHARS, COMMAND_CELLS)
+}
+
+pub fn press<'a>(n: &'a Notify, note: &'a Notification) -> Press<'a> {
+    if !is_permission(note) {
+        return Press::Open;
     }
-    Message::PadOpen(n.id)
+    if !note.request_id.is_empty() {
+        return if note.actions.iter().any(|a| a.identifier == LOOK) {
+            Press::Look(request(n, note).filter(|r| command(r).1 == 0))
+        } else {
+            Press::Open
+        };
+    }
+    note.actions
+        .iter()
+        .find(|a| a.identifier != "default")
+        .map_or(Press::Open, Press::Answer)
+}
+
+/// What the strip and the card say A does.
+fn words(press: &Press<'_>) -> String {
+    match press {
+        Press::Open => "open".into(),
+        Press::Look(None) => "look".into(),
+        Press::Look(Some(_)) => "look, hold to allow".into(),
+        Press::Answer(a) => format!("hold to {}", a.text.to_lowercase()),
+    }
+}
+
+fn focused(n: &Notify) -> Option<&Notification> {
+    n.notes.list.iter().find(|x| n.pad.is_focused(&card_id(x.id)))
+}
+
+/// The focused card and the request that holding A on it allows.
+pub fn asked(n: &Notify) -> Option<(u32, String)> {
+    let note = focused(n)?;
+    match press(n, note) {
+        Press::Look(Some(r)) => Some((note.id, r.id.clone())),
+        _ => None,
+    }
 }
 
 pub fn actions(n: &Notify) -> Actions {
     if n.notes.list.is_empty() {
         return Actions::new().b("back");
     }
-    Actions::new().a("open").x("dismiss").y("clear all").b("back")
+    let a = focused(n).map_or_else(|| "open".into(), |note| words(&press(n, note)));
+    Actions::new().a(a).x("dismiss").y("clear all").b("back")
+}
+
+/// A session's request, in the service's words.
+fn request_lines<'a>(r: &Request) -> Column<'a, Message> {
+    let verb = if r.verb.is_empty() { "use" } else { &r.verb };
+    let intro = format!("{} wants to {verb}:", format::repo(&r.dir, &r.cwd));
+    let (lines, more) = command(r);
+    let mut col = Column::new()
+        .spacing(10.)
+        .push(haiiro_iced::body(intro).size(pp::MD).wrap().width(Length::Fill))
+        .push(code_block(code_lines(lines)));
+    if more > 0 {
+        let more = format!(
+            "{}: answer in the terminal to see all of it",
+            format::more_lines(more)
+        );
+        col = col.push(haiiro_iced::body(more).ink(Ink::Gold).wrap().width(Length::Fill));
+    }
+    col
 }
 
 fn card<'a>(n: &'a Notify, note: &'a Notification) -> Element<'a, Message> {
+    let press = press(n, note);
+    let hold = matches!(press, Press::Look(Some(_)) | Press::Answer(_));
     let title_ink = if is_critical(note) {
         Ink::Love
     } else if is_permission(note) {
@@ -87,20 +181,33 @@ fn card<'a>(n: &'a Notify, note: &'a Notification) -> Element<'a, Message> {
         (true, false) => clip_body(&body, BODY_COLS, 0),
         (true, true) => String::new(),
     };
-    if !line.is_empty() {
+    if let Some(r) = request(n, note) {
+        col = col.push(request_lines(r));
+    } else if !line.is_empty() {
         col = col.push(haiiro_iced::body(line).size(pp::MD).wrap().width(Length::Fill));
     }
     if n.pad.is_focused(&card_id(note.id)) {
-        let verb = if is_permission(note) {
-            note.actions
-                .iter()
-                .find(|a| a.identifier != "default")
-                .map_or("open".to_owned(), |a| a.text.to_lowercase())
-        } else {
-            "open".to_owned()
-        };
-        col = col.push(haiiro_iced::body(format!("A {verb} · X dismiss")).ink(Ink::Muted));
+        let says = haiiro_iced::body(format!("A {} · X dismiss", words(&press))).ink(Ink::Muted);
+        let id = card_id(note.id);
+        let ring = hold.then(|| {
+            pad::hold_ring(
+                n.pad.hold_progress(&id).unwrap_or(0.),
+                RingInk::Reboot,
+                n.pad.hold_done(&id),
+            )
+        });
+        col = col.push(
+            row![says, Space::new().width(Length::Fill)]
+                .push(ring)
+                .align_y(Alignment::Center),
+        );
     }
+    let on_a = match press {
+        Press::Open => Message::PadOpen(note.id),
+        Press::Look(None) => Message::PadLook(note.id),
+        Press::Look(Some(r)) => Message::PadAllow(note.id, r.id.clone()),
+        Press::Answer(a) => Message::Invoke(note.id, a.identifier.clone()),
+    };
     n.pad
         .item(
             card_id(note.id),
@@ -118,7 +225,8 @@ fn card<'a>(n: &'a Notify, note: &'a Notification) -> Element<'a, Message> {
                 }),
         )
         .look(Look::Tile)
-        .on_a(on_a(note))
+        .hold(hold)
+        .on_a(on_a)
         .on_x(Message::Discard(note.id))
         .into()
 }
@@ -173,7 +281,6 @@ pub fn view<'a>(n: &'a Notify, ctx: &'a Ctx) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::notifications::Action;
 
     fn note(id: u32, time: i64, category: &str) -> Notification {
         Notification {
@@ -212,22 +319,5 @@ mod tests {
         };
         let ids: Vec<u32> = listed(&n).iter().map(|x| x.id).collect();
         assert_eq!(ids, [3, 2, 1]);
-    }
-
-    #[test]
-    fn a_answers_a_permission_with_its_first_choice() {
-        let mut p = note(4, 0, "permission");
-        p.actions = vec![
-            Action {
-                identifier: "default".into(),
-                text: "".into(),
-            },
-            Action {
-                identifier: "allow".into(),
-                text: "Allow".into(),
-            },
-        ];
-        assert!(matches!(on_a(&p), Message::Invoke(4, ref a) if a == "allow"));
-        assert!(matches!(on_a(&note(5, 0, "")), Message::PadOpen(5)));
     }
 }

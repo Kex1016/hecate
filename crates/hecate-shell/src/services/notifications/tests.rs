@@ -792,6 +792,19 @@ fn incoming_from_hints(hints: &HashMap<String, OwnedValue>) -> Incoming {
     )
 }
 
+/// The pad's list finds the request itself by this, in the session service.
+#[test]
+fn a_sessions_request_keeps_its_id() {
+    let hints = HashMap::from([(
+        "x-hecate-claude-request".to_owned(),
+        OwnedValue::try_from(Value::from("r1")).unwrap(),
+    )]);
+    let mut s = Store::new(vec![]);
+    let id = s.notify(incoming_from_hints(&hints), 0);
+    let n = s.get(id).unwrap();
+    assert!(n.claude_request && n.request_id == "r1");
+}
+
 #[test]
 fn a_progress_bar_counts_once_when_it_is_done() {
     let mut s = with(serde_json::json!({ "sound": { "enable": true } }));

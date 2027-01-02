@@ -803,6 +803,7 @@ pub(crate) fn incoming(
         transient: b("transient"),
         resident: b("resident"),
         claude_request: hints.contains_key("x-hecate-claude-request"),
+        request_id: word(s("x-hecate-claude-request").unwrap_or_default()),
         progress: hints.get("value").and_then(|v| progress_value(v)),
         expire_timeout: -1,
     }
