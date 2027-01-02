@@ -239,20 +239,37 @@ pub fn free_space(path: &str) -> Option<u64> {
     }
 }
 
-/// The log of one `apply`, trimmed to its last 400 lines.
+/// The log of one `apply`, trimmed to its last 400 lines. What is said once (how far it is, how
+/// many derivations there are) is kept apart: a long build pushes it out.
 #[derive(Debug, Clone, Default)]
 pub struct Log {
     pub lines: Vec<String>,
     /// The last `==> ` line, which names what it is doing.
     pub status: String,
+    building: bool,
+    rebuilt: bool,
+    /// Of the last "these 12 derivations will be built", and how many began since.
+    total: usize,
+    begun: usize,
 }
 
 const LIMIT: usize = 400;
+/// The most of a line that is kept.
+const LONGEST: usize = 400;
 
 impl Log {
-    pub fn push(&mut self, line: String) {
+    pub fn push(&mut self, line: &str) {
+        // builders and packages write this
+        let line = text::plain(line, LONGEST);
         if let Some(s) = line.strip_prefix("==> ") {
             self.status = s.to_owned();
+            self.building |= s.starts_with("Rebuilding");
+            self.rebuilt |= s.starts_with("Rebuild completed");
+        }
+        if let Some(n) = derivations(&line) {
+            (self.total, self.begun) = (n, 0);
+        } else if line.starts_with("building '") {
+            self.begun += 1;
         }
         self.lines.push(line);
         if self.lines.len() > LIMIT {
@@ -261,34 +278,19 @@ impl Log {
     }
 
     pub fn build_started(&self) -> bool {
-        self.lines.iter().any(|l| l.starts_with("==> Rebuilding"))
+        self.building
     }
 
     pub fn rebuild_done(&self) -> bool {
-        self.lines.iter().any(|l| l.starts_with("==> Rebuild completed"))
+        self.rebuilt
     }
 
-    /// From "these 12 derivations will be built".
     pub fn drv_total(&self) -> usize {
-        self.lines
-            .iter()
-            .find_map(|l| {
-                let rest = l.strip_prefix("these ")?;
-                let (n, tail) = rest.split_once(' ')?;
-                let tail = tail.strip_prefix("derivation")?;
-                tail.trim_start_matches('s')
-                    .trim_start()
-                    .starts_with("will be built")
-                    .then(|| n.parse().ok())?
-            })
-            .unwrap_or(0)
+        self.total
     }
 
     pub fn drv_done(&self) -> usize {
-        if self.drv_total() == 0 {
-            return 0;
-        }
-        self.lines.iter().filter(|l| l.starts_with("building '")).count()
+        self.begun.min(self.total)
     }
 
     /// sudo refused the password.
@@ -313,6 +315,16 @@ impl Log {
             }
         })
     }
+}
+
+/// The number in "these 12 derivations will be built".
+fn derivations(line: &str) -> Option<usize> {
+    let (n, tail) = line.strip_prefix("these ")?.split_once(' ')?;
+    let tail = tail
+        .strip_prefix("derivation")?
+        .trim_start_matches('s')
+        .trim_start();
+    tail.starts_with("will be built").then(|| n.parse().ok())?
 }
 
 #[cfg(test)]
@@ -358,29 +370,29 @@ mod tests {
             "building '/nix/store/a.drv'...",
             "building '/nix/store/b.drv'...",
         ] {
-            log.push(l.to_owned());
+            log.push(l);
         }
         assert!(log.build_started() && !log.rebuild_done());
         assert_eq!((log.drv_total(), log.drv_done()), (3, 2));
         assert_eq!(log.status, "Rebuilding the system");
-        log.push("this derivation will be built:".into());
-        log.push("==> Rebuild completed".into());
+        log.push("this derivation will be built:");
+        log.push("==> Rebuild completed");
         assert!(log.rebuild_done());
         let mut one = Log::default();
-        one.push("these 1 derivation will be built:".into());
+        one.push("these 1 derivation will be built:");
         assert_eq!(one.drv_total(), 1);
     }
 
     #[test]
     fn spots_a_wrong_password_and_the_error() {
         let mut log = Log::default();
-        log.push("Sorry, try again.".into());
+        log.push("Sorry, try again.");
         assert!(log.wrong_password());
         let mut log = Log::default();
-        log.push("!!! the build broke".into());
-        log.push("error: builder failed".into());
+        log.push("!!! the build broke");
+        log.push("error: builder failed");
         assert_eq!(log.error().as_deref(), Some("error: builder failed"));
-        log.push("!!! disk full".into());
+        log.push("!!! disk full");
         assert_eq!(log.error().as_deref(), Some("disk full"));
     }
 
@@ -388,8 +400,30 @@ mod tests {
     fn the_log_keeps_its_last_400_lines() {
         let mut log = Log::default();
         for i in 0..450 {
-            log.push(format!("line {i}"));
+            log.push(&format!("line {i}"));
         }
         assert_eq!((log.lines.len(), log.lines[0].as_str()), (400, "line 50"));
+    }
+
+    /// The count comes once, before thousands of lines.
+    #[test]
+    fn a_long_build_keeps_its_count_and_its_stage() {
+        let mut log = Log::default();
+        log.push("==> Rebuilding the system");
+        log.push("these 900 derivations will be built:");
+        for i in 0..800 {
+            log.push(&format!("building '/nix/store/{i}.drv'..."));
+            log.push("a line");
+        }
+        assert!(log.build_started());
+        assert_eq!((log.drv_total(), log.drv_done()), (900, 800));
+    }
+
+    #[test]
+    fn what_a_builder_prints_is_made_safe_to_draw() {
+        let mut log = Log::default();
+        log.push(&format!("!!! a\u{202e}b\u{1b}c {}", "x".repeat(5000)));
+        assert!(log.lines[0].starts_with("!!! abc x") && log.lines[0].chars().count() == LONGEST);
+        assert!(!log.error().unwrap().contains('\u{202e}'));
     }
 }

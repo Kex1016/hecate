@@ -184,3 +184,32 @@ fn a_notes_own_dismiss_tells_the_app_and_takes_the_note_away() {
         ] if action == "dismiss" && ids == &[7]
     ));
 }
+
+/// The engine sorts the alarms by time, so an alarm's row changes when another is saved.
+#[test]
+fn the_selected_alarm_stays_selected_when_the_rows_move() {
+    use super::alarm::{Alarms, Message};
+    use crate::services::schedule::{State, alarms::Alarm};
+    let state = |ids: &[u64]| {
+        let alarms = ids
+            .iter()
+            .map(|id| Alarm {
+                id: *id,
+                ..Alarm::default()
+            })
+            .collect();
+        Message::State(std::sync::Arc::new(State {
+            alarms,
+            ..State::default()
+        }))
+    };
+    let config = crate::config::Config::default();
+    let mut list = Alarms::default();
+    list.update(state(&[7, 9]), &config);
+    list.update(Message::Select(1), &config);
+    list.update(state(&[6, 7, 9]), &config);
+    assert_eq!(list.state.alarms[list.at].id, 9);
+    // deleted: the row that is there now
+    list.update(state(&[6, 7]), &config);
+    assert_eq!(list.at, 1);
+}

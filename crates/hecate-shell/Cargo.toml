@@ -59,6 +59,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 md5 = "0.7"
 # launcher (N7): the web search URL, encoded as encodeURIComponent did
 percent-encoding = "2"
+# the launcher's calculator starts no program and writes no file
+landlock = "0.4"
 # portal: which site an address goes to, read as browsers do
 url = "2"
 # who uses the microphone and the camera (E2): PipeWire's graph, linked through hecate-lens already

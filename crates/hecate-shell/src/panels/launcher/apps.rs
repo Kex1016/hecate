@@ -156,7 +156,7 @@ pub fn load_all(dirs: &[PathBuf]) -> Vec<App> {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&file) else {
+            let Some(text) = read_entry(&file) else {
                 continue;
             };
             if let Some(app) = parse(&id, &text, &lang, &file) {
@@ -166,6 +166,28 @@ pub fn load_all(dirs: &[PathBuf]) -> Vec<App> {
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
+}
+
+/// The most of a desktop entry that is read; one with every language is a few tens of kilobytes.
+const MOST_ENTRY: u64 = 1024 * 1024;
+
+/// A desktop entry's text. `None` for anything but a file of a sensible size: a pipe would be
+/// waited on for ever.
+fn read_entry(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MOST_ENTRY {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MOST_ENTRY).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
@@ -697,8 +719,66 @@ mod tests {
     }
 
     #[test]
+    fn a_pipe_or_an_endless_entry_is_no_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apps = tmp.path().join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let text = "[Desktop Entry]\nType=Application\nName=Fine\nExec=fine\n";
+        std::fs::write(apps.join("fine.desktop"), text).unwrap();
+        let big = std::fs::File::create(apps.join("big.desktop")).unwrap();
+        big.set_len(1 << 40).unwrap();
+        let pipe = std::ffi::CString::new(apps.join("pipe.desktop").to_str().unwrap()).unwrap();
+        // SAFETY: a path of our own.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let dirs = [tmp.path().to_owned()];
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(load_all(&dirs)));
+        let all = heard
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("no waiting");
+        assert_eq!(all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Fine"]);
+    }
+
+    #[test]
     fn quoting_for_bash() {
         assert_eq!(quote("it's"), r"'it'\''s'");
+    }
+
+    /// The wrapper's variable counts for [`launch`] itself. It is the process's, so the test runs
+    /// itself once more with it set.
+    #[test]
+    fn a_launched_app_gets_the_path_the_wrapper_kept() {
+        const NAME: &str = "panels::launcher::apps::tests::a_launched_app_gets_the_path_the_wrapper_kept";
+        const OUT: &str = "HECATE_TEST_LAUNCH_OUT";
+        if let Some(out) = std::env::var_os(OUT) {
+            let script = "echo \"$PATH\" > \"$1\"";
+            let sh = find("sh").unwrap().display().to_string();
+            let out = PathBuf::from(out).display().to_string();
+            let pid = launch(
+                &[sh, "-c".into(), script.into(), "sh".into(), out.clone()],
+                "sh",
+                None,
+            );
+            assert!(pid.is_some());
+            for _ in 0..500 {
+                if std::fs::read_to_string(&out).is_ok_and(|s| s.ends_with('\n')) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("it never ran");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let again = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(OUT, &out)
+            .env(USER_PATH, "/the/users/own")
+            .env_remove("XDG_RUNTIME_DIR")
+            .output()
+            .unwrap();
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "/the/users/own\n");
     }
 
     #[test]
