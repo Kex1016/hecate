@@ -3964,7 +3964,6 @@ name = "hecate-seance"
 version = "1.0.0"
 dependencies = [
  "futures",
- "gix",
  "haiiro-iced",
  "hecate-ipc",
  "hecate-keys",
