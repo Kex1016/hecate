@@ -440,7 +440,13 @@ pub fn with_wider_fonts() -> bool {
         let ids = db.load_font_source(Source::File(unifont.clone()));
         let face = db.face(ids[0]).unwrap().clone();
         db.remove_face(ids[0]);
-        for name in ["Noto Sans", "DejaVu Sans", "Noto Sans CJK JP"] {
+        for name in [
+            "Noto Sans",
+            "DejaVu Sans",
+            "Noto Sans CJK JP",
+            "Noto Sans Arabic",
+            "Noto Sans Devanagari",
+        ] {
             for weight in [Weight::NORMAL, Weight::BOLD] {
                 for style in [Style::Normal, Style::Italic] {
                     let mut face = face.clone();

@@ -19,7 +19,9 @@
 //! DejaVu Sans and others first, and only fonts of the style and weight asked for, where Unifont
 //! has one upright, regular face. So [`load`] gives it our order (`OnTheGrid`) and lists Unifont
 //! under bold and italic as well. The letters stay upright and regular there; nothing is slanted
-//! or thickened. This holds for every text iced lays out, with or without the kit's own widgets.
+//! or thickened. Scripts whose letters join, such as Arabic and Hindi, come from Noto's fonts for
+//! them, as Unifont can't join letters. This holds for every text iced lays out, with or without
+//! the kit's own widgets.
 
 use std::{
     fs, mem,
@@ -34,6 +36,7 @@ use iced::advanced::graphics::text::cosmic_text::{
 };
 use iced::advanced::graphics::text::font_system;
 use iced::font::{Family, Style, Weight};
+use unicode_script::Script;
 
 /// The mono face's family name: everything is set in it.
 pub const MONO_FAMILY: &str = "Cantrip";
@@ -165,6 +168,33 @@ pub fn files() -> Found {
     }
 }
 
+/// The scripts whose letters join, move or stack. Unifont has the letters, but not the rules for
+/// that, so they come from the engine's own list (Noto Sans Arabic and so on), off the grid, and
+/// from Unifont only where the system has none of those.
+const JOINED: [Script; 21] = [
+    Script::Arabic,
+    Script::Syriac,
+    Script::Mongolian,
+    Script::Adlam,
+    Script::Devanagari,
+    Script::Bengali,
+    Script::Gurmukhi,
+    Script::Gujarati,
+    Script::Oriya,
+    Script::Tamil,
+    Script::Telugu,
+    Script::Kannada,
+    Script::Malayalam,
+    Script::Sinhala,
+    Script::Grantha,
+    Script::Chakma,
+    Script::Tibetan,
+    Script::Khmer,
+    Script::Myanmar,
+    Script::Javanese,
+    Script::Tai_Tham,
+];
+
 /// Where the text engine looks for a letter the asked font lacks: Unifont before any other font.
 /// Emoji above the first plane keep their colours where a colour font is installed, so Unifont
 /// Upper comes after it. Then the engine's own list, then every other font.
@@ -187,23 +217,28 @@ impl Fallback for OnTheGrid {
         PlatformFallback.forbidden_fallback()
     }
 
-    /// None: these come before the common ones, and would put a font per script before Unifont.
-    fn script_fallback(&self, _: unicode_script::Script, _: &str) -> &[&'static str] {
-        &[]
+    /// These come before the common ones, so only the scripts Unifont can't write have any.
+    fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
+        if JOINED.contains(&script) {
+            PlatformFallback.script_fallback(script, locale)
+        } else {
+            &[]
+        }
     }
 }
 
-/// Lists the faces of Unifont and of the emoji font under each other style and weight the kit
+/// Lists the faces of Unifont, of the emoji font and of the fonts for [`JOINED`] under each other style and weight the kit
 /// writes in, as the engine only
 /// takes a letter from a font of the style and weight asked for.
 fn under_every_cut(db: &mut Database) {
+    let mut names = vec![EMOJI, FALLBACK[0], FALLBACK[1]];
+    for script in JOINED {
+        names.extend(PlatformFallback.script_fallback(script, ""));
+    }
     let faces: Vec<_> = db
         .faces()
-        .filter(|f| {
-            f.families
-                .iter()
-                .any(|(name, _)| name == EMOJI || FALLBACK.contains(&name.as_str()))
-        })
+        .filter(|f| f.families.iter().any(|(name, _)| names.contains(&name.as_str())))
+        .filter(|f| f.weight == FaceWeight::NORMAL && f.style == FaceStyle::Normal)
         .cloned()
         .collect();
     for (weight, style) in [
@@ -335,7 +370,7 @@ mod tests {
     }
 
     /// Letters Cantrip doesn't have, with the cells each takes.
-    const ELSEWHERE: [(&str, usize); 16] = [
+    const ELSEWHERE: [(&str, usize); 15] = [
         ("Ж", 1),
         ("я", 1),
         ("λ", 1),
@@ -346,7 +381,6 @@ mod tests {
         ("√", 1),
         ("∞", 1),
         ("№", 1),
-        ("ع", 1),
         ("א", 1),
         ("⠿", 1),
         ("日", 2),
@@ -419,6 +453,53 @@ mod tests {
                     "{letter} in {font:?}"
                 );
                 cell += crate::text::cells(&letter);
+            }
+        }
+    }
+
+    /// Unifont has the letters of Arabic and Hindi, but not how they join.
+    #[test]
+    fn scripts_that_join_come_from_their_own_fonts() {
+        if !with_wider_fonts() {
+            return;
+        }
+        for font in CUTS {
+            for (text, family) in [
+                ("السلام عليكم", "Noto Sans Arabic"),
+                ("नमस्ते दुनिया", "Noto Sans Devanagari"),
+            ] {
+                for glyph in glyphs(text, font, 16.) {
+                    // the space is Cantrip's
+                    assert!(
+                        [family, MONO_FAMILY].contains(&glyph.family.as_str()),
+                        "{text} in {font:?}: {glyph:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Fonts such as Noto Sans Arabic are one file without bold or italic faces of their own.
+    #[test]
+    fn fonts_for_other_scripts_are_listed_under_every_cut() {
+        use iced::advanced::graphics::text::cosmic_text::fontdb::{Language, Source};
+        let found = files();
+        let Some(file) = found.files.iter().find(|f| f.ends_with("Unifont.otf")) else {
+            return;
+        };
+        let mut db = Database::new();
+        let id = db.load_font_source(Source::File(file.clone()))[0];
+        let mut face = db.face(id).unwrap().clone();
+        face.families = vec![("Noto Sans Arabic".into(), Language::English_UnitedStates)];
+        db.remove_face(id);
+        db.push_face_info(face);
+        under_every_cut(&mut db);
+        for weight in [FaceWeight::NORMAL, FaceWeight::BOLD] {
+            for style in [FaceStyle::Normal, FaceStyle::Italic] {
+                assert!(
+                    db.faces().any(|f| f.weight == weight && f.style == style),
+                    "{weight:?} {style:?}"
+                );
             }
         }
     }
