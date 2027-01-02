@@ -245,6 +245,11 @@ show_when_locked = true        # keep drawing it under the lock screen (no input
                                # with no lock screen, the lock shows the blobs or black
 
 [[layer_rules]]
+match = { namespace = "^hecate-shell:polkit$" }
+no_input_method = true         # what is typed here never goes through an input method: for
+                               # password prompts
+
+[[layer_rules]]
 match = { namespace = "^hecate-shell:share$" }
 no_capture = true              # leave it out of screenshots and shared screens (its own live
                                # previews would show the picker). Still in the picture of a

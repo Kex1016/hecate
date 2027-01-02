@@ -38,10 +38,12 @@ fn lock(f: &mut Fixture) -> ClientId {
 
 /// A second client maps an exclusive-keyboard overlay, the way the polkit dialog does.
 fn polkit(f: &mut Fixture) -> (ClientId, WlSurface) {
+    exclusive_overlay(f, "hecate-shell:polkit")
+}
+
+fn exclusive_overlay(f: &mut Fixture, namespace: &str) -> (ClientId, WlSurface) {
     let id = f.add_client();
-    let layer = f
-        .client(id)
-        .create_layer(None, Layer::Overlay, "hecate-shell:polkit");
+    let layer = f.client(id).create_layer(None, Layer::Overlay, namespace);
     let surface = layer.surface.clone();
     layer.set_configure_props(LayerConfigureProps {
         size: Some((600, 400)),
@@ -918,6 +920,83 @@ fn an_input_method_that_let_go_under_the_lock_is_not_given_the_keys_after_it() {
     assert_eq!(key_events(&mut f, app, &window), 2, "the window has them");
 
     let _grab = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 1);
+    assert_eq!(input_method_keys(&mut f, im), 2);
+}
+
+/// An app under the rule the shell has for its password dialog.
+fn app_with_the_dialog_rule() -> (Fixture, ClientId, WlSurface) {
+    let mut f = Fixture::with_toml(
+        "[[layer_rules]]\nmatch = { namespace = \"^hecate-shell:polkit$\" }\nno_input_method = true\n",
+    );
+    f.add_output("headless-1", (1920, 1080));
+    let app = f.add_client();
+    let window = f.map_window(app, (400, 300), RED, Some("app"));
+    (f, app, window)
+}
+
+#[test]
+fn an_input_method_gets_no_keys_of_a_no_input_method_layer() {
+    let (mut f, app, window) = app_with_the_dialog_rule();
+    let (polkit, dialog) = polkit(&mut f);
+    let (im, method) = input_method(&mut f);
+    // Asked for again before each key: no better.
+    for _ in 0..2 {
+        let _grab = input_method_grab(&mut f, im, &method);
+        type_keys(&mut f, 2);
+        f.double_roundtrip(polkit);
+        assert_eq!(input_method_keys(&mut f, im), 0);
+        assert_eq!(key_events(&mut f, polkit, &dialog), 4, "the dialog has them all");
+    }
+
+    f.kill_client(polkit);
+    f.double_roundtrip(app);
+    assert!(has_keyboard(&mut f, app, &window));
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    assert_eq!(
+        input_method_keys(&mut f, im),
+        4,
+        "it works again in the next field"
+    );
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+/// A lock that comes and goes over the dialog doesn't hand its keys to the input method.
+#[test]
+fn a_no_input_method_layer_keeps_its_keys_after_an_unlock() {
+    let (mut f, _app, _window) = app_with_the_dialog_rule();
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    let (polkit, dialog) = polkit(&mut f);
+    let locker = lock(&mut f);
+    type_keys(&mut f, 1);
+    unlock(&mut f, locker);
+    f.double_roundtrip(polkit);
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+    type_keys(&mut f, 2);
+    f.double_roundtrip(polkit);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, polkit, &dialog), 4);
+}
+
+/// The launcher is an exclusive layer too: an input method with one lasting grab types there,
+/// and still in the window after it.
+#[test]
+fn an_input_method_keeps_its_grab_in_other_exclusive_layers() {
+    let (mut f, app, window) = app_with_the_dialog_rule();
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    let (launcher, field) = exclusive_overlay(&mut f, "hecate-shell:launcher");
+    assert!(has_keyboard(&mut f, launcher, &field));
+    type_keys(&mut f, 2);
+    assert_eq!(input_method_keys(&mut f, im), 4);
+    f.double_roundtrip(launcher);
+    assert_eq!(key_events(&mut f, launcher, &field), 0);
+
+    f.kill_client(launcher);
+    f.double_roundtrip(app);
+    assert!(has_keyboard(&mut f, app, &window));
     type_keys(&mut f, 1);
     assert_eq!(input_method_keys(&mut f, im), 2);
 }

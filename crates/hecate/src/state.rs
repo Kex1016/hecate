@@ -241,7 +241,8 @@ pub struct Hecate {
     /// Keys pressed while the session was locked or an exclusive layer had the keyboard: their
     /// releases stay out of the key stream too.
     pub private_keys: Vec<u32>,
-    /// The input method's keyboard grab, taken off it while the session is locked.
+    /// The input method's keyboard grab, taken off it while the session is locked or
+    /// a `no_input_method` layer has the keyboard.
     pub paused_input_method: Option<smithay::wayland::input_method::InputMethodKeyboardGrab>,
     /// Touch points down at a client, where they are now: the lock cancels them.
     pub touch_points: Vec<(smithay::backend::input::TouchSlot, Point<f64, Logical>)>,
