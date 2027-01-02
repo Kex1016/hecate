@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use zbus::interface;
@@ -121,7 +122,7 @@ where
 struct FakeDevice {
     name: String,
     connected: bool,
-    paired: bool,
+    paired: AtomicBool,
     trusted: bool,
     /// Pair fails like a device that wants a passkey (with no agent), or asks the agent for
     /// one (123456).
@@ -158,7 +159,7 @@ impl FakeDevice {
     }
     #[zbus(property)]
     fn paired(&self) -> bool {
-        self.paired
+        self.paired.load(Ordering::SeqCst)
     }
     #[zbus(property)]
     fn trusted(&self) -> bool {
@@ -174,8 +175,9 @@ impl FakeDevice {
         self.connected = true;
         let _ = self.connected_changed(&e).await;
     }
+    // shared, or nothing else of the device answers meanwhile
     async fn pair(
-        &mut self,
+        &self,
         #[zbus(signal_emitter)] e: SignalEmitter<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] h: zbus::message::Header<'_>,
@@ -197,7 +199,7 @@ impl FakeDevice {
         {
             return Err(zbus::fdo::Error::Failed("Authentication Rejected".into()));
         }
-        self.paired = true;
+        self.paired.store(true, Ordering::SeqCst);
         let _ = self.paired_changed(&e).await;
         Ok(())
     }
@@ -259,7 +261,7 @@ async fn follows_bluez() {
         FakeDevice {
             name: "Headset".into(),
             connected: false,
-            paired: true,
+            paired: true.into(),
             trusted: false,
             needs_pin: false,
             confirm: false,
@@ -326,7 +328,7 @@ async fn follows_bluez() {
         FakeDevice {
             name: "Keyboard".into(),
             connected: false,
-            paired: false,
+            paired: false.into(),
             trusted: false,
             needs_pin: true,
             confirm: false,
@@ -376,7 +378,7 @@ async fn follows_bluez() {
         FakeDevice {
             name: "DualSense".into(),
             connected: false,
-            paired: false,
+            paired: false.into(),
             trusted: false,
             needs_pin: false,
             confirm: true,
@@ -394,12 +396,26 @@ async fn follows_bluez() {
         })
         .await
         .expect("asked to compare");
+    // a Connect that fails meanwhile is not the end of the pairing
+    h.send(Command::Disconnect(pad.into()));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        h.state().pairing.as_ref().map(|q| q.serial),
+        s.pairing.as_ref().map(|q| q.serial),
+        "still asking"
+    );
     h.send(Command::PairingReply {
         serial: s.pairing.as_ref().unwrap().serial,
         reply: Reply::Reject,
     });
-    let s = h.wait_for(t, |s| s.error.is_some()).await.expect("pair refused");
-    assert!(s.error.as_ref().unwrap().1.contains("Authentication Rejected"));
+    let s = h
+        .wait_for(t, |s| {
+            s.error
+                .as_ref()
+                .is_some_and(|e| e.1.contains("Authentication Rejected"))
+        })
+        .await
+        .expect("pair refused");
     assert!(!s.device(pad).unwrap().paired && s.pairing.is_none());
 
     // A pairing the device starts while the adapter is closed: refused without a dialog.
