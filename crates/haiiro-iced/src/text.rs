@@ -60,7 +60,7 @@ impl From<String> for Seg {
     }
 }
 
-/// How many cells of the VGA face a string takes: one per glyph, two for a wide (CJK) glyph,
+/// How many cells of the mono face a string takes: one per glyph, two for a wide (CJK) glyph,
 /// which Unifont draws 16 pixels wide. The faces are fixed-width, so widths are known without
 /// measuring.
 pub fn cells(text: &str) -> usize {
@@ -210,9 +210,15 @@ impl Line {
         self
     }
 
-    /// The 2x face (weight 700 of the family). It is twice as wide as the regular face.
+    /// The bold cut (weight 700), in the same cells as the regular face.
     pub fn bold(mut self) -> Self {
-        self.font = fonts::MONO_BOLD;
+        self.font.weight = fonts::MONO_BOLD.weight;
+        self
+    }
+
+    /// The italic cut; with [`Line::bold`], bold italic.
+    pub fn italic(mut self) -> Self {
+        self.font.style = fonts::MONO_ITALIC.style;
         self
     }
 
@@ -302,7 +308,7 @@ impl Line {
 impl<'a, M: 'a> From<Line> for Element<'a, M> {
     fn from(line: Line) -> Self {
         let color = line.ink.map(Ink::color);
-        if (line.role.caps() || line.truncate) && line.font == fonts::MONO && !line.wrap {
+        if (line.role.caps() || line.truncate) && line.font.family == fonts::MONO.family && !line.wrap {
             let tracking = if line.role.caps() {
                 line.role.tracking()
             } else {
@@ -310,6 +316,7 @@ impl<'a, M: 'a> From<Line> for Element<'a, M> {
             };
             return Tracked {
                 content: line.shown(),
+                font: line.font,
                 size: line.size,
                 line: line.line,
                 tracking,
@@ -396,6 +403,7 @@ pub fn draw_segs(
 /// letter-spacing), and lines cut at whole cells with `…`.
 struct Tracked {
     content: String,
+    font: Font,
     size: f32,
     line: f32,
     tracking: f32,
@@ -485,7 +493,7 @@ impl<M> Widget<M, iced::Theme, Renderer> for Tracked {
                         renderer,
                         g,
                         Point::new(access::snap(x), b.y + offset),
-                        fonts::MONO,
+                        self.font,
                         self.size,
                         color,
                         *viewport,
@@ -559,9 +567,18 @@ mod tests {
     }
 
     #[test]
+    fn bold_and_italic_add_up() {
+        assert_eq!(body("a").bold().italic().font, fonts::MONO_BOLD_ITALIC);
+        assert_eq!(body("a").italic().bold().font, fonts::MONO_BOLD_ITALIC);
+        assert_eq!(body("a").italic().font, fonts::MONO_ITALIC);
+        assert_eq!(body("a").bold().font, fonts::MONO_BOLD);
+    }
+
+    #[test]
     fn truncation_cuts_at_whole_cells() {
         let t = Tracked {
             content: "steam-library".into(),
+            font: fonts::MONO,
             size: 16.,
             line: 18.,
             tracking: 0.,
