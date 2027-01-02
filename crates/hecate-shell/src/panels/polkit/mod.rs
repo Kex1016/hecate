@@ -9,9 +9,10 @@
 use std::sync::Arc;
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, InkButton, Pixelate, TextInput};
+use haiiro_iced::{Frame, Ink, InkButton, Pixelate, Role, TextInput};
+use iced::advanced::text::{LineHeight, Shaping, Wrapping};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
-use iced::widget::{column, container, row, stack};
+use iced::widget::{column, container, row, stack, text};
 use iced::{Element, Length, Subscription, Task, event};
 use zeroize::Zeroizing;
 
@@ -300,6 +301,15 @@ impl Panel for Polkit {
 /// The most of what somebody else wrote that is drawn, in characters.
 const SAID: usize = 400;
 
+/// The most of what is asked for that is drawn. Satchel's helper names up to this much (`SHOWN` in
+/// its `message.rs`) and refuses more, as a cut would hide what the password is for.
+const ASKED: usize = 2000;
+
+/// What the password is for.
+fn asked(req: &Request) -> String {
+    plain(req.clean_message(), ASKED)
+}
+
 fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     let ready = p.ready();
     let user = req
@@ -307,7 +317,7 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
         .get(req.user)
         .map_or_else(common::user, |u| u.name.clone());
     // the program that asks, its policy file and PAM's modules write these
-    let message = plain(req.clean_message(), SAID);
+    let message = asked(req);
     let mut body = column![
         haiiro_iced::body("Something asks for more than you usually give it.")
             .ink(Ink::Rose)
@@ -315,16 +325,22 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
             .width(Length::Fill),
     ]
     .spacing(12.);
-    if !message.is_empty() {
-        body = body.push(
-            haiiro_iced::body(format!("{message}."))
-                .ink(Ink::Iris)
-                .wrap()
-                .width(Length::Fill),
-        );
-    }
+    // above the message: whoever wrote a long one could push it out of sight
     if !req.action_id.is_empty() {
         body = body.push(haiiro_iced::label(plain(&req.action_id, 120)).ink(Ink::Muted));
+    }
+    if !message.is_empty() {
+        // inside a word too: a long name would run past the edge, and the line above it with it
+        body = body.push(
+            text(format!("{message}."))
+                .font(haiiro_iced::fonts::MONO)
+                .size(Role::Body.size())
+                .line_height(LineHeight::Absolute(iced::Pixels(Role::Body.line_box())))
+                .shaping(Shaping::Advanced)
+                .wrapping(Wrapping::WordOrGlyph)
+                .color(Ink::Iris.color())
+                .width(Length::Fill),
+        );
     }
     let mut field = TextInput::new(p.typed.as_str())
         .id(FIELD)
@@ -482,6 +498,75 @@ mod tests {
         let _ = p.update(state(Some(request(2, true, 0))), &ctx());
         assert!(!p.seen);
         let _ = p.update(state(None), &ctx());
+    }
+
+    /// The box before anything is scrolled. `SHOTS=<folder>` keeps the pictures.
+    fn first_sight(action: &str, message: &str, (w, h): (u32, u32)) -> Vec<u8> {
+        use haiiro_iced::iced::Size;
+        use haiiro_iced::testing::{Ui, redraw};
+        let mut c = Config::default();
+        c.motion.reduced = true;
+        let ctx = Ctx::new(Arc::new(c));
+        let mut p = Polkit::default();
+        let mut r = request(1, true, 0);
+        r.action_id = action.into();
+        r.message = message.into();
+        let _ = p.update(state(Some(r)), &ctx);
+        let key = SurfaceKey {
+            panel: "polkit",
+            key: "main".into(),
+            output: None,
+        };
+        let mut ui = Ui::sized(p.view(&key, &ctx), Size::new(w as f32, h as f32));
+        let _ = ui.send(&[redraw()]);
+        let pixels = ui.draw();
+        if let Ok(dir) = std::env::var("SHOTS") {
+            let to = format!("{dir}/{action}-{w}x{h}.png");
+            image::save_buffer(to, &pixels, w, h, image::ColorType::Rgba8).unwrap();
+        }
+        pixels
+    }
+
+    /// Whoever writes a long message can't push the action below the edge with it.
+    #[test]
+    fn the_action_is_in_sight_above_a_long_message() {
+        haiiro_iced::fonts::load();
+        let names: Vec<_> = (10..30)
+            .map(|n| format!("“{n}-{}.jpg”", "n".repeat(80)))
+            .collect();
+        let message = format!(
+            "Delete 20 things in “/var/lib/photos” for good as root, folders with everything in them. \
+             They are: {}.",
+            names.join(", ")
+        );
+        for size in [(1366, 768), (800, 480), (640, 480)] {
+            let [a, b] = ["org.hecate.satchel.delete", "org.freedesktop.pkexec.ex"]
+                .map(|action| first_sight(action, &message, size));
+            assert!(a != b, "the action is out of sight at {size:?}");
+        }
+    }
+
+    /// A name without a space in it is broken at the edge, not drawn past it.
+    #[test]
+    fn the_end_of_a_long_name_is_drawn() {
+        haiiro_iced::fonts::load();
+        let [a, b] = ["photos", "backup"].map(|end| {
+            let message = format!("Delete “/srv/{}{end}” for good as root", "n".repeat(90));
+            first_sight("org.hecate.satchel.delete", &message, (800, 480))
+        });
+        assert!(a != b, "the end of the name is cut off");
+    }
+
+    /// Satchel's helper names every file, at most this long. A cut would hide some.
+    #[test]
+    fn a_long_list_of_files_is_shown_whole() {
+        let mut r = request(1, true, 0);
+        let names: Vec<_> = (10..30)
+            .map(|n| format!("“{n}-{}.jpg”", "n".repeat(70)))
+            .collect();
+        r.message = format!("Write 20 things as root. They are: {}.", names.join(", "));
+        assert!(r.message.chars().count() > 1600);
+        assert_eq!(format!("{}.", asked(&r)), r.message);
     }
 
     #[test]
