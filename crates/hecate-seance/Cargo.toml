@@ -22,13 +22,20 @@ hecate-keys = { path = "../hecate-keys" }
 # parser, screen, scrollback, search, selection, key and mouse encoding, kitty images
 libghostty-vt.workspace = true
 futures = "0.3"
+# branches, tags and remotes for the suggestions, read without starting git
+gix = { version = "0.91", default-features = false, features = ["sha1"] }
 # signals of a program that is started
 libc = "0.2"
 hecate-ipc = { path = "../hecate-ipc" }
+# what nushell says to the suggestions' socket: its `http post` is the one way it has to a socket
+httparse = "1"
 # sees the settings and the keymap change
 notify = { version = "8", default-features = false }
+# which suggestions fit what is typed, how well, and by which letters
+nucleo-matcher = "0.3"
 regex = "1"
 rustc-hash = "2"
+serde.workspace = true
 serde_json.workspace = true
 rustix = { version = "1", features = ["event", "fs", "net", "param", "process", "pty", "termios"] }
 # the glyphs, one cell at a time (what iced draws text with, too)
