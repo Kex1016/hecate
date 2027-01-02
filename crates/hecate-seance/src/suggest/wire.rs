@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::error::Category;
 
 use super::{
     Hello, Kind, List, Look, MOST_HISTORY, MOST_ROWS, Parameter, ParameterKind, Past, Place, PlaceKind, Ran,
@@ -52,10 +53,18 @@ pub enum Wrong {
     Path,
     #[error("more than {0} bytes")]
     Long(usize),
-    #[error("{0}")]
-    Json(#[from] serde_json::Error),
+    /// What kind of mistake, in which line and column.
+    #[error("wrong JSON ({0:?}, {1}:{2})")]
+    Json(Category, usize, usize),
     #[error("the cursor is not in the line")]
     Cursor,
+}
+
+/// serde's own message quotes what it couldn't read, and that is what somebody typed. So it isn't kept.
+impl From<serde_json::Error> for Wrong {
+    fn from(e: serde_json::Error) -> Wrong {
+        Wrong::Json(e.classify(), e.line(), e.column())
+    }
 }
 
 /// What the shell said.
@@ -200,6 +209,7 @@ struct ListBody {
 /// `value` as a `T`, if it is one.
 fn some<T: for<'a> Deserialize<'a>>(value: Value) -> Option<T> {
     serde_json::from_value(value)
+        .map_err(Wrong::from)
         .inspect_err(|e| tracing::debug!("passed over: {e}"))
         .ok()
 }

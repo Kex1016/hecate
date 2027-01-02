@@ -264,13 +264,12 @@ impl From<wire::Wrong> for Refused {
     }
 }
 
-/// Never with a word of what was sent: what serde says about wrong JSON quotes it.
+/// Never with a word of what was sent.
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refused::Broken(e) => write!(f, "{}", e.kind()),
             Refused::Http => f.write_str("not a request"),
-            Refused::Wire(wire::Wrong::Json(e)) => write!(f, "wrong JSON ({:?})", e.classify()),
             Refused::Wire(e) => write!(f, "{e}"),
         }
     }
