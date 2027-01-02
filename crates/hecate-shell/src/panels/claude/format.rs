@@ -212,12 +212,22 @@ pub fn clock(epoch_secs: i64) -> String {
     }
 }
 
+/// `run`, or `write 5000 characters to`: the text of a file is not shown, so its length is said.
+pub fn does(r: &Request) -> String {
+    match (r.verb.as_str(), r.text_length) {
+        ("write", Some(1)) => "write 1 character to".into(),
+        ("write", Some(n)) => format!("write {n} characters to"),
+        ("", _) => "use".into(),
+        (verb, _) => verb.into(),
+    }
+}
+
 /// `wants to run:`, the line over a request's command. Where the command is only what a tool is
 /// given, the line names the tool too.
 pub fn wants(r: &Request) -> String {
-    let verb = if r.verb.is_empty() { "use" } else { &r.verb };
+    let verb = does(r);
     let what = if r.subject.is_empty() { &r.tool } else { &r.subject };
-    if matches!(verb, "use" | "start") && !r.detail.is_empty() {
+    if matches!(verb.as_str(), "use" | "start") && !r.detail.is_empty() {
         format!("wants to {verb} {what}:")
     } else {
         format!("wants to {verb}:")
@@ -254,6 +264,22 @@ mod tests {
         // here the block under it says it
         assert_eq!(r("use", "files: read", ""), "wants to use:");
         assert_eq!(r("run", "nix build", "nix build .#x"), "wants to run:");
+    }
+
+    #[test]
+    fn a_written_file_says_how_long_it_is() {
+        let mut r = Request {
+            verb: "write".into(),
+            subject: "a.txt".into(),
+            detail: "docs/a.txt".into(),
+            ..Default::default()
+        };
+        assert_eq!(wants(&r), "wants to write:", "nobody said");
+        r.text_length = Some(5000);
+        assert_eq!(wants(&r), "wants to write 5000 characters to:");
+        r.text_length = Some(1);
+        assert_eq!(wants(&r), "wants to write 1 character to:");
+        assert_eq!(shown(&r.detail, r.detail_cut, 600, 76).1, Rest::Nothing);
     }
 
     fn s(id: &str, state: &str, updated: i64) -> Session {

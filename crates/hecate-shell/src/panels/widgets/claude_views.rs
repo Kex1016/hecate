@@ -315,7 +315,7 @@ fn sessions<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
             ln(
                 free,
                 Role::Caption,
-                format!("{} · {} {}", r.name, r.verb, r.subject),
+                format!("{} · {} {}", r.name, format::does(r), r.subject),
             )
             .ink(Ink::Muted)
             .width(Length::Fill)

@@ -150,7 +150,7 @@ fn the_sessions_widget_shows_the_command_it_allows() {
 fn the_sessions_widget_names_the_tool_a_request_uses() {
     use crate::services::claude::bridge;
     let ctx = Ctx::new(Arc::new(Config::default()));
-    let drawn = |tool: &str| {
+    let drawn = |tool: &str, text_length: Option<u64>| {
         let mut w = Widgets::default();
         w.claude.bridge = Some(Arc::new(bridge::State {
             sessions: vec![bridge::Session {
@@ -162,7 +162,8 @@ fn the_sessions_widget_names_the_tool_a_request_uses() {
                 id: "r".into(),
                 session_id: "s".into(),
                 name: "a-project-with-a-name".into(),
-                verb: "use".into(),
+                verb: if text_length.is_some() { "write" } else { "use" }.into(),
+                text_length,
                 subject: format!("a server with a long name: {tool}"),
                 detail: r#"{"id": 7}"#.into(),
                 ..Default::default()
@@ -177,8 +178,10 @@ fn the_sessions_widget_names_the_tool_a_request_uses() {
         let view = views::view(&v, "claudeSessions", false, false).unwrap();
         haiiro_iced::testing::Ui::sized(view, Size::new(460., 800.)).draw()
     };
-    assert!(drawn("read") == drawn("read"));
-    assert!(drawn("read") != drawn("wipe"));
+    assert!(drawn("read", None) == drawn("read", None));
+    assert!(drawn("read", None) != drawn("wipe", None));
+    // and how long a file it writes is
+    assert!(drawn("a.txt", Some(5000)) != drawn("a.txt", Some(9000)));
 }
 
 /// One came in after the question was asked: it was never looked at.

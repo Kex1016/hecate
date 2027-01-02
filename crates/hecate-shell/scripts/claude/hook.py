@@ -114,6 +114,32 @@ def shrink(value, limit=MAX_STRING):
     return value
 
 
+# The text a tool puts in a file. No card shows it, so a cut in it cuts nothing that is shown.
+FILE_TEXT = {
+    "Write": {"content"},
+    "Edit": {"old_string", "new_string"},
+    "MultiEdit": {"edits"},
+    "NotebookEdit": {"new_source"},
+}
+
+
+def is_cut(hook_input, slim):
+    """Whether the call lost anything in `slim` that a card shows, or may have to."""
+    before, after = hook_input.get("tool_input"), slim.get("tool_input")
+    tool = hook_input.get("tool_name")
+    unseen = FILE_TEXT.get(tool, ()) if isinstance(tool, str) else ()
+    if unseen and isinstance(before, dict):
+        before, after = ({k: v for k, v in d.items() if k not in unseen} for d in (before, after))
+    return before != after
+
+
+def text_length(hook_input):
+    """How many characters a file that is written gets, or None."""
+    data = hook_input.get("tool_input")
+    content = data.get("content") if hook_input.get("tool_name") == "Write" and isinstance(data, dict) else None
+    return len(content) if isinstance(content, str) else None
+
+
 def input_hash(hook_input):
     """Names one tool call: the same for its PreToolUse, PermissionRequest and PostToolUse."""
     if "tool_name" not in hook_input:
@@ -210,7 +236,8 @@ def build_message(hook_input, request_id, environ=None):
         "id": request_id,
         "reply": event == ANSWERED_EVENT,
         "input": slim,
-        "cut": slim.get("tool_input") != hook_input.get("tool_input"),
+        "cut": is_cut(hook_input, slim),
+        "text_length": text_length(hook_input),
         "client": client,
     }
 
