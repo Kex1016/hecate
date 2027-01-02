@@ -6,11 +6,14 @@
 # cantrip_dconf <marker> <key>...
 # The caller gives dconf_read <key> and hecate_dconf <args>...
 cantrip_dconf() {
-  local marker=$1 key failed=
+  local marker=$1 key value failed=
   shift
   if [ -e "$marker" ] || [[ -v DRY_RUN ]]; then return 0; fi
   for key in "$@"; do
-    if [ "$(dconf_read "$key" 2>/dev/null || true)" = "'IBM VGA 8x16 12'" ]; then
+    # A key without a value reads as nothing and succeeds; a failed read is tried again next time.
+    if ! value=$(dconf_read "$key" 2>/dev/null); then
+      failed=1
+    elif [ "$value" = "'IBM VGA 8x16 12'" ]; then
       hecate_dconf write "$key" "'Cantrip 12'" || failed=1
     fi
   done
