@@ -628,6 +628,7 @@ fn a_row_is_typed_as_a_paste_that_ends_what_is_there() {
     tab.typed("ls | so", 5, &["sort"]);
     assert_eq!(tab.model.key(Key::Tab), paste("rt"));
     assert!(!tab.open());
+    tab.told("ls | sort", 9);
     // letters of another case, or others, are taken back first
     tab.typed("ls | SE\u{301}x", 5, &["sort"]);
     assert_eq!(
@@ -819,9 +820,140 @@ fn a_letter_on_its_way_doesnt_take_the_question_away() {
     tab.types("gi");
     tab.model.key(Key::Other);
     tab.model.key(Key::Tab);
+    assert_eq!(tab.told("git", 3).look, Look::No);
     assert_eq!(tab.told("git", 3).look, Look::Asked);
+    // the line can come once more, which stops what was begun
     assert_eq!(tab.told("git", 3).look, Look::Asked);
     assert_eq!(tab.types("gitk").look, Look::Quiet);
+}
+
+/// Types `letters` behind "only-" faster than the shell tells them.
+fn fast(tab: &Tab, letters: usize) {
+    tab.types("only-");
+    for _ in 0..letters {
+        tab.model.key(Key::Other);
+    }
+    tab.sent();
+}
+
+#[test]
+fn a_question_is_for_the_line_it_was_asked_for() {
+    for key in [Key::Tab, Key::Ask] {
+        let tab = Tab::new(&[]);
+        fast(&tab, 5);
+        assert_eq!(tab.model.key(key), again());
+        for line in ["only-t", "only-th", "only-thi", "only-this", "only-this-"] {
+            assert_eq!(tab.told(line, line.len()).look, Look::Quiet, "{line}");
+        }
+        assert_eq!(tab.told("only-this-", 10).look, Look::Asked);
+        tab.sent();
+        // and only for that one
+        assert_eq!(tab.types("only-this-x").look, Look::Quiet);
+        assert_eq!(tab.told("only-this-x", 11).look, Look::Quiet);
+        assert_eq!(tab.sent(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_question_that_came_with_the_letters_is_asked_again() {
+    let tab = Tab::new(&[]);
+    fast(&tab, 5);
+    tab.model.key(Key::Tab);
+    // the shell read all of it at once, so it tells it once
+    assert_eq!(tab.told("only-this-", 10).look, Look::Quiet);
+    assert_eq!(tab.sent(), [TELL_AGAIN]);
+    assert_eq!(tab.told("only-this-", 10).look, Look::Asked);
+    assert_eq!(tab.sent(), [""; 0]);
+}
+
+#[test]
+fn a_question_whose_line_never_comes_twice_is_over_after_a_while() {
+    let tab = Tab::new(&[]);
+    fast(&tab, 2);
+    tab.model.key(Key::Tab);
+    tab.told("only-t", 6);
+    tab.sent();
+    tab.model.lock().asked_long_ago();
+    assert_eq!(tab.told("only-th", 7).look, Look::Quiet);
+    assert_eq!(tab.told("only-th", 7).look, Look::Quiet);
+    assert_eq!(tab.sent(), [""; 0]);
+    // and it can be asked anew
+    assert_eq!(tab.model.key(Key::Tab), again());
+    assert_eq!(tab.told("only-th", 7).look, Look::Asked);
+}
+
+#[test]
+fn the_answer_to_an_older_question_settles_nothing() {
+    let tab = Tab::new(&[]);
+    fast(&tab, 1);
+    for key in [Key::Tab, Key::Other, Key::Tab] {
+        tab.model.key(key);
+    }
+    tab.told("only-t", 6);
+    assert_eq!(
+        tab.told("only-t", 6).look,
+        Look::Quiet,
+        "that was the first tab's"
+    );
+    assert_eq!(tab.told("only-th", 7).look, Look::Quiet);
+    assert_eq!(tab.told("only-th", 7).look, Look::Asked);
+
+    // if the first came along with its letter, the count is made good
+    let tab = Tab::new(&[]);
+    fast(&tab, 1);
+    for key in [Key::Tab, Key::Other, Key::Tab] {
+        tab.model.key(key);
+    }
+    assert_eq!(tab.told("only-th", 7).look, Look::Quiet);
+    tab.sent();
+    assert_eq!(tab.told("only-th", 7).look, Look::Quiet);
+    assert_eq!(tab.sent(), [TELL_AGAIN]);
+    assert_eq!(tab.told("only-th", 7).look, Look::Asked);
+}
+
+#[test]
+fn a_row_isnt_typed_for_the_line_before() {
+    let tab = Tab::new(&[]);
+    tab.typed("s", 0, &["sort", "source"]);
+    for key in [Key::Other, Key::Tab, Key::Other, Key::Tab] {
+        tab.model.key(key);
+    }
+    tab.told("so", 2);
+    tab.told("so", 2);
+    assert!(tab.sent().iter().all(|sent| sent == TELL_AGAIN));
+    tab.told("sou", 3);
+    tab.sent();
+    tab.told("sou", 3);
+    assert_eq!(tab.sent(), ["\x1b[200~rce\x1b[201~"]);
+    // what was sent to be sure is answered before the row arrives, and isn't the next question's
+    tab.model.key(Key::Tab);
+    assert_eq!(tab.told("sou", 3).look, Look::No);
+}
+
+#[test]
+fn a_question_right_behind_a_row_waits_until_that_has_arrived() {
+    for when in [When::Typing, When::Asked] {
+        let tab = Tab::when(when);
+        tab.types("open C");
+        tab.model.key(Key::Tab);
+        tab.told("open C", 6);
+        let number = tab.told("open C", 6).number;
+        tab.answer(number, Source::Shell, 5, 6, &[("crates/", Kind::Folder)]);
+        assert_ne!(tab.model.key(Key::Tab), again());
+        assert_eq!(tab.model.key(Key::Tab), again());
+        assert_eq!(tab.told("open ", 5).look, Look::No);
+        assert_ne!(tab.told("open crates/", 12).look, Look::Asked);
+        assert_eq!(tab.told("open crates/", 12).look, Look::Asked);
+    }
+}
+
+#[test]
+fn a_hidden_list_forgets_the_question() {
+    let tab = Tab::when(When::Asked);
+    tab.types("git");
+    tab.model.key(Key::Tab);
+    tab.model.hide();
+    assert_eq!(tab.told("git", 3).look, Look::No);
 }
 
 #[test]

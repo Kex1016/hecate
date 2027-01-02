@@ -74,8 +74,14 @@ pub struct State {
     asked_at: Instant,
     /// Somebody walks through the shell's own history.
     browsing: bool,
-    /// Keys that went to the shell since it told its line.
+    /// Keys that went to the shell and that no line has come for. Rather too many than too few, as one line
+    /// can be for several.
     on_way: u32,
+    /// How often the shell was sent [`TELL_AGAIN`] since the last key, without an answer so far.
+    again: u32,
+    /// The same, from before the last key. Those are answered with the line before it.
+    again_before: u32,
+    again_at: Instant,
     want: Option<Want>,
     /// What stands before the cursor once the row that was taken has arrived.
     taking: Option<String>,
@@ -108,6 +114,9 @@ impl State {
             asked_at: Instant::now(),
             browsing: false,
             on_way: 0,
+            again: 0,
+            again_before: 0,
+            again_at: Instant::now(),
             want: None,
             taking: None,
             chosen: 0,
@@ -135,7 +144,7 @@ impl State {
         self.close(Shut::No);
         let told = self.now.take();
         self.taking = None;
-        self.on_way = 0;
+        (self.on_way, self.again, self.again_before) = (0, 0, 0);
         self.history.add(line.map(|line| Past {
             line,
             ran: Ran {
@@ -151,6 +160,7 @@ impl State {
     }
 
     pub fn hide(&mut self) {
+        (self.question, self.want) = (None, None);
         if self.shut == Shut::No {
             self.close(Shut::Edit);
         }
@@ -175,7 +185,6 @@ impl State {
         self.stop.store(true, Ordering::Relaxed);
         self.stop = Arc::default();
         self.looked_up = false;
-        self.on_way = self.on_way.saturating_sub(1);
 
         let (word, could_be_any) = {
             let parts = parts(told.before());
@@ -192,18 +201,32 @@ impl State {
         let another = old
             .as_ref()
             .is_none_or(|old| word != self.word || old.before().get(..word) != told.before().get(..word));
+        // more than one letter at once, so more than one key
+        let several = old.as_ref().is_none_or(|old| {
+            let letters = |told: &Told| told.line().chars().count();
+            letters(old).abs_diff(letters(&told)) > 1
+        });
         self.word = word;
         if !same {
             (self.chosen, self.moved) = (0, false);
+            self.on_way = self.on_way.saturating_sub(1);
         }
+        let settled = same && self.settles();
 
-        let question = self.question.take().is_some_and(|at| at.elapsed() < QUESTION);
+        // Any other line can be one of several that are still coming, and programs are asked for the last
+        self.question = self.question.filter(|at| at.elapsed() < QUESTION);
+        let question = settled && self.question.take().is_some();
         let asked = question || same && self.look == Look::Asked && self.want.is_none();
         let arrived = self.taking.as_deref().map(|text| text == told.before());
         match arrived {
+            _ if question => {
+                self.taking = None;
+                self.shut = Shut::No;
+            }
             Some(false) => {}
             Some(true) => {
                 self.taking = None;
+                self.on_way = 0;
                 // a folder goes on, and so does a command
                 if told.before().ends_with(['/', ' ']) {
                     self.shut = self.at_first();
@@ -237,22 +260,41 @@ impl State {
             .flatten();
         self.now = Some(told);
         self.refresh();
-        if same {
-            self.on_way = 0;
-            if let Some(want) = self.want.take()
-                && let Did::Type(keys) = self.take_wanted(&want)
-            {
-                self.events.push(Event::Type(keys));
-            }
-        } else if self.want.is_some() {
-            // this line may be one of several: the last is the one that comes twice
-            self.events.push(Event::Type(TELL_AGAIN.into()));
+        if settled
+            && let Some(want) = self.want.take()
+            && let Did::Type(keys) = self.take_wanted(&want)
+        {
+            self.events.push(Event::Type(keys));
+        }
+        if (self.want.is_some() || self.question.is_some()) && (same || several || self.on_way == 0) {
+            // The last one may have come along with the letters of this line, and then it has no other answer.
+            // Not at every line, as each answer starts the lookup again
+            let keys = self.tell_again();
+            self.events.push(Event::Type(keys));
         }
         Reply {
             number: self.number,
             rest,
             look: self.look,
         }
+    }
+
+    /// The same line came again. Whether that is the answer to a [`TELL_AGAIN`] sent after the last key, so
+    /// that the shell has everything that was typed.
+    fn settles(&mut self) -> bool {
+        if self.again_before > 0 {
+            self.again_before -= 1;
+            return false;
+        }
+        self.again = self.again.saturating_sub(1);
+        self.on_way = 0;
+        true
+    }
+
+    fn tell_again(&mut self) -> Vec<u8> {
+        self.again += 1;
+        self.again_at = Instant::now();
+        TELL_AGAIN.into()
     }
 
     pub fn list(&mut self, list: List) {
@@ -301,6 +343,11 @@ impl State {
             self.taking = None;
             // what goes to a program never comes back as a line
             self.on_way += u32::from(self.now.is_some());
+            self.again_before += std::mem::take(&mut self.again);
+            // one that had no line of its own is not waited for forever
+            if self.again_at.elapsed() > QUESTION {
+                self.again_before = 0;
+            }
             if self.moved {
                 (self.chosen, self.moved) = (0, false);
                 self.refresh();
@@ -383,8 +430,9 @@ impl State {
         }
         self.asked_at = Instant::now();
         self.question = Some(self.asked_at);
+        self.want = None;
         self.refresh();
-        Did::Type(TELL_AGAIN.into())
+        Did::Type(self.tell_again())
     }
 
     fn asking(&self) -> bool {
@@ -408,7 +456,8 @@ impl State {
             return self.take_wanted(&want);
         }
         self.want = Some(want);
-        Did::Type(TELL_AGAIN.into())
+        self.question = None;
+        Did::Type(self.tell_again())
     }
 
     fn take_wanted(&mut self, want: &Want) -> Did {
@@ -450,6 +499,12 @@ impl State {
             return Did::Keep;
         }
         self.taking = Some(arrives);
+        self.again_before += std::mem::take(&mut self.again);
+        // the shell tells some of the lines on the way there
+        self.on_way = self
+            .on_way
+            .saturating_add(u32::try_from(back).unwrap_or(u32::MAX))
+            .saturating_add(1);
         Did::Type(keys.into_bytes())
     }
 
