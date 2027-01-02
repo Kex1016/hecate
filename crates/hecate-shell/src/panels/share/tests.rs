@@ -359,3 +359,27 @@ fn a_windows_own_title_stays_a_line() {
         assert!(!t.contains(['\n', '\u{202e}']), "{t:?}");
     }
 }
+
+/// Up, Up, Enter was meant for a terminal, but an arrow on a picker that was read picks.
+#[test]
+fn recalling_a_command_shares_nothing_and_an_arrow_still_picks() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let enter = || Message::Press(Key::Named(Named::Enter), Physical::Code(Code::Enter), false);
+    let mut s = share(false);
+    s.arm.start();
+    let _ = s.update(Message::Drawn, &ctx());
+    for (wait, key, code) in crate::core::arm::recall() {
+        s.arm.age(wait);
+        let _ = s.update(Message::Press(key, code, false), &ctx());
+        let _ = s.update(Message::KeyUp(code), &ctx());
+    }
+    let _ = s.update(enter(), &ctx());
+    assert!(s.open(), "the Enter of the command");
+    let _ = s.update(Message::KeyUp(Physical::Code(Code::Enter)), &ctx());
+
+    s.arm.age(std::time::Duration::from_millis(1100));
+    let down = Physical::Code(Code::ArrowDown);
+    let _ = s.update(Message::Press(Key::Named(Named::ArrowDown), down, false), &ctx());
+    let _ = s.update(enter(), &ctx());
+    assert!(!s.open(), "an arrow, then Enter at once");
+}

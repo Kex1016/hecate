@@ -854,3 +854,21 @@ fn a_question_behind_the_lock_waits_to_be_seen() {
     let _ = p.event(&Event::Outputs, &locked);
     assert!(p.surfaces(&c).is_empty());
 }
+
+/// Up, Up, Enter was meant for a terminal and opens no file.
+#[test]
+fn recalling_a_command_opens_nothing() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]});
+    let _ = p.portal_ask("/t/4", &q, &c);
+    let _ = p.update(Message::Drawn, &c);
+    let _ = p.update(Message::Seen(true), &c);
+    for (wait, key, code) in crate::core::arm::recall() {
+        p.arm.age(wait);
+        let _ = p.update(Message::Key(key, Modifiers::empty(), false, code, false), &c);
+        let _ = p.update(Message::KeyUp(code), &c);
+    }
+    let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
+    assert!(p.active && p.sent.is_empty());
+}
