@@ -135,28 +135,27 @@ fn planted() -> Desk {
     desk
 }
 
-/// What carapace does there when Tab is pressed, with every program at hand.
-fn as_tab_does(desk: &Desk, words: &[&str]) {
-    Command::new(tool("carapace"))
-        .args([words[0], "export"])
-        .args(words)
-        .current_dir(&desk.folder)
-        .envs(desk.env())
-        .output()
-        .unwrap();
-}
-
 #[test]
 fn typing_runs_nothing_that_the_folder_brings() {
     let desk = planted();
-    for trap in [
-        &["git", "add", ""][..],
-        &["git", "checkout", ""],
-        &["make", ""],
-        &["git", "-C", "sub", "add", ""],
+    // what a program that answers for git and make would run there
+    for (program, args) in [
+        ("git", &["status"][..]),
+        ("git", &["log", "-1"]),
+        ("git", &["-C", "sub", "status"]),
+        ("git", &["-C", "sub", "log", "-1"]),
+        ("make", &["-qp"]),
     ] {
-        as_tab_does(&desk, trap);
-        assert!(desk.at("ran").exists(), "the trap for {trap:?} doesn't work");
+        let mut trap = Command::new(tool(program));
+        trap.args(args)
+            .current_dir(&desk.folder)
+            .envs(desk.env())
+            .output()
+            .unwrap();
+        assert!(
+            desk.at("ran").exists(),
+            "the trap for {program} {args:?} doesn't work"
+        );
         fs::remove_file(desk.at("ran")).unwrap();
     }
     let before = everything(&desk.folder);
@@ -255,6 +254,31 @@ fn huge_and_endless_folders_are_read_only_so_far() {
         "{list:?}"
     );
     assert!(desk.texts("git checkout bottom").is_empty());
+}
+
+/// Each of the two files is within its limit, but every branch looks for its remote.
+#[test]
+fn many_branches_on_many_remotes_are_no_work_for_minutes() {
+    let desk = Desk::repository();
+    let id = "1111111111111111111111111111111111111111";
+    let packed: String = (0..200_000)
+        .map(|n| format!("{id} refs/remotes/r/b{n:06}\n"))
+        .collect();
+    fs::write(desk.folder.join(".git/packed-refs"), packed).unwrap();
+    let config: String = (0..60_000).map(|n| format!("[remote \"{n:05}\"]\n")).collect();
+    fs::write(desk.folder.join(".git/config"), config).unwrap();
+    let (names, took) = time(|| {
+        aside::run(&desk.folder, PATIENCE, &desk.stop, {
+            let folder = desk.folder.clone();
+            move |given_up| names::read(&folder, None, given_up)
+        })
+    });
+    let names = names.expect("it took too long").unwrap();
+    assert_eq!(
+        (names.away.len(), names.remotes.len()),
+        (200_000, 60_000),
+        "{took:?}"
+    );
 }
 
 /// Nobody is stuck in a folder that doesn't answer: `look` comes back, and only so many wait behind it.

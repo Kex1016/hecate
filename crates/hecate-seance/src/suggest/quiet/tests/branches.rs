@@ -278,6 +278,52 @@ fn a_name_that_would_be_an_option_or_hides_something_is_left_out() {
     assert_eq!(desk.texts("git push "), ["fine"]);
 }
 
+/// The same names behind that of a remote, where a plain clone brings them. Once `origin/` is off they
+/// would be options.
+#[test]
+fn a_remotes_branch_that_would_be_an_option_is_left_out() {
+    let desk = cloned();
+    let id = "1111111111111111111111111111111111111111";
+    let away = desk.folder.join(".git/refs/remotes/origin");
+    fs::create_dir_all(away.join("deep")).unwrap();
+    for name in ["-f", "--upload-pack=x", "+main", "@", "deep/-x"] {
+        fs::write(away.join(name), id).unwrap();
+    }
+    let packed = desk.folder.join(".git/packed-refs");
+    let text = fs::read_to_string(&packed).unwrap();
+    fs::write(
+        &packed,
+        format!("{text}{id} refs/remotes/origin/--exec=y\n{id} refs/tags/-t\n{id} refs/remotes/fork/-g\n"),
+    )
+    .unwrap();
+    for line in [
+        "git checkout ",
+        "git switch ",
+        "git merge ",
+        "git log main..",
+        "git fetch origin ",
+        "git pull origin ",
+        "git fetch origin main:",
+        "git push -d origin ",
+        "git push origin --delete ",
+        "git push origin main:",
+        "git branch -dr ",
+        "git branch -u ",
+        "git tag -d ",
+        "git fetch fork ",
+    ] {
+        for text in desk.texts(line) {
+            let start = text.trim_start_matches(['\'', '"']);
+            assert!(!start.starts_with(['-', '+', '@']), "{line:?} offers {text:?}");
+            assert!(
+                !text.contains("/-") || text == "deep/-x" || text == "origin/deep/-x",
+                "{line:?} offers {text:?}"
+            );
+        }
+    }
+    assert!(desk.texts("git fetch origin ").contains(&"there".into()));
+}
+
 #[test]
 fn no_more_rows_than_fit_and_the_list_says_so() {
     let desk = Desk::repository();

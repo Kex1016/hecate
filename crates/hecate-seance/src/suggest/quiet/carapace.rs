@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::suggest::Kind;
+use crate::widget::fresh_start;
 
 /// How long carapace is waited for. It takes some 30 ms, and longer when it has to come from the disk.
 /// Tests share the machine with many others.
@@ -130,7 +131,10 @@ impl Question {
             .stderr(Stdio::null());
         // SAFETY: between fork and exec only system calls are made, and nothing is allocated.
         unsafe {
-            command.pre_exec(cage::close);
+            command.pre_exec(|| {
+                fresh_start();
+                cage::close()
+            });
         }
         let started = command.spawn();
         let mut child = Ended(started.inspect_err(|e| tracing::debug!("carapace: {e}")).ok()?);

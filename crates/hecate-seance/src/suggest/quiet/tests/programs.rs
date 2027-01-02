@@ -192,6 +192,38 @@ fn carapace_cant_start_a_program_by_its_whole_name() {
     assert!(!desk.at("ran").exists());
 }
 
+/// The filter refuses new connections, not one that is open already.
+#[test]
+fn carapace_gets_no_open_file_of_ours() {
+    let desk = Desk::with("");
+    let ours = fs::File::create(desk.at("ours")).unwrap();
+    // one without the mark that closes it, as a library could open it
+    let open = rustix::io::fcntl_dupfd_cloexec(&ours, 200).unwrap();
+    rustix::io::fcntl_setfd(&open, rustix::io::FdFlags::empty()).unwrap();
+    let n = std::os::fd::AsRawFd::as_raw_fd(&open);
+    let text = format!(
+        "#!/bin/sh\n[ -e /proc/$$/fd/{n} ] && echo open > $TOP/log || echo closed > $TOP/log\n{ROWS}\n"
+    );
+    program(
+        &desk.at("bin/carapace"),
+        &text.replace("$TOP", &desk.top.path().display().to_string()),
+    );
+    assert!(
+        Command::new(desk.at("bin/carapace"))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(desk.at("log")).unwrap(),
+        "open\n",
+        "it would be handed along"
+    );
+    desk.look("tool ");
+    assert_eq!(fs::read_to_string(desk.at("log")).unwrap(), "closed\n");
+}
+
 /// A wrapper that hands over to the real one is no new process.
 #[test]
 fn carapace_may_be_a_script_in_front_of_the_real_one() {

@@ -108,17 +108,20 @@ pub fn read(folder: &Path, git_dir: Option<&Path>, given_up: &AtomicBool) -> Opt
     names.tags = tags;
     names.away = away
         .into_iter()
+        .take_while(|_| !given_up.load(Relaxed))
         .filter_map(|name| {
-            // a remote's name can have a slash in it
-            let known = names
-                .remotes
-                .iter()
-                .filter_map(|remote| name.strip_prefix(&**remote)?.strip_prefix('/'));
-            let branch = known
-                .min_by_key(|rest| rest.len())
-                .or(name.split_once('/').map(|(_, b)| b))?;
-            let remote = &name[..name.len() - branch.len() - 1];
-            (branch != "HEAD").then(|| (remote.to_owned(), branch.to_owned()))
+            // a remote's name can have a slash in it, so the longest that is known counts
+            let known = |at: &usize| {
+                names
+                    .remotes
+                    .binary_search_by(|r| (**r).cmp(&name[..*at]))
+                    .is_ok()
+            };
+            let mut slashes = name.match_indices('/').map(|(at, _)| at);
+            let at = slashes.clone().rev().find(known).or_else(|| slashes.next())?;
+            let (remote, branch) = (&name[..at], &name[at + 1..]);
+            // by itself it can be an option, which it wasn't behind the remote
+            is_name(branch).then(|| (remote.to_owned(), branch.to_owned()))
         })
         .collect();
     Some(names)
