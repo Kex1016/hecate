@@ -156,7 +156,7 @@ pub fn load_all(dirs: &[PathBuf]) -> Vec<App> {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&file) else {
+            let Some(text) = read_entry(&file) else {
                 continue;
             };
             if let Some(app) = parse(&id, &text, &lang, &file) {
@@ -166,6 +166,28 @@ pub fn load_all(dirs: &[PathBuf]) -> Vec<App> {
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
+}
+
+/// The most of a desktop entry that is read; one with every language is a few tens of kilobytes.
+const MOST_ENTRY: u64 = 1024 * 1024;
+
+/// A desktop entry's text. `None` for anything but a file of a sensible size: a pipe would be
+/// waited on for ever.
+fn read_entry(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MOST_ENTRY {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MOST_ENTRY).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
@@ -694,6 +716,27 @@ mod tests {
         assert_eq!(names, [("sub-x.desktop", "First"), ("y.desktop", "Y")]);
         let all = load_all(&[tmp.path().join("a"), tmp.path().join("b")]);
         assert_eq!(all.last().map(|a| a.id.as_str()), Some("z.desktop"));
+    }
+
+    #[test]
+    fn a_pipe_or_an_endless_entry_is_no_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apps = tmp.path().join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let text = "[Desktop Entry]\nType=Application\nName=Fine\nExec=fine\n";
+        std::fs::write(apps.join("fine.desktop"), text).unwrap();
+        let big = std::fs::File::create(apps.join("big.desktop")).unwrap();
+        big.set_len(1 << 40).unwrap();
+        let pipe = std::ffi::CString::new(apps.join("pipe.desktop").to_str().unwrap()).unwrap();
+        // SAFETY: a path of our own.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let dirs = [tmp.path().to_owned()];
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(load_all(&dirs)));
+        let all = heard
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("no waiting");
+        assert_eq!(all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Fine"]);
     }
 
     #[test]

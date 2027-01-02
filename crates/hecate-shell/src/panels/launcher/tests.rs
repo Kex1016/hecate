@@ -252,6 +252,18 @@ fn the_card_in_hand_stays_when_a_copy_comes_in() {
     assert_eq!(hand(&l), "b");
     l.inputs.clips.insert(0, "4\td".into());
     assert_eq!(hand(&l), "b");
+    // a Delete in what was typed edits that, and nothing else
+    let _ = l.update(Message::Input("vb".into()), &ctx());
+    let _ = l.update(Message::Input("b".into()), &ctx());
+    let held = hand(&l);
+    press_key(&mut l, Named::Delete);
+    assert_eq!(hand(&l), held);
+    let _ = l.update(Message::Input(String::new()), &ctx());
+    l.edited = false;
+    l.chosen = None;
+    press_key(&mut l, Named::ArrowRight);
+    press_key(&mut l, Named::ArrowRight);
+    assert_eq!(hand(&l), "b");
     // forgotten: the one before it is next in hand, as there is none after it
     press_key(&mut l, Named::Delete);
     assert_eq!(hand(&l), "c");
@@ -436,4 +448,13 @@ fn a_held_row_stays_itself_when_the_list_moves() {
             assert!(!did, "pressed {was:?}, did {got:?}");
         }
     }
+}
+
+#[test]
+fn a_files_address_says_every_character_of_its_name() {
+    assert_eq!(
+        file_url("/home/a/50% #1?.txt"),
+        "file:///home/a/50%25%20%231%3F.txt"
+    );
+    assert_eq!(file_url("/home/a/é-b_c.d~"), "file:///home/a/%C3%A9-b_c.d~");
 }

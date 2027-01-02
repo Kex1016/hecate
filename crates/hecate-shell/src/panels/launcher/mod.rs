@@ -125,7 +125,8 @@ pub struct Launcher {
     inputs: Inputs,
     /// Bumped on every query change: a slow answer for an old query is dropped.
     generation: u64,
-    /// The field just took an edit (Backspace then removed a character, not the mode).
+    /// The field just took an edit (Backspace or Delete then removed a character, not the mode
+    /// or a card).
     edited: bool,
     /// The emoji's scroll offset and height, to keep the chosen one in view.
     scroll: (f32, f32),
@@ -549,7 +550,7 @@ impl Launcher {
             Act::Url(url) => apps::open(url),
             Act::File(path) => {
                 let home = std::env::var("HOME").unwrap_or_default();
-                apps::open(&format!("file://{home}/{path}"));
+                apps::open(&file_url(&format!("{home}/{path}")));
             }
             Act::Claude(t) => apps::spawn(&[
                 "hecate-shell".into(),
@@ -608,18 +609,21 @@ impl Launcher {
                     Task::none()
                 }
             }
-            Key::Named(Named::Delete) if self.mode() == Mode::Clipboard => match current.map(|r| r.act) {
-                Some(Act::Clip(entry)) => {
-                    if let Some(id) = sources::clip_number_id(&entry) {
-                        // the next one takes its place in hand
-                        let next = flat.get(now + 1).or(now.checked_sub(1).and_then(|i| flat.get(i)));
-                        self.chosen = next.map(|(_, r)| r.key.clone());
-                        send_clip(crate::services::clipboard::Command::Delete(id));
+            // one that took a character from the field is no Delete for the cards
+            Key::Named(Named::Delete) if self.mode() == Mode::Clipboard && !edited => {
+                match current.map(|r| r.act) {
+                    Some(Act::Clip(entry)) => {
+                        if let Some(id) = sources::clip_number_id(&entry) {
+                            // the next one takes its place in hand
+                            let next = flat.get(now + 1).or(now.checked_sub(1).and_then(|i| flat.get(i)));
+                            self.chosen = next.map(|(_, r)| r.key.clone());
+                            send_clip(crate::services::clipboard::Command::Delete(id));
+                        }
+                        Task::none()
                     }
-                    Task::none()
+                    _ => Task::none(),
                 }
-                _ => Task::none(),
-            },
+            }
             _ if captured => Task::none(),
             // The field missed its focus (its surface came up after the last try): it takes
             // the key that slipped past it, and the focus.
@@ -979,28 +983,42 @@ pub(crate) fn type_into_focused(text: Option<&str>) {
     }
 }
 
-/// The file search: fd when it is there, else find; `mtime<TAB>path` relative to `~`.
+/// `path` as the address a program is handed: with the characters an address gives a meaning
+/// (`%`, `#`, `?`, a space) written out.
+fn file_url(path: &str) -> String {
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+    const KEPT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    format!("file://{}", utf8_percent_encode(path, KEPT))
+}
+
+/// The file search: fd when it is there, else find; `mtime<TAB>path` relative to `~`, each with
+/// a NUL after it, since a name may hold a line break.
 const FILES_SCRIPT: &str = "q=$1; n=$2; cd \"$HOME\" || exit 0\n\
-{ if command -v fd >/dev/null; then timeout 3 fd --type f --fixed-strings --ignore-case --max-results \"$n\" -- \"$q\" . ;\n\
-  else g=${q//[\\*\\?\\[\\]]/}; timeout 3 find . -maxdepth 6 \\( -path '*/.*' -o -name node_modules -o -name target \\) -prune -o -type f -iname \"*$g*\" -print | head -n \"$n\"; fi; } 2>/dev/null |\n\
-while IFS= read -r f; do f=${f#./}; printf '%s\\t%s\\n' \"$(stat -c %Y -- \"$f\" 2>/dev/null || echo 0)\" \"$f\"; done";
+{ if command -v fd >/dev/null; then timeout 3 fd --print0 --type f --fixed-strings --ignore-case --max-results \"$n\" -- \"$q\" . ;\n\
+  else g=${q//[\\*\\?\\[\\]]/}; timeout 3 find . -maxdepth 6 \\( -path '*/.*' -o -name node_modules -o -name target \\) -prune -o -type f -iname \"*$g*\" -print0 | head -z -n \"$n\"; fi; } 2>/dev/null |\n\
+while IFS= read -r -d '' f; do f=${f#./}; printf '%s\\t%s\\0' \"$(stat -c %Y -- \"$f\" 2>/dev/null || echo 0)\" \"$f\"; done";
 
 async fn find_files(needle: String, limit: usize) -> (String, Vec<FileHit>) {
-    let out = output(vec![
+    let argv = vec![
         "bash".into(),
         "-c".into(),
         FILES_SCRIPT.into(),
         "launcher-files".into(),
         needle.clone(),
         limit.to_string(),
-    ], FILES_LIMIT)
-    .await;
+    ];
+    let out = output(argv, FILES_LIMIT).await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0., |d| d.as_secs_f64());
     let lower = needle.to_lowercase();
     let mut hits: Vec<(bool, i64, String)> = out
-        .lines()
+        .split('\0')
         .filter_map(|l| {
             let (t, path) = l.split_once('\t')?;
             let base = path.rsplit('/').next().unwrap_or(path).to_lowercase();
