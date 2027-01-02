@@ -116,6 +116,59 @@ fn a_no_from_polkit_or_a_bad_path_touches_nothing() {
     });
 }
 
+#[test]
+fn every_prompt_says_what_it_is_for() {
+    zbus::block_on(async {
+        let Some(r) = rig().await else { return };
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let src = base.join("src.txt");
+        std::fs::write(&src, "x").unwrap();
+        let h = HelperProxy::new(&r.client).await.unwrap();
+        let last = || r.said.lock().unwrap().last().cloned().unwrap_or_default();
+        let at = |name: &str| base.join(name).display().to_string();
+        let dir = bytes(&base);
+
+        let f = std::fs::File::open(&src).unwrap();
+        h.copy(dir, b"a", Fd::from(f.as_fd()), false).await.unwrap();
+        assert!(last().starts_with(&format!("Write “{}”", at("a"))), "{}", last());
+        h.copy(dir, b"a", Fd::from(f.as_fd()), true).await.unwrap();
+        assert!(
+            last().starts_with(&format!("Replace “{}”", at("a"))),
+            "{}",
+            last()
+        );
+        h.make_dir(dir, b"d", 0o755).await.unwrap();
+        assert!(last().contains(&at("d")), "{}", last());
+        h.rename(dir, b"a", dir, b"b", false).await.unwrap();
+        assert!(
+            last().contains(&at("a")) && last().contains(&at("b")),
+            "{}",
+            last()
+        );
+
+        // what polkit refuses still said what it was for
+        let deny = [ACTION_CHMOD, ACTION_CHOWN, ACTION_DELETE];
+        r.deny.lock().unwrap().extend(deny.map(String::from));
+        h.chmod(dir, b"b", 0o4755).await.unwrap_err();
+        let said = last();
+        assert!(
+            said.contains(&at("b")) && said.contains("4755") && said.contains("setuid"),
+            "{said}"
+        );
+        h.chown(dir, b"b", 0, u32::MAX).await.unwrap_err();
+        assert!(
+            last().contains(&at("b")) && last().contains("user 0"),
+            "{}",
+            last()
+        );
+        // a name can't rewrite the prompt
+        h.remove(dir, "x\n\u{202e}y".as_bytes()).await.unwrap_err();
+        let said = last();
+        assert!(said.contains("x\\n\\u{202e}y"), "{said}");
+        assert!(!said.contains(['\n', '\u{202e}']), "{said}");
+    });
+}
 fn rustix_uid() -> u32 {
     // SAFETY: geteuid has no preconditions.
     unsafe extern "C" {

@@ -89,9 +89,12 @@ pub fn bus() -> Option<Bus> {
 
 /// What polkit was asked: `(who, action)`.
 pub type Asked = Arc<Mutex<Vec<(String, String)>>>;
+/// What each prompt said (`polkit.message`), empty when the action's own words were left.
+pub type Said = Arc<Mutex<Vec<String>>>;
 
 pub struct FakePolkit {
     pub asked: Asked,
+    pub said: Said,
     pub deny: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -101,7 +104,7 @@ impl FakePolkit {
         &self,
         subject: (String, HashMap<String, OwnedValue>),
         action_id: String,
-        _details: HashMap<String, String>,
+        mut details: HashMap<String, String>,
         flags: u32,
         _cancellation_id: String,
     ) -> (bool, bool, HashMap<String, String>) {
@@ -110,6 +113,8 @@ impl FakePolkit {
         let who: String = subject.1["name"].clone().try_into().unwrap();
         let ok = !self.deny.lock().unwrap().contains(&action_id);
         self.asked.lock().unwrap().push((who, action_id));
+        let said = details.remove("polkit.message").unwrap_or_default();
+        self.said.lock().unwrap().push(said);
         (ok, false, HashMap::new())
     }
 }
@@ -120,12 +125,14 @@ pub struct Rig {
     _polkit: Connection,
     pub client: Connection,
     pub asked: Asked,
+    pub said: Said,
     pub deny: Arc<Mutex<HashSet<String>>>,
 }
 
 pub async fn rig() -> Option<Rig> {
     let bus = bus()?;
     let asked = Asked::default();
+    let said = Said::default();
     let deny = Arc::new(Mutex::new(HashSet::new()));
     let polkit = Builder::address(bus.address.as_str())
         .unwrap()
@@ -135,6 +142,7 @@ pub async fn rig() -> Option<Rig> {
             "/org/freedesktop/PolicyKit1/Authority",
             FakePolkit {
                 asked: asked.clone(),
+                said: said.clone(),
                 deny: deny.clone(),
             },
         )
@@ -159,6 +167,7 @@ pub async fn rig() -> Option<Rig> {
         _polkit: polkit,
         client,
         asked,
+        said,
         deny,
     })
 }

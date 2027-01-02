@@ -18,6 +18,7 @@ use zbus::message::Header;
 use zbus::zvariant::OwnedFd;
 use zbus::{Connection, interface};
 
+use crate::message;
 use crate::names::*;
 use crate::polkit::{self, Denied};
 use crate::safe::{self, Real, Refused};
@@ -116,11 +117,11 @@ pub struct Helper {
     pub idle: Arc<Idle>,
 }
 
-async fn authorize(conn: &Connection, hdr: &Header<'_>, action: &str) -> Result<(), Error> {
+async fn authorize(conn: &Connection, hdr: &Header<'_>, action: &str, message: &str) -> Result<(), Error> {
     let Some(sender) = hdr.sender() else {
         return Err(Error::NotAuthorized("a call without a sender".into()));
     };
-    polkit::check(conn, sender.as_str(), action).await?;
+    polkit::check(conn, sender.as_str(), action, message).await?;
     Ok(())
 }
 
@@ -138,7 +139,8 @@ impl Helper {
     ) -> Result<u64, Error> {
         let _busy = self.idle.enter();
         let (dir, name) = (safe::folder(&dir)?, safe::name(&name)?);
-        authorize(conn, &hdr, ACTION_COPY).await?;
+        let message = message::copy(&dir.join(&name), replace);
+        authorize(conn, &hdr, ACTION_COPY, &message).await?;
         tracing::info!("copy into {}", dir.join(&name).display());
         Ok(safe::copy(&dir, &name, source.into(), replace, &Real)?)
     }
@@ -154,7 +156,8 @@ impl Helper {
     ) -> Result<(), Error> {
         let _busy = self.idle.enter();
         let (dir, name) = (safe::folder(&dir)?, safe::name(&name)?);
-        authorize(conn, &hdr, ACTION_MKDIR).await?;
+        let message = message::make_dir(&dir.join(&name));
+        authorize(conn, &hdr, ACTION_MKDIR, &message).await?;
         tracing::info!("make {}", dir.join(&name).display());
         Ok(safe::mkdir(&dir, &name, mode, &Real)?)
     }
@@ -174,7 +177,8 @@ impl Helper {
         let _busy = self.idle.enter();
         let (from_dir, from) = (safe::folder(&from_dir)?, safe::name(&from)?);
         let (to_dir, to) = (safe::folder(&to_dir)?, safe::name(&to)?);
-        authorize(conn, &hdr, ACTION_RENAME).await?;
+        let message = message::rename(&from_dir.join(&from), &to_dir.join(&to), replace);
+        authorize(conn, &hdr, ACTION_RENAME, &message).await?;
         tracing::info!(
             "rename {} to {}",
             from_dir.join(&from).display(),
@@ -193,7 +197,8 @@ impl Helper {
     ) -> Result<u64, Error> {
         let _busy = self.idle.enter();
         let (dir, name) = (safe::folder(&dir)?, safe::name(&name)?);
-        authorize(conn, &hdr, ACTION_DELETE).await?;
+        let message = message::remove(&dir.join(&name));
+        authorize(conn, &hdr, ACTION_DELETE, &message).await?;
         tracing::info!("remove {}", dir.join(&name).display());
         Ok(safe::remove(&dir, &name, &Real)?)
     }
@@ -209,7 +214,8 @@ impl Helper {
     ) -> Result<(), Error> {
         let _busy = self.idle.enter();
         let (dir, name) = (safe::folder(&dir)?, safe::name(&name)?);
-        authorize(conn, &hdr, ACTION_CHMOD).await?;
+        let message = message::chmod(&dir.join(&name), mode);
+        authorize(conn, &hdr, ACTION_CHMOD, &message).await?;
         tracing::info!("chmod {:o} {}", mode, dir.join(&name).display());
         Ok(safe::chmod(&dir, &name, mode, &Real)?)
     }
@@ -226,7 +232,8 @@ impl Helper {
     ) -> Result<(), Error> {
         let _busy = self.idle.enter();
         let (dir, name) = (safe::folder(&dir)?, safe::name(&name)?);
-        authorize(conn, &hdr, ACTION_CHOWN).await?;
+        let message = message::chown(&dir.join(&name), uid, gid);
+        authorize(conn, &hdr, ACTION_CHOWN, &message).await?;
         let keep = |v: u32| (v != KEEP).then_some(v);
         tracing::info!("chown {uid}:{gid} {}", dir.join(&name).display());
         Ok(safe::chown(&dir, &name, keep(uid), keep(gid), &Real)?)
