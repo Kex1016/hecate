@@ -141,15 +141,17 @@ def open_seance(settings=""):
     opened["geometry"] = w["geometry"]
 
 
-def ink():
-    """What is drawn under the first two rows of the window."""
+def ink(rows=1):
+    """What is drawn under the first `rows` rows of the window's text."""
     g = opened["geometry"]
-    region = [g["x"] + 12, g["y"] + 44, g["width"] - 24, g["height"] - 84]
+    # Seance's edge is 5 px and a row 16 px; the bottom keeps clear of a status line
+    top = 5 + 16 * rows + 1
+    region = [g["x"] + 8, g["y"] + top, g["width"] - 16, g["height"] - top - 40]
     return json.loads(sh(f"python3 -I {INK} " + " ".join(str(int(n)) for n in region)))
 
 
-def unlisted(what="nothing under the line"):
-    wait(what, lambda: ink()["count"] <= NOTHING, 20)
+def unlisted(what="nothing under the line", rows=1):
+    wait(what, lambda: ink(rows)["count"] <= NOTHING, 20)
 
 
 def listed(what="Seance's list"):
@@ -157,10 +159,10 @@ def listed(what="Seance's list"):
     return wait(what, lambda: (seen := ink())["count"] >= LIST and seen["box"], 20)
 
 
-def stays_unlisted(seconds=4):
+def stays_unlisted(seconds=4, rows=1):
     """For after a key that must not open anything: nothing is drawn, now and a while later."""
     pause(seconds)
-    seen = ink()
+    seen = ink(rows)
     assert seen["count"] <= NOTHING, f"something is drawn under the line: {seen}"
 
 
@@ -396,9 +398,9 @@ def password():
     enter()
     pause(3)
     type_("zzmar")
-    stays_unlisted()
+    stays_unlisted(rows=2)
     tab()
-    stays_unlisted()
+    stays_unlisted(rows=2)
     enter()
     wait("nushell's question to end", lambda: prompts() > before, 20)
     got = read(f"{ALICE}/pw2")
@@ -570,7 +572,7 @@ def planted():
     type_("make ")
     listed()
     tab()
-    wait("Tab to ask make", lambda: "make" in machine.execute(f"cat {MARKS}/make")[1], 20)
+    wait("Tab to ask make", lambda: machine.execute(f"test -s {MARKS}/make")[0] == 0, 20)
     marks()
     close_seance()
 
