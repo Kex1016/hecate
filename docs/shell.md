@@ -216,7 +216,9 @@ Switch name in brackets where it differs from the panel's module.
   pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
   removed once used. Search opens a page in the browser that sends the region straight to
   Google Lens; the page is removed after a minute. Without a file host in between, other engines
-  can't fetch the picture, so `search.imageSearch.imageSearchEngineBaseUrl` has no effect.
+  can't fetch the picture, so `search.imageSearch.imageSearchEngineBaseUrl` has no effect, and
+  a notification says so when it is set. A region of more than 4 million pixels is shrunk first, because
+  Lens refuses pictures over about 20 MB.
 - **settings** (`settings`): the dashboard (Mod+Esc) and its pages. `settings open <page>` (or
   `settings page <page>`) opens it on one page. The page list has four groups (shell, system,
   input, hecate), and only the group of the page you are on is open. Ley is two of the pages:
