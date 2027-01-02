@@ -4,12 +4,18 @@
 //! with the list in the prompt, and the yes belongs to the bus connection that asked: its name is
 //! never given out twice, so no other program can use it, and it ends with the connection.
 //! A call that isn't on the list asks for a password of its own.
+//!
+//! Any program of the user can send a list, so the prompt has to hold against one that hides its
+//! worst entry. It names everything. Only where people keep files does it count the rest, and it
+//! says so ([`message::task`]). A list that doesn't fit is refused, and Satchel sends it in parts
+//! ([`parts`]).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use crate::message;
 use crate::names::*;
 use crate::safe::{self, Refused};
 
@@ -31,6 +37,15 @@ pub enum Change {
         from: PathBuf,
         to: PathBuf,
         replace: bool,
+    },
+    /// An empty new folder.
+    Folder {
+        at: PathBuf,
+    },
+    /// Never over something.
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
     },
     Delete {
         at: PathBuf,
@@ -66,6 +81,8 @@ impl Change {
         match self {
             Self::Write { to, replace } => ("write".into(), b(to), vec![], u32::from(*replace), 0),
             Self::Move { from, to, replace } => ("move".into(), b(from), b(to), u32::from(*replace), 0),
+            Self::Folder { at } => ("folder".into(), b(at), vec![], 0, 0),
+            Self::Rename { from, to } => ("rename".into(), b(from), b(to), 0, 0),
             Self::Delete { at } => ("delete".into(), b(at), vec![], 0, 0),
             Self::Chmod { at, mode } => ("chmod".into(), b(at), vec![], *mode, 0),
             Self::Chown { at, uid, gid } => ("chown".into(), b(at), vec![], *uid, *gid),
@@ -84,6 +101,11 @@ impl Change {
                 to: path(to)?,
                 replace: *a != 0,
             },
+            "folder" => Self::Folder { at },
+            "rename" => Self::Rename {
+                from: at,
+                to: path(to)?,
+            },
             "delete" => Self::Delete { at },
             "chmod" => Self::Chmod { at, mode: *a },
             "chown" => Self::Chown { at, uid: *a, gid: *b },
@@ -94,15 +116,29 @@ impl Change {
     pub fn action(&self) -> &'static str {
         match self {
             Self::Write { .. } => ACTION_COPY,
-            Self::Move { .. } => ACTION_RENAME,
+            Self::Move { .. } | Self::Rename { .. } => ACTION_RENAME,
+            Self::Folder { .. } => ACTION_MKDIR,
             Self::Delete { .. } => ACTION_DELETE,
             Self::Chmod { .. } => ACTION_CHMOD,
             Self::Chown { .. } => ACTION_CHOWN,
         }
     }
 
+    /// What the prompt names: what is changed, or where it is made.
+    pub(crate) fn at(&self) -> &Path {
+        match self {
+            Self::Write { to: at, .. }
+            | Self::Move { from: at, .. }
+            | Self::Rename { from: at, .. }
+            | Self::Folder { at }
+            | Self::Delete { at }
+            | Self::Chmod { at, .. }
+            | Self::Chown { at, .. } => at,
+        }
+    }
+
     /// The folder the prompt names for a write or a move.
-    fn into(&self) -> Option<&Path> {
+    pub(crate) fn dest(&self) -> Option<&Path> {
         match self {
             Self::Write { to, .. } | Self::Move { to, .. } => to.parent(),
             _ => None,
@@ -110,15 +146,26 @@ impl Change {
     }
 }
 
-/// Reads a task. It is one kind of change, into one folder and under the names things have, so
-/// one sentence can say all of it.
-pub fn read(wire: &[Wire]) -> Result<Vec<Change>, Refused> {
+/// Reads a task, and the prompt for it.
+pub fn read(wire: &[Wire]) -> Result<(Vec<Change>, String), Refused> {
     let all = wire.iter().map(Change::read).collect::<Result<Vec<_>, _>>()?;
+    let said = prompt(&all)?;
+    Ok((all, said))
+}
+
+/// What a task asks. It is one kind of change, into one folder and under the names things have, so
+/// one sentence can say all of it.
+fn prompt(all: &[Change]) -> Result<String, Refused> {
     let Some(first) = all.first() else {
         return Err(Refused::Invalid("nothing to do".into()));
     };
-    for c in &all {
-        if c.action() != first.action() || c.into() != first.into() {
+    for c in all {
+        let alone = matches!(c, Change::Folder { .. } | Change::Rename { .. }) && all.len() > 1;
+        let owner = |c: &Change| match c {
+            Change::Chown { uid, gid, .. } => Some((*uid, *gid)),
+            _ => None,
+        };
+        if alone || c.action() != first.action() || c.dest() != first.dest() || owner(c) != owner(first) {
             return Err(Refused::Invalid(
                 "one kind of change, into one folder, at a time".into(),
             ));
@@ -129,7 +176,34 @@ pub fn read(wire: &[Wire]) -> Result<Vec<Change>, Refused> {
             return Err(Refused::Invalid("a move keeps the name".into()));
         }
     }
-    Ok(all)
+    message::task(all).ok_or_else(|| Refused::Invalid("more changes than one prompt can name".into()))
+}
+
+/// The same changes in order, in as few tasks as prompts can say.
+pub fn parts(mut all: &[Change]) -> Vec<&[Change]> {
+    let mut out = vec![];
+    while !all.is_empty() {
+        // what fits still fits when it is shorter, so the end is looked for in growing steps
+        let fits = |n: usize| prompt(&all[..n]).is_ok();
+        let (mut good, mut bad) = (1, all.len() + 1);
+        let mut step = 1;
+        while good + 1 < bad {
+            let n = (good + step).min(all.len()).min(bad - 1);
+            if fits(n) {
+                (good, step) = (n, step * 2);
+            } else {
+                (bad, step) = (n, (n - good).div_ceil(2).max(1));
+                while good + 1 < bad {
+                    let n = good + (bad - good) / 2;
+                    if fits(n) { good = n } else { bad = n }
+                }
+            }
+        }
+        let (part, rest) = all.split_at(good);
+        out.push(part);
+        all = rest;
+    }
+    out
 }
 
 /// What a task may do without another password.
@@ -139,6 +213,7 @@ pub struct Allowed {
     write: HashMap<PathBuf, bool>,
     /// The names in each folder that may get a numbered copy beside them.
     numbered: HashMap<PathBuf, Vec<OsString>>,
+    folder: HashSet<PathBuf>,
     rename: HashSet<(PathBuf, PathBuf)>,
     remove: HashSet<PathBuf>,
     chmod: HashSet<(PathBuf, u32)>,
@@ -155,6 +230,12 @@ impl Allowed {
                     s.rename.insert((from.clone(), to.clone()));
                     s.remove.insert(from);
                     s.put(to, replace);
+                }
+                Change::Folder { at } => {
+                    s.folder.insert(at);
+                }
+                Change::Rename { from, to } => {
+                    s.rename.insert((from, to));
                 }
                 Change::Delete { at } => {
                     s.remove.insert(at);
@@ -178,6 +259,24 @@ impl Allowed {
                 .push(name.to_os_string());
         }
         *self.write.entry(to).or_default() |= replace;
+    }
+
+    pub fn covers(&self, c: &Change) -> bool {
+        match c {
+            Change::Write { to, replace } => self.write(to, *replace),
+            Change::Move { from, to, replace } => {
+                self.rename(from, to, false) && self.remove(from) && self.write(to, *replace)
+            }
+            Change::Folder { at } => self.folder(at),
+            Change::Rename { from, to } => self.rename(from, to, false),
+            Change::Delete { at } => self.remove(at),
+            Change::Chmod { at, mode } => self.chmod(at, *mode),
+            Change::Chown { at, uid, gid } => self.chown(at, *uid, *gid),
+        }
+    }
+
+    pub fn folder(&self, at: &Path) -> bool {
+        self.folder.contains(at) || self.write(at, false)
     }
 
     /// A file or a folder at `to`: one of the task's own, or in one.
@@ -308,6 +407,15 @@ mod tests {
         assert!(!a.rename(&p("/a/f"), &p("/b/f"), true) && !a.rename(&p("/b/f"), &p("/a/f"), false));
         assert!(!a.remove(&p("/b/f")) && !a.remove(&p("/a/f/in")) && !a.remove(&p("/a")));
 
+        // a new folder is not a file, and a new name not a removal
+        let a = Allowed::new(&[Change::Folder { at: p("/a") }]);
+        assert!(a.folder(&p("/a")) && !a.write(&p("/a"), false) && !a.folder(&p("/a/b")));
+        let a = Allowed::new(&[Change::Rename {
+            from: p("/a"),
+            to: p("/b"),
+        }]);
+        assert!(a.rename(&p("/a"), &p("/b"), false) && !a.remove(&p("/a")) && !a.write(&p("/b"), false));
+
         let a = Allowed::new(&[Change::Chmod {
             at: p("/a"),
             mode: 0o644,
@@ -330,6 +438,11 @@ mod tests {
         for c in [
             write("/e/a"),
             moved("/a/f", "/b/f"),
+            Change::Folder { at: p("/a") },
+            Change::Rename {
+                from: p("/a/f"),
+                to: p("/b/g"),
+            },
             Change::Delete { at: p("/a") },
             Change::Chmod {
                 at: p("/a"),
@@ -341,13 +454,14 @@ mod tests {
                 gid: u32::MAX,
             },
         ] {
-            assert_eq!(send(std::slice::from_ref(&c)).unwrap(), [c]);
+            assert_eq!(send(std::slice::from_ref(&c)).unwrap().0, [c]);
         }
         for bad in [
             vec![],
             vec![write("/e/a"), write("/f/a")],
             vec![write("/e/a"), Change::Delete { at: p("/e/b") }],
             vec![moved("/a/f", "/b/g")],
+            vec![Change::Folder { at: p("/a") }, Change::Folder { at: p("/b") }],
             vec![write("e/a")],
             vec![write("/e/../a")],
             vec![write("/e/a/")],
@@ -357,5 +471,35 @@ mod tests {
             assert!(send(&bad).is_err(), "{bad:?}");
         }
         assert!(read(&[("format".into(), b"/a".to_vec(), vec![], 0, 0)]).is_err());
+    }
+
+    #[test]
+    fn a_task_that_does_not_fit_goes_in_parts() {
+        let delete = |dir: &str, n: usize| {
+            let all = (0..n).map(|i| Change::Delete {
+                at: format!("{dir}/file-{i}").into(),
+            });
+            all.collect::<Vec<_>>()
+        };
+        let sizes = |all: &[Change]| {
+            let parts = parts(all);
+            assert_eq!(parts.concat(), all);
+            assert!(parts.iter().all(|p| prompt(p).is_ok()));
+            // no part could have taken the next one's first
+            for p in parts.windows(2) {
+                assert!(prompt(&[p[0], &p[1][..1]].concat()).is_err());
+            }
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&[]), []);
+        assert_eq!(sizes(&delete("/etc", 20)), [20]);
+        assert_eq!(sizes(&delete("/srv/old", 20_000)), [20_000]);
+        assert!(sizes(&delete("/etc", 100)).len() < 7);
+        let two = [delete("/srv/old", 300), delete("/srv/new", 300)].concat();
+        assert_eq!(sizes(&two), [300, 300]);
+        let long = Change::Delete {
+            at: format!("/etc/{}", "x".repeat(255)).into(),
+        };
+        assert_eq!(sizes(&[long.clone(), long.clone(), long]), [1, 1, 1]);
     }
 }

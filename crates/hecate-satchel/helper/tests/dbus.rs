@@ -247,6 +247,112 @@ fn a_task_asks_once_and_covers_only_itself() {
     });
 }
 
+/// What a hostile caller puts in its list is in the prompt, or there is no prompt.
+#[test]
+fn a_list_can_not_hide_its_worst_entry() {
+    zbus::block_on(async {
+        let Some(r) = rig().await else { return };
+        r.deny.lock().unwrap().extend(ACTIONS.map(String::from));
+        let h = HelperProxy::new(&r.client).await.unwrap();
+        let some = |dir: &str, n: usize| (0..n).map(|i| format!("{dir}/{i}")).collect::<Vec<_>>();
+        let long: Vec<_> = (0..3).map(|i| format!("/etc/{i}{}", "x".repeat(200))).collect();
+        let delete = |at: &String| Change::Delete { at: at.into() };
+        let own = |at: &String| Change::Chown {
+            at: at.into(),
+            uid: 1000,
+            gid: u32::MAX,
+        };
+        let put = |at: &String| Change::Write {
+            to: at.into(),
+            replace: true,
+        };
+        for (paths, worst) in [
+            (some("/srv/old", 4), "/home"),
+            (some("/srv/old", 300), "/home"),
+            (some("/etc", 5), "/etc/shadow"),
+            (some("/etc", 300), "/etc/shadow"),
+            (some("/home", 300), "/home/someone"),
+            (some("/", 300), "/usr"),
+            (some("/data/app", 300), "/data/app/db"),
+            (long, "/etc/shadow"),
+        ] {
+            let paths: Vec<_> = paths.into_iter().chain([worst.to_owned()]).collect();
+            let name = worst.rsplit('/').next().unwrap();
+            for (kind, wire) in [
+                (
+                    "delete",
+                    paths.iter().map(|p| delete(p).wire()).collect::<Vec<_>>(),
+                ),
+                ("chown", paths.iter().map(|p| own(p).wire()).collect()),
+                ("write", paths.iter().map(|p| put(p).wire()).collect()),
+            ] {
+                r.said.lock().unwrap().clear();
+                h.begin(&wire).await.unwrap_err();
+                let said = r.said.lock().unwrap().join("");
+                assert!(
+                    said.is_empty() || said.contains(&format!("{name}”")),
+                    "{kind}: {said}"
+                );
+                assert!(said.chars().count() <= 400, "{kind}: {said}");
+            }
+        }
+        // which one a program runs as its owner from
+        let mut modes: Vec<_> = some("/srv/old", 5)
+            .iter()
+            .map(|at| Change::Chmod {
+                at: at.into(),
+                mode: 0o644,
+            })
+            .collect();
+        modes.push(Change::Chmod {
+            at: "/srv/old/shell".into(),
+            mode: 0o4755,
+        });
+        r.said.lock().unwrap().clear();
+        let wire: Vec<_> = modes.iter().map(Change::wire).collect();
+        h.begin(&wire).await.unwrap_err();
+        let said = r.said.lock().unwrap().join("");
+        assert!(
+            said.contains("“/srv/old/shell” to 4755 (setuid: a program runs as its owner)"),
+            "{said}"
+        );
+    });
+}
+
+/// Gone while its prompt was open: the yes that comes after is nobody's.
+#[test]
+fn a_caller_that_left_before_the_yes_has_no_task() {
+    zbus::block_on(async {
+        let Some(r) = rig().await else { return };
+        let caller = zbus::connection::Builder::address(r.bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let h = HelperProxy::new(&caller).await.unwrap();
+        let leaves = caller.clone();
+        *r.during.lock().unwrap() = Some(Box::new(move || {
+            let _ = zbus::block_on(leaves.clone().close());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }));
+        let change = Change::Delete {
+            at: "/tmp/nothing".into(),
+        };
+        // not waited for: its connection is gone before an answer comes
+        std::thread::spawn(move || zbus::block_on(async { h.begin(&[change.wire()]).await }));
+        while r.said.lock().unwrap().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for _ in 0..200 {
+            if r.idle.expired(std::time::Duration::ZERO) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the task of a caller that left stayed");
+    });
+}
+
 /// A task may wait for its user, so the helper stays; it goes once the caller did.
 #[test]
 fn a_task_lasts_as_long_as_its_caller() {

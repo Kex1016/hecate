@@ -167,8 +167,8 @@ impl Helper {
         let busy = self.idle.enter();
         let sender = sender(&hdr)?;
         lock(&self.tasks).remove(sender);
-        let changes = task::read(&changes)?;
-        polkit::check(conn, sender, changes[0].action(), &message::task(&changes)).await?;
+        let (changes, message) = task::read(&changes)?;
+        polkit::check(conn, sender, changes[0].action(), &message).await?;
         tracing::info!("a task of {} changes for {sender}", changes.len());
         lock(&self.tasks).insert(sender.to_owned(), (Allowed::new(&changes), busy));
         // it may have left while the prompt was open, before there was a task to end
@@ -216,10 +216,8 @@ impl Helper {
         let _busy = self.idle.enter();
         let (dir, name) = (safe::folder(&dir)?, safe::name(&name)?);
         let message = message::make_dir(&dir.join(&name));
-        self.authorize(conn, &hdr, ACTION_MKDIR, &message, |t| {
-            t.write(&dir.join(&name), false)
-        })
-        .await?;
+        self.authorize(conn, &hdr, ACTION_MKDIR, &message, |t| t.folder(&dir.join(&name)))
+            .await?;
         tracing::info!("make {}", dir.join(&name).display());
         Ok(safe::mkdir(&dir, &name, mode, &Real)?)
     }

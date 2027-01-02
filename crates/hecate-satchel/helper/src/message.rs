@@ -1,7 +1,7 @@
 //! What the password prompt says: what is about to change, and where, in this helper's own
 //! words. Any program of the user can call the helper, so the words never name the caller.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -11,9 +11,12 @@ use crate::task::Change;
 
 /// The longest path shown whole. Longer ones lose their middle: the folder it starts in and the
 /// name at its end say the most.
-const LONGEST: usize = 160;
+const LONGEST: usize = 120;
 
-/// How many things, and modes, a prompt for a whole task names.
+/// What the shell's password box shows of a prompt; it cuts the middle out of a longer one.
+const SHOWN: usize = 400;
+
+/// How many things a prompt names as an example, when they don't all fit.
 const NAMED: usize = 4;
 
 /// A path in quotes, on one line and in reading order whatever is in it. Quotes inside it and
@@ -46,9 +49,16 @@ fn quoted_in(path: &Path, longest: usize) -> String {
         }
         shown.extend(chunk.invalid().iter().map(|b| format!("\\x{b:02x}")));
     }
-    if shown.len() > longest {
-        let end = shown.len() - longest / 2;
-        shown.splice(longest / 2..end, ["…".to_owned()]);
+    let length = |s: &String| s.chars().count();
+    if shown.iter().map(length).sum::<usize>() > longest {
+        let half = |room: &mut usize, s: &String| {
+            let left = room.checked_sub(length(s))?;
+            *room = left;
+            Some(())
+        };
+        let start = shown.iter().scan(longest / 2, half).count();
+        let end = shown.iter().rev().scan(longest / 2, half).count();
+        shown.splice(start..shown.len() - end, ["…".to_owned()]);
     }
     format!("“{}”", shown.concat())
 }
@@ -103,58 +113,87 @@ pub fn chown(at: &Path, uid: u32, gid: u32) -> String {
     format!("Give {} to {} as root.", quoted(at), owner(uid, gid))
 }
 
-/// The first few of `all`, and how many more there are.
-fn few(all: &[String], what: &str) -> String {
-    let (named, rest) = all.split_at(all.len().min(NAMED));
-    match (named, rest.len()) {
-        ([one], 0) => one.clone(),
-        ([start @ .., last], 0) => format!("{} and {last}", start.join(", ")),
-        (_, more) => format!("{} and {more} more{what}", named.join(", ")),
+/// Several things: all of them, by their names when they are in one folder.
+fn all(paths: &[&Path]) -> String {
+    let whole = |p: &Path| quoted_in(p, usize::MAX);
+    let and = |all: Vec<String>| match &all[..] {
+        [start @ .., last] if !start.is_empty() => format!("{} and {last}", start.join(", ")),
+        _ => all.concat(),
+    };
+    match (paths, folder(paths)) {
+        ([one], _) => quoted(one),
+        (_, Some(dir)) => {
+            let names = paths.iter().filter_map(|p| p.file_name());
+            format!(
+                "{} in {}",
+                and(names.map(|n| whole(Path::new(n))).collect()),
+                whole(dir)
+            )
+        }
+        _ => and(paths.iter().map(|p| whole(p)).collect()),
     }
 }
 
-/// Several paths: by their names when they are in one folder, and that folder.
-fn listed(paths: &[&Path]) -> String {
-    let folders: BTreeSet<_> = paths.iter().filter_map(|p| p.parent()).collect();
-    if let (Some(dir), 1, 2..) = (folders.first(), folders.len(), paths.len()) {
-        let names: Vec<_> = paths
-            .iter()
-            .filter_map(|p| Some(quoted_in(Path::new(p.file_name()?), LONGEST / 2)))
-            .collect();
-        return format!("{} in {}", few(&names, ""), quoted(dir));
-    }
-    let longest = if paths.len() == 1 { LONGEST } else { LONGEST / 2 };
-    let all: Vec<_> = paths.iter().map(|p| quoted_in(p, longest)).collect();
-    few(&all, &format!(" (from {} folders in all)", folders.len()))
+/// Their folder, when it is the same for all.
+fn folder<'a>(paths: &[&'a Path]) -> Option<&'a Path> {
+    let dir = paths.first()?.parent()?;
+    paths.iter().all(|p| p.parent() == Some(dir)).then_some(dir)
 }
 
-/// A whole task ([`crate::task::read`]: one kind of change, into one folder).
-pub fn task(changes: &[Change]) -> String {
-    let (mut at, mut into, mut over) = (vec![], Path::new("/"), false);
-    let (mut modes, mut owners) = (BTreeSet::new(), BTreeSet::new());
-    for c in changes {
-        at.push(match c {
-            Change::Write { to, replace } => {
-                over |= replace;
-                to.as_path()
-            }
-            Change::Move { from, to, replace } => {
-                over |= replace;
-                into = to.parent().unwrap_or(into);
-                from
-            }
-            Change::Delete { at } => at,
-            Change::Chmod { at, mode } => {
-                modes.insert(mode & 0o7777);
-                at
-            }
-            Change::Chown { at, uid, gid } => {
-                owners.insert((*uid, *gid));
-                at
-            }
-        });
+/// Whether the things in `dir` may be counted in place of named. Only in folders that hold
+/// people's files: what is not known to be harmless is named, so a folder nobody thought of costs
+/// another prompt and hides nothing. A home itself, and what disks and homes are in, is left out.
+fn may_count(dir: &Path) -> bool {
+    let parts: Vec<_> = dir.iter().skip(1).filter_map(|p| p.to_str()).collect();
+    matches!(
+        parts[..],
+        ["home", _, _, ..] | ["srv" | "mnt" | "media", _, ..] | ["run", "media", _, _, ..]
+    )
+}
+
+/// What a whole task does ([`crate::task::read`]), or `None` when that takes more than a prompt
+/// shows. Everything is named, or the prompt says that it isn't and in which folder the rest is.
+pub fn task(changes: &[Change]) -> Option<String> {
+    let at: Vec<&Path> = changes.iter().map(Change::at).collect();
+    let fits = |said: &String| said.chars().count() <= SHOWN;
+    let said = say(changes, &all(&at));
+    if fits(&said) {
+        return Some(said);
     }
-    let what = listed(&at);
+    let mode = |c: &Change| match c {
+        Change::Chmod { mode, .. } => Some(*mode),
+        _ => None,
+    };
+    let dir = folder(&at).filter(|dir| may_count(dir))?;
+    if changes.iter().any(|c| mode(c) != mode(&changes[0]))
+        || changes[0].dest().is_some_and(|dir| !may_count(dir))
+    {
+        return None;
+    }
+    let names = at
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|n| quoted(Path::new(n)));
+    let names: Vec<_> = names.take(NAMED).collect();
+    (0..=names.len()).rev().find_map(|n| {
+        let some = match n {
+            0 => String::new(),
+            n => format!(": {} and {} more", names[..n].join(", "), at.len() - n),
+        };
+        let dir = quoted_in(dir, usize::MAX);
+        let what = format!("{} things in {dir} (too many to name{some})", at.len());
+        Some(say(changes, &what)).filter(fits)
+    })
+}
+
+/// The sentence around `what` the changes are to.
+fn say(changes: &[Change], what: &str) -> String {
+    let over = changes.iter().any(|c| {
+        matches!(
+            c,
+            Change::Write { replace: true, .. } | Change::Move { replace: true, .. }
+        )
+    });
     let over = if over {
         " What has the same name there may be replaced."
     } else {
@@ -163,26 +202,34 @@ pub fn task(changes: &[Change]) -> String {
     match changes.first() {
         None => String::new(),
         Some(Change::Write { .. }) => format!("Write {what} and everything in it as root.{over}"),
-        Some(Change::Move { .. }) => {
-            format!(
-                "Move {what} and everything in it to {} as root.{over}",
-                quoted(into)
-            )
+        Some(c @ Change::Move { .. }) => {
+            let into = quoted(c.dest().unwrap_or(Path::new("/")));
+            format!("Move {what} and everything in it to {into} as root.{over}")
         }
+        Some(Change::Folder { at }) => make_dir(at),
+        Some(Change::Rename { from, to }) => rename(from, to, false),
         Some(Change::Delete { .. }) => format!("Delete {what} and everything in it for good, as root."),
         Some(Change::Chmod { .. }) => {
-            let any = modes.iter().fold(0, |a, m| a | m);
-            let modes: Vec<_> = modes.iter().map(|m| format!("{m:o}")).collect();
-            format!(
-                "Set the permissions of {what} to {} as root{}.",
-                few(&modes, ""),
-                special(any)
-            )
+            // each mode with what gets it
+            let mut modes: BTreeMap<u32, Vec<&Path>> = BTreeMap::new();
+            for c in changes {
+                if let Change::Chmod { at, mode } = c {
+                    modes.entry(mode & 0o7777).or_default().push(at);
+                }
+            }
+            if let (1, Some(mode)) = (modes.len(), modes.keys().next()) {
+                return format!(
+                    "Set the permissions of {what} to {mode:o} as root{}.",
+                    special(*mode)
+                );
+            }
+            let each: Vec<_> = modes
+                .iter()
+                .map(|(mode, at)| format!("{} to {mode:o}{}", all(at), special(*mode)))
+                .collect();
+            format!("Set permissions as root: {}.", each.join("; "))
         }
-        Some(Change::Chown { .. }) => {
-            let owners: Vec<_> = owners.iter().map(|(u, g)| owner(*u, *g)).collect();
-            format!("Give {what} to {} as root.", few(&owners, ""))
-        }
+        Some(Change::Chown { uid, gid, .. }) => format!("Give {what} to {} as root.", owner(*uid, *gid)),
     }
 }
 
@@ -211,7 +258,8 @@ mod tests {
             Change::Delete {
                 at: "/a/\u{202e}y".into(),
             },
-        ]);
+        ])
+        .unwrap();
         assert_eq!(
             said,
             "Delete “x\\u{201d} as root. \\u{201c}\\u{24}(b)” and “\\u{202e}y” in “/a” \
@@ -224,20 +272,27 @@ mod tests {
         assert!(said.contains("/shadow” as root") && said.len() < 300, "{said}");
     }
 
-    #[test]
-    fn a_task_says_what_kind_where_and_how_many() {
-        let write = |to: &str, replace| Change::Write {
+    fn write(to: String) -> Change {
+        Change::Write {
             to: to.into(),
-            replace,
-        };
+            replace: false,
+        }
+    }
+
+    #[test]
+    fn a_task_names_what_it_changes() {
         assert_eq!(
-            task(&[write("/etc/a", false)]),
+            task(&[write("/etc/a".into())]).unwrap(),
             "Write “/etc/a” and everything in it as root."
         );
-        let many: Vec<_> = (0..20).map(|n| write(&format!("/etc/{n}"), n == 19)).collect();
+        let mut some: Vec<_> = (0..6).map(|n| write(format!("/etc/{n}"))).collect();
+        some.push(Change::Write {
+            to: "/etc/old".into(),
+            replace: true,
+        });
         assert_eq!(
-            task(&many),
-            "Write “0”, “1”, “2”, “3” and 16 more in “/etc” and everything in it as root. \
+            task(&some).unwrap(),
+            "Write “0”, “1”, “2”, “3”, “4”, “5” and “old” in “/etc” and everything in it as root. \
              What has the same name there may be replaced."
         );
         let moved = |from: &str| Change::Move {
@@ -246,20 +301,54 @@ mod tests {
             replace: false,
         };
         assert_eq!(
-            task(&[moved("/a/x"), moved("/b/y")]),
+            task(&[moved("/a/x"), moved("/b/y")]).unwrap(),
             "Move “/a/x” and “/b/y” and everything in it to “/srv” as root."
         );
-        let mode = |n: u32, mode| Change::Chmod {
-            at: format!("/{n}/f").into(),
-            mode,
-        };
-        let many: Vec<_> = (0..6)
-            .map(|n| mode(n, if n == 5 { 0o4755 } else { 0o644 }))
-            .collect();
+        let mode = |at: &str, mode| Change::Chmod { at: at.into(), mode };
         assert_eq!(
-            task(&many),
-            "Set the permissions of “/0/f”, “/1/f”, “/2/f”, “/3/f” and 2 more (from 6 folders in all) \
-             to 644 and 4755 as root (setuid: a program runs as its owner)."
+            task(&[mode("/a/x", 0o644), mode("/b/z", 0o4755), mode("/a/y", 0o644)]).unwrap(),
+            "Set permissions as root: “x” and “y” in “/a” to 644; “/b/z” to 4755 (setuid: a \
+             program runs as its owner)."
         );
+    }
+
+    #[test]
+    fn a_task_counts_only_where_people_keep_files() {
+        let many = |dir: &str| task(&(0..200).map(|n| write(format!("{dir}/{n}"))).collect::<Vec<_>>());
+        assert_eq!(
+            many("/srv/app").unwrap(),
+            "Write 200 things in “/srv/app” (too many to name: “0”, “1”, “2”, “3” and 196 more) \
+             and everything in it as root."
+        );
+        for dir in ["/home/d/x", "/mnt/disk", "/media/disk", "/run/media/d/disk"] {
+            assert!(many(dir).is_some(), "{dir}");
+        }
+        for dir in [
+            "",
+            "/etc",
+            "/etc/x",
+            "/home",
+            "/home/d",
+            "/srv",
+            "/mnt",
+            "/run/media/d",
+            "/var/lib",
+            "/data/x",
+            "/srvx/y",
+        ] {
+            assert_eq!(many(dir), None, "{dir}");
+        }
+        // one change always has a prompt, whatever it is called
+        let odd = format!("/e/{}", "\u{202e}".repeat(80));
+        for c in [
+            write(odd.clone()),
+            Change::Move {
+                from: odd.clone().into(),
+                to: format!("/f/{}", &odd[3..]).into(),
+                replace: true,
+            },
+        ] {
+            assert!(task(&[c]).is_some());
+        }
     }
 }
