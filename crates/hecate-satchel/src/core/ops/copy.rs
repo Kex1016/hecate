@@ -197,40 +197,51 @@ fn commit_staged(ctx: &Ctx, staging: Staging, out: &File, dst: &Path, replace: R
 }
 
 /// Copies the bytes of `src` into `out` from `start` to `end`, preferring `copy_file_range`.
-/// Returns false if the kernel can't do it for these files (caller falls back).
+/// Where the kernel can't do it for these files, or fails without saying on which side, the
+/// bytes are read and written here.
 fn copy_range(
     ctx: &Ctx,
     src: &File,
     out: &File,
     start: u64,
     end: u64,
-    dst: &Path,
+    (src_path, dst): (&Path, &Path),
     kernel: &mut bool,
 ) -> Result<()> {
     let mut off = start;
     while off < end {
         ctx.checkpoint()?;
-        ctx.fault(Point::Read, dst)?;
+        ctx.fault(Point::Read, src_path)?;
         ctx.fault(Point::Write, dst)?;
         let want = ((end - off) as usize).min(CHUNK);
         if *kernel {
             let (mut off_in, mut off_out) = (off, off);
-            match rfs::copy_file_range(src, Some(&mut off_in), out, Some(&mut off_out), want) {
+            let copied = match ctx.fault(Point::CopyRange, dst) {
+                Ok(()) => rfs::copy_file_range(src, Some(&mut off_in), out, Some(&mut off_out), want),
+                Err(e) => Err(Errno::from_raw_os_error(e.raw_os_error().unwrap_or(libc::EIO))),
+            };
+            match copied {
                 Ok(0) => *kernel = false, // procfs-like or a FUSE that says nothing: read it ourselves
                 Ok(n) => {
                     off += n as u64;
                     ctx.progress.add_bytes(n as u64);
                     continue;
                 }
-                Err(Errno::XDEV | Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP | Errno::PERM) => {
-                    *kernel = false
-                }
+                Err(
+                    Errno::XDEV
+                    | Errno::NOSYS
+                    | Errno::INVAL
+                    | Errno::OPNOTSUPP
+                    | Errno::PERM
+                    // the source or the destination: the calls below tell
+                    | Errno::IO,
+                ) => *kernel = false,
                 Err(e) => return Err(Error::errno(Op::Write, dst, e)),
             }
         }
         // read and write
         let mut buf = vec![0u8; BUF.min(want)];
-        let n = rustix::io::pread(src, &mut buf, off).map_err(|e| Error::errno(Op::Read, dst, e))?;
+        let n = rustix::io::pread(src, &mut buf, off).map_err(|e| Error::errno(Op::Read, src_path, e))?;
         if n == 0 {
             break; // the source shrank under us; the size check catches it
         }
@@ -372,7 +383,7 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
         let sparse = meta.blocks() * 512 < size;
         let mut kernel = true;
         for (start, end) in extents(&input, size, sparse) {
-            if let Err(e) = copy_range(ctx, &input, &out, start, end, dst, &mut kernel) {
+            if let Err(e) = copy_range(ctx, &input, &out, start, end, (src, dst), &mut kernel) {
                 ctx.progress.bytes_done.store(before, Ordering::Relaxed);
                 return Err(e);
             }

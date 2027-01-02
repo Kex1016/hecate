@@ -23,6 +23,8 @@ pub enum Point {
     Read,
     /// Each chunk written (or cloned) to the destination.
     Write,
+    /// Each `copy_file_range` call, which reads and writes in one.
+    CopyRange,
     /// Syncing a written file.
     Sync,
     /// Setting permissions, times or attributes.
@@ -49,7 +51,7 @@ impl Point {
             Point::OpenSource => Op::Open,
             Point::Create => Op::Create,
             Point::Read => Op::Read,
-            Point::Write => Op::Write,
+            Point::Write | Point::CopyRange => Op::Write,
             Point::Sync => Op::Sync,
             Point::Attrs | Point::Times => Op::Times,
             Point::Mode => Op::Chmod,

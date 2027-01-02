@@ -511,3 +511,39 @@ fn a_destination_that_keeps_no_attributes_still_gets_the_file() {
         assert!(!dst.join("f").exists());
     }
 }
+
+/// `copy_file_range` says only that something failed: the plain read and write that follow say
+/// which side, and a source that can't be read costs that file, not the rest.
+#[test]
+fn an_unreadable_file_is_named_and_the_rest_is_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+    for n in ["a", "b", "c"] {
+        write(&src.join(n), b"data");
+    }
+    std::fs::create_dir(&dst).unwrap();
+    let go = |faults: Faults| {
+        let ctx = Ctx {
+            faults: Some(Arc::new(faults)),
+            ..Ctx::new()
+        };
+        let opts = CopyOpts {
+            reflink: Reflink::Never,
+            ..CopyOpts::default()
+        };
+        Transfer::new(&ctx, Mode::Copy, opts, &mut never).into_dir(std::slice::from_ref(&src), &dst)
+    };
+    let r = go(Faults::new().fail(Point::Read, 1, libc::EIO));
+    assert!(r.fatal.is_none(), "{r:?}");
+    assert_eq!(r.failed.len(), 1);
+    assert!(
+        matches!(&r.failed[0], Error::Io { op: Op::Read, path, .. } if *path == src.join("b")),
+        "{r:?}"
+    );
+    assert!(dst.join("src/a").exists() && dst.join("src/c").exists() && !dst.join("src/b").exists());
+    std::fs::remove_dir_all(dst.join("src")).unwrap();
+
+    let r = go(Faults::new().fail(Point::CopyRange, 1, libc::EIO));
+    assert!(r.is_clean(), "{r:?}");
+    assert_eq!(std::fs::read(dst.join("src/b")).unwrap(), b"data");
+}
