@@ -36,6 +36,9 @@ struct Args {
     /// Leave the screenshot tool out
     #[arg(long)]
     no_screenshots: bool,
+    /// Leave out the tool that reads the notification history
+    #[arg(long)]
+    no_notifications: bool,
     /// Config file [default: $XDG_CONFIG_HOME/hecate/mcp.toml]
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -90,6 +93,9 @@ fn load_config(args: &Args) -> anyhow::Result<Config> {
     }
     if args.no_screenshots {
         config.screenshots = false;
+    }
+    if args.no_notifications {
+        config.notifications = false;
     }
     Ok(config)
 }

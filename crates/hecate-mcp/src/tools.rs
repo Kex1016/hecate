@@ -19,6 +19,7 @@ const GRIM_TIMEOUT: Duration = Duration::from_secs(10);
 enum Needs {
     Nothing,
     Screenshots,
+    Notifications,
     Allowed(Permission),
 }
 
@@ -130,7 +131,7 @@ const TOOLS: &[Tool] = &[
         title: "List notifications",
         description: "Desktop notifications the hecate shell keeps in its history, newest first: app, \
                       summary, body, urgency and time.",
-        needs: Needs::Nothing,
+        needs: Needs::Notifications,
         properties: || {
             json!({
                 "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "How many, newest first (default 20)" },
@@ -233,6 +234,7 @@ impl Tools {
         match tool.needs {
             Needs::Nothing => true,
             Needs::Screenshots => self.config.screenshots,
+            Needs::Notifications => self.config.notifications,
             Needs::Allowed(p) => self.config.allows(p),
         }
     }
@@ -284,6 +286,9 @@ impl Tools {
         if !self.config.screenshots {
             s.push_str(" Screenshots are turned off.");
         }
+        if !self.config.notifications {
+            s.push_str(" Reading notifications is turned off.");
+        }
         s
     }
 
@@ -297,6 +302,9 @@ impl Tools {
                      ~/.config/hecate/mcp.toml",
                     p.name()
                 ),
+                Needs::Notifications => "reading notifications is turned off (notifications = false in \
+                                         ~/.config/hecate/mcp.toml)"
+                    .into(),
                 _ => "screenshots are turned off (screenshots = false in ~/.config/hecate/mcp.toml)".into(),
             })
         } else if !args.is_object() && !args.is_null() {

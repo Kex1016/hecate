@@ -6,6 +6,7 @@
 //! ```toml
 //! allow = ["windows", "tint", "notify"]   # or ["all"]
 //! screenshots = true
+//! notifications = true                    # reading the history
 //! notifications_file = "~/.cache/quickshell/notifications/notifications.json"
 //! grim = "grim"
 //! notify_send = "notify-send"
@@ -56,6 +57,8 @@ impl Permission {
 pub struct Config {
     pub allow: BTreeSet<Permission>,
     pub screenshots: bool,
+    /// Reading the notification history: message previews, one-time codes.
+    pub notifications: bool,
     pub notifications_file: PathBuf,
     pub grim: String,
     pub notify_send: String,
@@ -66,6 +69,7 @@ impl Default for Config {
         Config {
             allow: BTreeSet::new(),
             screenshots: true,
+            notifications: true,
             notifications_file: default_notifications_file(),
             grim: "grim".into(),
             notify_send: "notify-send".into(),
@@ -80,6 +84,7 @@ struct File {
     #[serde(default)]
     allow: Vec<String>,
     screenshots: Option<bool>,
+    notifications: Option<bool>,
     notifications_file: Option<String>,
     grim: Option<String>,
     notify_send: Option<String>,
@@ -98,6 +103,9 @@ impl Config {
         }
         if let Some(s) = file.screenshots {
             self.screenshots = s;
+        }
+        if let Some(n) = file.notifications {
+            self.notifications = n;
         }
         if let Some(p) = file.notifications_file {
             self.notifications_file = expand_home(&p);
@@ -149,18 +157,20 @@ mod tests {
             assert!(!c.allows(p), "{p:?}");
         }
         assert!(c.screenshots);
+        assert!(c.notifications);
     }
 
     #[test]
     fn file_settings() {
         let mut c = Config::default();
         c.apply_toml(
-            "allow = [\"tint\"]\nscreenshots = false\ngrim = \"/bin/grim\"\nnotifications_file = \"/n.json\"\n",
+            "allow = [\"tint\"]\nscreenshots = false\nnotifications = false\ngrim = \"/bin/grim\"\nnotifications_file = \"/n.json\"\n",
         )
         .unwrap();
         assert!(c.allows(Permission::Tint));
         assert!(!c.allows(Permission::Windows));
         assert!(!c.screenshots);
+        assert!(!c.notifications);
         assert_eq!(c.grim, "/bin/grim");
         assert_eq!(c.notifications_file, PathBuf::from("/n.json"));
 
