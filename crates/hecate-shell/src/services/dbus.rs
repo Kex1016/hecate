@@ -8,7 +8,7 @@ use zbus::names::InterfaceName;
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{Connection, MatchRule, MessageStream};
 
-use super::value::{Props, owned};
+use super::value::{LeanProps, Props, owned};
 
 /// One `PropertiesChanged`.
 #[derive(Debug, Clone)]
@@ -186,16 +186,25 @@ pub async fn signals_from(
 
 /// `GetAll` on one object.
 pub async fn get_all(conn: &Connection, dest: &str, path: &str, iface: &str) -> zbus::Result<Props> {
-    let reply = conn
-        .call_method(
-            Some(dest),
-            path,
-            Some("org.freedesktop.DBus.Properties"),
-            "GetAll",
-            &(InterfaceName::try_from(iface)?,),
-        )
-        .await?;
+    let reply = ask_all(conn, dest, path, iface).await?;
     reply.body().deserialize::<Props>()
+}
+
+/// [`get_all`] of an object of an app's, which may have anything in it.
+pub async fn get_all_lean(conn: &Connection, dest: &str, path: &str, iface: &str) -> zbus::Result<LeanProps> {
+    let reply = ask_all(conn, dest, path, iface).await?;
+    reply.body().deserialize::<LeanProps>()
+}
+
+async fn ask_all(conn: &Connection, dest: &str, path: &str, iface: &str) -> zbus::Result<zbus::Message> {
+    conn.call_method(
+        Some(dest),
+        path,
+        Some("org.freedesktop.DBus.Properties"),
+        "GetAll",
+        &(InterfaceName::try_from(iface)?,),
+    )
+    .await
 }
 
 /// `Get` of one property.
