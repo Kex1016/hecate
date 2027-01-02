@@ -434,6 +434,11 @@ mod tests {
             to: p(to),
             replace: false,
         };
+        let own = |uid, gid| Change::Chown {
+            at: p("/a"),
+            uid,
+            gid,
+        };
         let send = |c: &[Change]| read(&c.iter().map(Change::wire).collect::<Vec<_>>());
         for c in [
             write("/e/a"),
@@ -462,6 +467,9 @@ mod tests {
             vec![write("/e/a"), Change::Delete { at: p("/e/b") }],
             vec![moved("/a/f", "/b/g")],
             vec![Change::Folder { at: p("/a") }, Change::Folder { at: p("/b") }],
+            // the prompt names one owner
+            vec![own(1000, 1000), own(0, 1000)],
+            vec![own(1000, 1000), own(1000, 0)],
             vec![write("e/a")],
             vec![write("/e/../a")],
             vec![write("/e/a/")],
@@ -500,6 +508,6 @@ mod tests {
         let long = Change::Delete {
             at: format!("/etc/{}", "x".repeat(255)).into(),
         };
-        assert_eq!(sizes(&[long.clone(), long.clone(), long]), [1, 1, 1]);
+        assert_eq!(sizes(&vec![long; 10]), [7, 3]);
     }
 }

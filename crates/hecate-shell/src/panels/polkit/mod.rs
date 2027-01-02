@@ -300,6 +300,15 @@ impl Panel for Polkit {
 /// The most of what somebody else wrote that is drawn, in characters.
 const SAID: usize = 400;
 
+/// The most of what is asked for that is drawn. Satchel's helper names up to this much (`SHOWN` in
+/// its `message.rs`) and refuses more, as a cut would hide what the password is for.
+const ASKED: usize = 2000;
+
+/// What the password is for.
+fn asked(req: &Request) -> String {
+    plain(req.clean_message(), ASKED)
+}
+
 fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     let ready = p.ready();
     let user = req
@@ -307,7 +316,7 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
         .get(req.user)
         .map_or_else(common::user, |u| u.name.clone());
     // the program that asks, its policy file and PAM's modules write these
-    let message = plain(req.clean_message(), SAID);
+    let message = asked(req);
     let mut body = column![
         haiiro_iced::body("Something asks for more than you usually give it.")
             .ink(Ink::Rose)
@@ -482,6 +491,18 @@ mod tests {
         let _ = p.update(state(Some(request(2, true, 0))), &ctx());
         assert!(!p.seen);
         let _ = p.update(state(None), &ctx());
+    }
+
+    /// Satchel's helper names every file, at most this long. A cut would hide some.
+    #[test]
+    fn a_long_list_of_files_is_shown_whole() {
+        let mut r = request(1, true, 0);
+        let names: Vec<_> = (10..30)
+            .map(|n| format!("“{n}-{}.jpg”", "n".repeat(70)))
+            .collect();
+        r.message = format!("Write 20 things as root. They are: {}.", names.join(", "));
+        assert!(r.message.chars().count() > 1600);
+        assert_eq!(format!("{}.", asked(&r)), r.message);
     }
 
     #[test]

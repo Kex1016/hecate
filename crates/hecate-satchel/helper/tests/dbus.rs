@@ -211,7 +211,8 @@ fn a_task_asks_once_and_covers_only_itself() {
         assert_eq!(
             said,
             format!(
-                "Delete “a” and “b” in “{}” and everything in it for good, as root.",
+                "Delete 2 things in “{}” for good as root, folders with everything in them. \
+                 They are: “a” and “b”.",
                 base.display()
             )
         );
@@ -255,7 +256,7 @@ fn a_list_can_not_hide_its_worst_entry() {
         r.deny.lock().unwrap().extend(ACTIONS.map(String::from));
         let h = HelperProxy::new(&r.client).await.unwrap();
         let some = |dir: &str, n: usize| (0..n).map(|i| format!("{dir}/{i}")).collect::<Vec<_>>();
-        let long: Vec<_> = (0..3).map(|i| format!("/etc/{i}{}", "x".repeat(200))).collect();
+        let long: Vec<_> = (0..9).map(|i| format!("/etc/{i}{}", "x".repeat(200))).collect();
         let delete = |at: &String| Change::Delete { at: at.into() };
         let own = |at: &String| Change::Chown {
             at: at.into(),
@@ -268,12 +269,14 @@ fn a_list_can_not_hide_its_worst_entry() {
         };
         for (paths, worst) in [
             (some("/srv/old", 4), "/home"),
-            (some("/srv/old", 300), "/home"),
+            (some("/srv/old", 1000), "/home"),
             (some("/etc", 5), "/etc/shadow"),
-            (some("/etc", 300), "/etc/shadow"),
-            (some("/home", 300), "/home/someone"),
-            (some("/", 300), "/usr"),
-            (some("/data/app", 300), "/data/app/db"),
+            (some("/etc", 1000), "/etc/shadow"),
+            (some("/home", 1000), "/home/someone"),
+            (some("/", 1000), "/usr"),
+            (some("/data/app", 1000), "/data/app/db"),
+            (some("/srv/home", 1000), "/srv/home/someone"),
+            (some("/srv/old", 1000), "/srv/old/etc"),
             (long, "/etc/shadow"),
         ] {
             let paths: Vec<_> = paths.into_iter().chain([worst.to_owned()]).collect();
@@ -293,7 +296,7 @@ fn a_list_can_not_hide_its_worst_entry() {
                     said.is_empty() || said.contains(&format!("{name}”")),
                     "{kind}: {said}"
                 );
-                assert!(said.chars().count() <= 400, "{kind}: {said}");
+                assert!(said.chars().count() <= 2000, "{kind}: {said}");
             }
         }
         // which one a program runs as its owner from
@@ -313,7 +316,7 @@ fn a_list_can_not_hide_its_worst_entry() {
         h.begin(&wire).await.unwrap_err();
         let said = r.said.lock().unwrap().join("");
         assert!(
-            said.contains("“/srv/old/shell” to 4755 (setuid: a program runs as its owner)"),
+            said.contains("To 4755 (setuid: a program runs as its owner): “shell”;"),
             "{said}"
         );
     });

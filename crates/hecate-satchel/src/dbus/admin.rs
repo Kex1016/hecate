@@ -1071,7 +1071,7 @@ mod tests {
     #[test]
     fn a_task_too_long_for_one_prompt_asks_for_each_part() {
         let (_t, base) = base();
-        let names: Vec<_> = (0..60).map(|n| format!("file-{n}")).collect();
+        let names: Vec<_> = (0..60).map(|n| format!("file-{n}-{}", "n".repeat(60))).collect();
         let sources = files(
             &base.join("from"),
             &names.iter().map(String::as_str).collect::<Vec<_>>(),
