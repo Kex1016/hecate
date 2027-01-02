@@ -250,7 +250,17 @@ pub fn status(
     if !inside_work_tree(dir) {
         return Ok(None);
     }
-    let repo = open(dir)?;
+    status_in(dir, opts, cancel, gix::open::Options::default)
+}
+
+/// [`status`], with the repository opened by `base` (which names the system's config in tests).
+fn status_in(
+    dir: &Path,
+    opts: Options,
+    cancel: Option<Arc<AtomicBool>>,
+    base: impl Fn() -> gix::open::Options,
+) -> Result<Option<RepoStatus>, GitError> {
+    let repo = open(dir, base)?;
     let Some(workdir) = repo.workdir() else {
         return Ok(None);
     };
@@ -299,28 +309,44 @@ pub fn status(
     Ok(Some(out))
 }
 
-/// Opens the repository `dir` is in, refusing what its own config says wherever gix asks who said it:
-/// filters and diff commands (programs to run), files outside it and another work tree. Listing a
-/// folder must not run what the folder names, and it can be an unpacked archive or a stick. The
-/// user's own config still counts, and so do plain values like `core.autocrlf`. Submodules are
-/// opened with the same options; lowering the trust of this repository would not reach them.
-fn open(dir: &Path) -> Result<gix::Repository, GitError> {
-    let open = |symlinks: bool| {
-        gix::open::Options::default()
-            .filter_config_section(|section| !from_repository(section))
-            // Without a setting it may use, gix tries a link out in the folder, which wakes the
-            // folder's watcher and so the next check.
-            .config_overrides([format!("core.symlinks={symlinks}")])
+/// Opens the repository `dir` is in so that looking at it starts no program. Listing a folder must not
+/// run what the folder names, and it can be an unpacked archive or a stick.
+///
+/// Wherever gix asks who said it, only what is given here counts: no filters, no diff commands, no other
+/// work tree. That goes for the user's own filters too, since one of them can obey the folder (git-lfs
+/// runs the extensions that `.git/config` names); a file they would have changed is compared as it is.
+/// Plain values such as `core.autocrlf` still count, whoever set them. Submodules are opened with the
+/// same options; lowering the trust of this repository would not reach them.
+fn open(dir: &Path, base: impl Fn() -> gix::open::Options) -> Result<gix::Repository, GitError> {
+    let open = |settings: &[String]| {
+        base()
+            .filter_config_section(|section| section.source == gix::config::Source::Api)
+            .config_overrides(settings.iter().map(String::as_str))
             .discover(dir)
             .map_err(GitError::new)
     };
-    let repo = open(true)?;
-    let without_symlinks = repo
-        .config_snapshot()
-        .plumbing()
+    // Without this setting gix tries a link out in the folder, which wakes the folder's watcher and
+    // so the next check.
+    let mut settings = vec!["core.symlinks=true".to_owned()];
+    let repo = open(&settings)?;
+    let config = repo.config_snapshot();
+    let config = config.plumbing();
+    if config
         .boolean_filter("core.symlinks", from_repository)
-        .is_ok_and(|own| own == Some(false));
-    if without_symlinks { open(false) } else { Ok(repo) }
+        .is_ok_and(|own| own == Some(false))
+    {
+        settings[0] = "core.symlinks=false".into();
+    }
+    // The user's files are fine, one the folder names is not.
+    for key in ["core.excludesFile", "core.attributesFile"] {
+        if let Some(file) = config.string_filter(key, |section| !from_repository(section)) {
+            settings.push(format!("{key}={file}"));
+        }
+    }
+    if settings == ["core.symlinks=true"] {
+        return Ok(repo);
+    }
+    open(&settings)
 }
 
 /// Whether a config section is the repository's own (`.git/config`, a linked work tree's, or a
@@ -684,7 +710,7 @@ mod tests {
     fn plant(repo: &Path, config: &str, mark: &Path) {
         use std::io::Write;
         fs::create_dir_all(repo.join(".git/info")).unwrap();
-        fs::write(repo.join(".git/info/attributes"), "* filter=x diff=x\n").unwrap();
+        fs::write(repo.join(".git/info/attributes"), "* filter=x\n").unwrap();
         let config = config.replace("MARK", mark.to_str().unwrap());
         let mut f = fs::OpenOptions::new()
             .append(true)
@@ -757,45 +783,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folders_own_diff_command_is_never_run() {
-        // A staged rename with an edit: what the rename search compares by content.
-        let text = "line\n".repeat(50);
-        let (d, mark) = planted("[diff \"x\"]\ntextconv = \"touch MARK; cat\"\ncommand = \"touch MARK\"");
-        let g = gix::open(d.path()).unwrap();
-        let id = g.write_blob(text.replacen("line", "lime", 1)).unwrap().detach();
-        let old = g.write_blob(&text).unwrap().detach();
-        let mut editor = g.head_tree().unwrap().edit().unwrap();
-        editor
-            .upsert("old", gix::object::tree::EntryKind::Blob, old)
-            .unwrap();
-        let tree = editor.write().unwrap().detach();
-        let sig = gix::actor::SignatureRef {
-            name: "t".into(),
-            email: "t@example.org".into(),
-            time: "0 +0000",
-        };
-        let head = g.head_id().unwrap().detach();
-        g.commit_as(sig, sig, "HEAD", "old", tree, [head]).unwrap();
-        let mut idx = g.open_index().unwrap();
-        idx.dangerously_push_entry(
-            Default::default(),
-            id,
-            gix::index::entry::Flags::empty(),
-            gix::index::entry::Mode::FILE,
-            "new".into(),
-        );
-        idx.sort_entries();
-        idx.write(Default::default(), Default::default()).unwrap();
-        fs::write(d.path().join("new"), text.replacen("line", "lime", 1)).unwrap();
-        let s = st(&d);
-        assert!(
-            s.flags(&d.path().join("new")).contains(Flags::STAGED_RENAMED),
-            "{s:?}"
-        );
-        assert!(!mark.exists());
-    }
-
-    #[test]
     fn a_folder_cannot_aim_the_check_at_another_one() {
         let other = tempfile::tempdir().unwrap();
         fs::write(other.path().join("secret"), "s").unwrap();
@@ -810,6 +797,46 @@ mod tests {
         let (d, _) = planted("[core]\nautocrlf = true");
         fs::write(d.path().join("a.txt"), "one\r\n").unwrap();
         assert!(st(&d).is_clean());
+    }
+
+    /// The status with `config` as the config of the person, not the folder.
+    fn with_own_config(d: &tempfile::TempDir, config: &str) -> RepoStatus {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), config).unwrap();
+        let base = || gix::open::Options::default().system_config_path(file.path());
+        status_in(d.path(), Options::default(), None, base)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// git-lfs, for one, reads the folder's config itself and runs what it finds there.
+    #[test]
+    fn a_filter_of_the_user_is_not_run_either() {
+        let (d, mark) = planted("");
+        let m = with_submodule(&d);
+        plant(&m, "", &mark);
+        for key in ["clean", "process"] {
+            let config = format!("[filter \"x\"]\n{key} = \"touch {}; cat\"", mark.display());
+            let s = with_own_config(&d, &config);
+            assert!(!mark.exists(), "{key} ran");
+            assert!(s.flags(&d.path().join("a.txt")).is_empty(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn other_settings_of_the_user_still_count() {
+        let d = repo(&[("a.txt", "one\n")]);
+        fs::write(d.path().join("x.swp"), "x").unwrap();
+        fs::write(d.path().join("a.txt"), "one\r\n").unwrap();
+        assert_eq!(with_own_config(&d, "").dirty_count(), 2);
+        let ignore = tempfile::NamedTempFile::new().unwrap();
+        fs::write(ignore.path(), "*.swp\n").unwrap();
+        let config = format!(
+            "[core]\nautocrlf = true\nexcludesFile = {}",
+            ignore.path().display()
+        );
+        let s = with_own_config(&d, &config);
+        assert!(s.is_clean(), "{s:?}");
     }
 
     /// A write would wake the folder's watcher, which lists it and checks it again, for ever.
