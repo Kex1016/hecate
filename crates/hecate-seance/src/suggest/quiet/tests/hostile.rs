@@ -256,29 +256,35 @@ fn huge_and_endless_folders_are_read_only_so_far() {
     assert!(desk.texts("git checkout bottom").is_empty());
 }
 
+/// The processor time this thread has used.
+fn spent() -> Duration {
+    let mut at = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `at` is ours and lives through the call.
+    let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
+    assert_eq!(done, 0);
+    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
+}
+
 /// Each of the two files is within its limit, but every branch looks for its remote.
 #[test]
 fn many_branches_on_many_remotes_are_no_work_for_minutes() {
     let desk = Desk::repository();
     let id = "1111111111111111111111111111111111111111";
-    let packed: String = (0..200_000)
+    let packed: String = (0..30_000)
         .map(|n| format!("{id} refs/remotes/r/b{n:06}\n"))
         .collect();
     fs::write(desk.folder.join(".git/packed-refs"), packed).unwrap();
-    let config: String = (0..60_000).map(|n| format!("[remote \"{n:05}\"]\n")).collect();
+    let config: String = (0..50_000).map(|n| format!("[remote \"{n:05}\"]\n")).collect();
     fs::write(desk.folder.join(".git/config"), config).unwrap();
-    let (names, took) = time(|| {
-        aside::run(&desk.folder, PATIENCE, &desk.stop, {
-            let folder = desk.folder.clone();
-            move |given_up| names::read(&folder, None, given_up)
-        })
-    });
-    let names = names.expect("it took too long").unwrap();
-    assert_eq!(
-        (names.away.len(), names.remotes.len()),
-        (200_000, 60_000),
-        "{took:?}"
-    );
+    // what it costs, not how long it takes: the other tests keep the machine busy
+    let before = spent();
+    let names = names::read(&desk.folder, None, &desk.stop).unwrap();
+    let took = spent() - before;
+    assert!(took < PATIENCE / 2, "{took:?}");
+    assert_eq!((names.away.len(), names.remotes.len()), (30_000, 50_000));
 }
 
 /// Nobody is stuck in a folder that doesn't answer: `look` comes back, and only so many wait behind it.

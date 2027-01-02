@@ -104,6 +104,8 @@ impl Desk {
                 "init.defaultBranch=main",
             ])
             .args(["-c", "protocol.file.allow=always", "-c", "commit.gpgSign=false"])
+            // it would go on behind the test's back, and never end in a file that has no end
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(folder)
             .env("HOME", self.at("home"))
