@@ -233,8 +233,11 @@ fn plan(frame: &Frame, ask: &Ask) -> (usize, usize, Trim) {
 
 /// Makes the box as large as there is room for.
 pub fn fit(frame: &Frame, ask: &mut Ask) {
-    let (cols, rows, _) = plan(frame, ask);
-    ask.preview.fit(cols, rows);
+    // A new box has no rows yet, so the line about the rows below only counts the second time.
+    for _ in 0..2 {
+        let (cols, rows, _) = plan(frame, ask);
+        ask.preview.fit(cols, rows);
+    }
 }
 
 fn asked(ask: &Ask, unread: bool) -> Asked {

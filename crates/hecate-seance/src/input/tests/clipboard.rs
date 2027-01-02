@@ -276,6 +276,40 @@ fn a_question_fits_in_a_small_window() {
     }
 }
 
+/// The line about what is below counts from the first time the question is drawn.
+#[test]
+fn a_new_question_fits_before_anything_else_happens() {
+    use haiiro_iced::iced::advanced::renderer::Headless;
+    use haiiro_iced::iced::advanced::{layout, widget::Tree};
+    use haiiro_iced::iced::{Pixels, Renderer};
+    let mut t = tab("cat");
+    let new = Renderer::new(haiiro_iced::fonts::MONO, Pixels(16.), Some("tiny-skia"));
+    let renderer = futures::executor::block_on(new).unwrap();
+    let text = "echo a rather long line \x01\n".repeat(30);
+    for (cols, rows) in [(110, 20), (80, 24), (80, 20), (60, 24), (60, 14)] {
+        let zoom = Zoom::One;
+        t.area = Area::new(24. + f32::from(cols) * 8., 16. + f32::from(rows) * 16.);
+        t.until("its size", |t| {
+            (t.term.frame().size == widget::Size { cols, rows, zoom }).then_some(())
+        });
+        t.clipboard = Some(text.clone());
+        t.run("paste");
+        t.until("a question", |t| t.hand.asks().then_some(()));
+        let ask = &mut t.hand.asks[0];
+        ask.preview = Preview::new(Clean::new(&text));
+        crate::input::view::fit(&t.term.frame(), ask);
+        let mut foot = t.hand.foot_of_question(&t.term, Look::default());
+        let mut tree = Tree::new(&foot);
+        let limits = layout::Limits::new(Area::ZERO, Area::new(t.area.width, 9999.));
+        let laid = foot.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let (high, room) = (laid.size().height, t.area.height);
+        assert!(high <= room, "{cols} by {rows}: {high} of {room}");
+        drop(foot);
+        t.press(Named::Escape);
+        t.step();
+    }
+}
+
 #[test]
 fn an_answer_is_only_for_its_question() {
     let mut t = tab("cat");
