@@ -181,7 +181,7 @@ fn release(r: &RawRelease) -> Release {
         version: plain(&r.version, 40),
         notes: lines(&r.description),
         released: r.created.filter(|&c| c > 0),
-        from: r.remote_id.clone(),
+        from: plain(&r.remote_id, 40),
         signed: has("trusted-payload") && has("trusted-metadata"),
         size: r.size.unwrap_or(0),
         seconds: r.install_duration.filter(|&s| s > 0),
@@ -247,7 +247,7 @@ fn join(devices: Devices, updates: Devices, history: Devices) -> Vec<Device> {
             {
                 waiting
                     .and_then(|h| h.releases.first())
-                    .map(|r| r.version.clone())
+                    .map(|r| plain(&r.version, 40))
                     .or_else(|| upgrade.as_ref().map(|u| u.version.clone()))
                     .or_else(|| Some(String::new()))
             } else {

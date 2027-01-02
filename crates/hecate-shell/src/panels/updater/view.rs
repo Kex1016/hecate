@@ -324,14 +324,14 @@ impl Updater {
             row.push(
                 InkButton::new("flathub.org")
                     .flat()
-                    .on_press(Message::Browse("xdg-open https://flathub.org >/dev/null 2>&1 &"))
+                    .on_press(Message::Browse("xdg-open https://flathub.org"))
                     .into(),
             );
             if has_discover() {
                 row.push(
                     InkButton::new("discover")
                         .flat()
-                        .on_press(Message::Browse("plasma-discover >/dev/null 2>&1 &"))
+                        .on_press(Message::Browse("plasma-discover"))
                         .into(),
                 );
             }
@@ -1121,7 +1121,8 @@ fn log_box<'a>(log: &'a [String]) -> Element<'a, Message> {
         } else {
             Ink::InkMuted
         };
-        lines = lines.push(text(Role::Code, l.clone()).ink(ink).wrap().width(Length::Fill));
+        let said = crate::services::updates::text::plain(l, 400);
+        lines = lines.push(text(Role::Code, said).ink(ink).wrap().width(Length::Fill));
     }
     deco(scroll(lines).anchor_bottom())
         .width(Length::Fill)

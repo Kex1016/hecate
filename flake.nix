@@ -302,6 +302,8 @@
           vm-decky = import ./nix/tests/vm-decky.nix { inherit self pkgs; };
           # A password change from the settings also changes the login keyring's.
           vm-passwd = import ./nix/tests/vm-passwd.nix { inherit self pkgs; };
+          # An update from the shell survives the shell's own restart.
+          vm-updater = import ./nix/tests/vm-updater.nix { inherit self pkgs; };
           # programs.hecate.scribe: the save-as-root helper through D-Bus and polkit.
           vm-scribe-helper = import ./nix/tests/vm-scribe-helper.nix { inherit self pkgs; };
           # programs.hecate.wisp: the privileged helper through D-Bus and polkit.
