@@ -100,6 +100,8 @@ pub async fn nmcli_import(kind: &str, path: &Path) -> Result<String, String> {
         .args(["--terse", "connection", "import", "type", kind, "file"])
         .arg(path)
         .stdin(std::process::Stdio::null())
+        // when the caller stops waiting, so does nmcli
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| format!("nmcli: {e}"))?;

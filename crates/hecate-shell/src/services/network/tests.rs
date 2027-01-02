@@ -388,9 +388,13 @@ impl Stored {
             })
             .collect()
     }
-    fn get_secrets(&self, setting: String) -> Nested {
+    fn get_secrets(&self, setting: String) -> zbus::fdo::Result<Nested> {
         let all = self.secrets.lock().unwrap();
-        all.get(&setting)
+        if all.contains_key("deny") {
+            return Err(zbus::fdo::Error::AccessDenied("not yours".into()));
+        }
+        Ok(all
+            .get(&setting)
             .map(|p| {
                 HashMap::from([(
                     setting.clone(),
@@ -399,14 +403,19 @@ impl Stored {
                         .collect(),
                 )])
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
     async fn update(&self, mut settings: Nested, #[zbus(signal_emitter)] e: SignalEmitter<'_>) {
         let psk = settings
             .get("802-11-wireless-security")
             .and_then(|s| s.get("psk"))
             .and_then(|v| crate::services::value::str(v));
-        self.log.0.lock().unwrap().push(format!("Update {psk:?}"));
+        let eap = settings
+            .get("802-1x")
+            .and_then(|s| s.get("password"))
+            .and_then(|v| crate::services::value::str(v));
+        let eap = eap.map(|p| format!(" eap {p}")).unwrap_or_default();
+        self.log.0.lock().unwrap().push(format!("Update {psk:?}{eap}"));
         let secrets = split_secrets(&mut settings);
         *self.settings.lock().unwrap() = settings;
         self.secrets.lock().unwrap().extend(secrets);
@@ -917,6 +926,61 @@ async fn follows_network_manager() {
         .is_some()
     );
 
+    // A new password for an enterprise network is its 802.1X password, not a PSK.
+    let before = log.0.lock().unwrap().len();
+    h.send(Command::ChangePassword {
+        ssid: "Uni".into(),
+        password: "hunter3".into(),
+    });
+    for _ in 0..500 {
+        if log.0.lock().unwrap().len() > before + 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    {
+        let mut calls = log.0.lock().unwrap();
+        assert_eq!(calls[before], "Update None eap hunter3");
+        calls.truncate(before);
+    }
+
+    // Secrets that can't be read back stop the change: an Update without them drops them.
+    let uni = h
+        .state()
+        .profiles
+        .iter()
+        .find(|p| p.id == "Uni")
+        .unwrap()
+        .path
+        .clone();
+    let stored = srv.interface::<_, Stored>(uni.as_str()).await.unwrap();
+    let deny = |on: bool| {
+        let stored = stored.clone();
+        async move {
+            let stored = stored.get().await;
+            let mut secrets = stored.secrets.lock().unwrap();
+            if on {
+                secrets.insert("deny".into(), HashMap::new());
+            } else {
+                secrets.remove("deny");
+            }
+        }
+    };
+    deny(true).await;
+    let before = log.0.lock().unwrap().len();
+    h.send(Command::ChangePassword {
+        ssid: "Uni".into(),
+        password: "hunter4".into(),
+    });
+    assert!(
+        h.wait_for(t, |s| s.error.as_ref().is_some_and(|e| e.contains("not yours")))
+            .await
+            .is_some(),
+        "said"
+    );
+    assert_eq!(log.0.lock().unwrap().len(), before, "nothing was written");
+    deny(false).await;
+
     // Down, and forget the imported tunnel.
     h.send(Command::Deactivate(HOME_UUID.into()));
     h.send(Command::Forget(work.uuid.clone()));
@@ -937,4 +1001,44 @@ async fn follows_network_manager() {
             format!("Delete {work_path}"),
         ]
     );
+}
+
+#[test]
+fn a_new_way_out_makes_the_public_address_stale() {
+    let mut s = State {
+        connectivity: Connectivity::Full,
+        interface: "wlan0".into(),
+        profiles: vec![Profile {
+            uuid: "tunnel".into(),
+            ..Profile::default()
+        }],
+        ..State::default()
+    };
+    let before = super::Route::of(&s);
+    s.profiles[0].active = true;
+    assert_ne!(super::Route::of(&s), before, "a tunnel came up");
+    s.profiles[0].active = false;
+    s.strength = 40;
+    assert_eq!(
+        super::Route::of(&s),
+        before,
+        "a weaker signal is the same way out"
+    );
+}
+
+#[test]
+fn a_vpn_file_is_read_only_when_it_is_a_small_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.conf");
+    std::fs::write(&file, "[Interface]\n").unwrap();
+    assert_eq!(super::read_vpn_file(&file).unwrap().as_str(), "[Interface]\n");
+    std::fs::write(&file, vec![b'a'; (1 << 20) + 1]).unwrap();
+    assert!(super::read_vpn_file(&file).is_err(), "too large");
+    // a pipe with no writer, and a file that says it is empty and never ends
+    let pipe = dir.path().join("pipe.conf");
+    let c = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: a path that ends in a zero byte.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(super::read_vpn_file(&pipe).is_err(), "a pipe");
+    assert!(super::read_vpn_file(std::path::Path::new("/dev/zero")).is_err());
 }
