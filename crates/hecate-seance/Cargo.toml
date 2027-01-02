@@ -22,8 +22,6 @@ hecate-keys = { path = "../hecate-keys" }
 # parser, screen, scrollback, search, selection, key and mouse encoding, kitty images
 libghostty-vt.workspace = true
 futures = "0.3"
-# branches, tags and remotes for the suggestions, read without starting git
-gix = { version = "0.91", default-features = false, features = ["sha1"] }
 # signals of a program that is started
 libc = "0.2"
 hecate-ipc = { path = "../hecate-ipc" }
