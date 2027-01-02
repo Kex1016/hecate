@@ -26,7 +26,8 @@
 
   fmt = craneLib.cargoFmt { inherit (common) src; };
 
-  # The committed Cantrip files are what the drawings in resources/fonts/haiiro/src build.
+  # The committed Cantrip files are what the drawings in resources/fonts/haiiro/src build, and
+  # the Cider theme carries those files.
   cantrip =
     runCommand "cantrip-check"
       {
@@ -39,7 +40,7 @@
       }
       ''
         export PYTHONDONTWRITEBYTECODE=1
-        python3 ${../resources/fonts/haiiro}/src/check.py
+        python3 ${../resources/fonts/haiiro}/src/check.py --copies ${./haiiro/cider/main.css}
         touch $out
       '';
 

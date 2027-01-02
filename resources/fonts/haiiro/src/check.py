@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Check that the committed Cantrip files are what the drawings build.
 
-    check.py
+    check.py [--copies <file> ...]
 
 Rebuilds into a temporary directory and compares every table of every file, leaving out the
 timestamps and the checksum made from them. Then fills each outline of the committed TTF files
 pixel by pixel and compares that with the drawing. Last it looks at the drawings themselves: no
 two characters share one unless they are listed here, a mark is never cut by the slant, letters
 that differ only in their mark differ by two pixels or more, and the files allow embedding.
+Each file after --copies is a stylesheet that carries the fonts inline (the Cider theme): the
+four it carries have to be the committed WOFF2 files.
 Exits 1 on a difference.
 
 Needs fontTools and brotli.
 """
 
+import base64
+import re
 import sys
 import tempfile
 import unicodedata
@@ -108,8 +112,24 @@ def drawings(drawn):
     return bad
 
 
+def copies(sheet):
+    """The four faces a stylesheet carries inline have to be the committed WOFF2 files."""
+    text = Path(sheet).read_text(encoding="utf-8")
+    carried = {base64.b64decode(data) for data in re.findall(
+        r'font-family: ' + FAMILY + r'; src: url\("data:font/woff2;base64,([A-Za-z0-9+/=]+)"', text)}
+    web = [COMMITTED / "web" / f"{FAMILY}-{face}.woff2" for face, *_ in STYLES]
+    bad = [f"{sheet}: does not carry the committed {file.name}"
+           for file in web if file.read_bytes() not in carried]
+    if len(carried) != len(web):
+        bad.append(f"{sheet}: carries {len(carried)} {FAMILY} files, not {len(web)}")
+    return bad
+
+
 def main():
     bad = []
+    if sys.argv[1:2] == ["--copies"]:
+        for sheet in sys.argv[2:]:
+            bad += copies(sheet)
     with tempfile.TemporaryDirectory() as tmp:
         for name in build_all(Path(tmp)):
             committed = COMMITTED / name
