@@ -9,9 +9,9 @@ use iced_runtime::{Action as Does, clipboard as clip, task::into_stream};
 
 use super::*;
 
-struct Live {
-    rig: Rig,
-    id: window::Id,
+pub(super) struct Live {
+    pub rig: Rig,
+    pub id: window::Id,
     rt: tokio::runtime::Runtime,
     does: (mpsc::Sender<Does<Message>>, mpsc::Receiver<Does<Message>>),
     /// What the view said already: a part of it that stays the same says it once.
@@ -27,32 +27,43 @@ const OTHER: &str = "printf '\\033]52;c;b3RoZXI=\\007'";
 
 impl Live {
     /// A window with this script in it.
-    fn new(script: &str) -> Live {
+    pub fn new(script: &str) -> Live {
+        let mut live = Live::empty(ASK);
+        live.window(script);
+        live
+    }
+
+    /// One with these settings and no window yet.
+    pub fn empty(settings: &str) -> Live {
         fonts::load();
-        let mut rig = Rig::new(ASK);
+        let mut rig = Rig::new(settings);
         let id = rig.open(&["-e", "true"]);
         rig.app.windows.clear();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_time()
             .build();
-        let mut live = Live {
+        Live {
             rig,
             id,
             rt: rt.unwrap(),
             does: mpsc::channel(),
             said: vec![],
             copied: vec![],
-        };
-        live.window(script);
-        live
+        }
     }
 
-    fn window(&mut self, script: &str) {
+    pub fn window(&mut self, script: &str) {
+        let path = std::env::var_os("PATH").unwrap();
+        self.starts(&["-e", "sh", "-c", script], vec![("PATH".into(), path)]);
+    }
+
+    /// A window with what these arguments say in it, drawn and with the keys.
+    pub fn starts(&mut self, args: &[&str], env: Vec<(OsString, OsString)>) {
         let request = Request {
-            args: ["-e", "sh", "-c", script].map(OsString::from).to_vec(),
+            args: args.iter().map(OsString::from).collect(),
             cwd: self.rig.dir.path().to_owned(),
-            env: vec![("PATH".into(), std::env::var_os("PATH").unwrap())],
+            env,
         };
         self.say(Message::Asked(Arc::new((request, Mutex::new(None)))));
         self.id = *self.rig.app.windows.keys().next().unwrap();
@@ -72,12 +83,12 @@ impl Live {
         self.run(task);
     }
 
-    fn say(&mut self, message: Message) {
+    pub fn say(&mut self, message: Message) {
         let task = self.rig.app.update(message);
         self.run(task);
     }
 
-    fn run(&mut self, task: Task<Message>) {
+    pub fn run(&mut self, task: Task<Message>) {
         let Some(mut all) = into_stream(task) else { return };
         let tell = self.does.0.clone();
         self.rt.spawn(async move {
@@ -87,8 +98,8 @@ impl Live {
         });
     }
 
-    /// Everything that is to be done now, and a frame.
-    fn step(&mut self) {
+    /// Everything that is to be done now.
+    pub fn hears(&mut self) {
         while let Ok(does) = self.does.1.try_recv() {
             match does {
                 Does::Output(message) => self.say(message),
@@ -96,6 +107,11 @@ impl Live {
                 _ => {}
             }
         }
+    }
+
+    /// That, and a frame.
+    pub fn step(&mut self) {
+        self.hears();
         let Some(win) = self.rig.app.windows.get(&self.id) else {
             return;
         };
@@ -120,7 +136,7 @@ impl Live {
         }
     }
 
-    fn for_ms(&mut self, ms: u64) {
+    pub fn for_ms(&mut self, ms: u64) {
         let end = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < end {
             self.step();
@@ -128,7 +144,7 @@ impl Live {
         }
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Live) -> bool) {
+    pub fn until(&mut self, what: &str, done: impl Fn(&Live) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !done(self) {
             assert!(Instant::now() < end, "never: {what}");
@@ -137,7 +153,7 @@ impl Live {
         }
     }
 
-    fn press(&mut self, key: KeyPress) {
+    pub fn press(&mut self, key: KeyPress) {
         let up = KeyPress {
             action: Action::Release,
             ..key.clone()
@@ -159,20 +175,20 @@ impl Live {
         self.press(press(Code::KeyR, letter, letter, Modifiers::empty()));
     }
 
-    fn pad(&mut self) {
+    pub fn pad(&mut self) {
         self.say(Message::Pad(Routed::On(Kind::One)));
         self.say(Message::Pad(Routed::LetGo));
     }
 
-    fn cmd(&mut self, cmd: Cmd) {
+    pub fn cmd(&mut self, cmd: Cmd) {
         self.say(Message::Pad(Routed::Cmd(cmd)));
     }
 
-    fn win(&self) -> &Win {
+    pub fn win(&self) -> &Win {
         self.rig.win(self.id)
     }
 
-    fn asks(&self) -> bool {
+    pub fn asks(&self) -> bool {
         self.win().tab().and_then(Tab::hand).is_some_and(hand::Hand::asks)
     }
 

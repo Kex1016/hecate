@@ -372,6 +372,11 @@ impl Term {
         self.shared.post(Letter::Send(bytes.into()));
     }
 
+    /// To write to the terminal from another thread.
+    pub fn writer(&self) -> Writer {
+        Writer(Arc::downgrade(&self.shared))
+    }
+
     /// The answer to [`Clipboard::Read`]: what is in it, or `None` for no.
     pub fn answer_clipboard(&self, text: Option<String>) {
         self.shared.post(Letter::Clipboard(text));
@@ -440,6 +445,32 @@ impl Term {
     /// The program that is in front now, `None` when the terminal is done.
     pub fn front(&self) -> Option<Front> {
         pty::front(self.master.upgrade()?.as_fd(), self.pid)
+    }
+}
+
+/// Writes to a terminal from any thread, in line with what the window sends. It doesn't keep it open.
+#[derive(Clone)]
+pub struct Writer(Weak<Shared>);
+
+impl Writer {
+    /// As [`Term::send`].
+    pub fn send(&self, bytes: impl Into<Vec<u8>>) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.post(Letter::Send(bytes.into()));
+        }
+    }
+
+    /// Has the window drawn again, as a new frame does, because something that lies over it changed.
+    pub fn redraw(&self) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.tell(Event::Frame);
+        }
+    }
+}
+
+impl std::fmt::Debug for Writer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Writer")
     }
 }
 

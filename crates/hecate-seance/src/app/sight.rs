@@ -64,6 +64,9 @@ impl App {
                     }
                 }
             }
+            if let Some((term, hand)) = win.tab_mut().and_then(Tab::open) {
+                hand.settles(term);
+            }
             let over = win.tab().filter(|t| t.in_sight && t.is_over()).map(|t| t.id);
             if win.over.map(|(tab, _)| tab) != over {
                 self.ids += 1;

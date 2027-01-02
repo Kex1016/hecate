@@ -4,10 +4,11 @@
 use haiiro_iced::iced::widget::{Column, Row, column, container, opaque, row, space};
 use haiiro_iced::iced::{Alignment, Length, padding};
 use haiiro_iced::{Ink, Role, label, scroll, text};
+use hecate_seance::suggest::Enter;
 
 use super::keys::{TERM, cap_of};
 use super::view::{El, bottom, tint};
-use super::{App, Win};
+use super::{App, Win, hand};
 use crate::tabs::Tab;
 
 const SAME: &str = "ctrl shift ";
@@ -56,6 +57,15 @@ const SCROLL: &[Line] = &[
     (&["help"], "this sheet", ""),
 ];
 
+/// While a nushell command is typed. These can't be bound otherwise.
+const LIST: [(&str, &str, &str); 5] = [
+    ("tab", "take the suggestion", "or ask for some"),
+    ("down up", "move in the list", ""),
+    ("enter", "take the one moved to", "else runs the line"),
+    ("esc", "close the list", ""),
+    ("ctrl space", "open, or fold the details", ""),
+];
+
 const MOUSE: [(&str, &str, &str); 8] = [
     ("wheel", "scroll", "enters scroll mode"),
     ("drag", "select", ""),
@@ -98,17 +108,23 @@ impl App {
         };
         let prompt = lines(TERM, PROMPT, true);
         let scrolled = lines("scroll", SCROLL, false);
-        let mouse = MOUSE
-            .map(|(a, b, c)| (a.to_owned(), b.to_owned(), c.to_owned()))
-            .to_vec();
+        let fixed = |(a, b, c): &(&str, &str, &str)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned());
+        let mouse = MOUSE.iter().map(fixed).collect();
+        let suggests = tab.hand().is_some_and(hand::Hand::suggests);
         let room = win.size.width - 2. * super::view::EDGE - 24.;
         let columns = ((room / COLUMN) as usize).clamp(1, 4);
+        let list = suggests.then(|| {
+            let runs = self.config.suggestions.enter == Enter::Run;
+            let list = LIST.iter().filter(|(key, ..)| !(runs && *key == "enter"));
+            block("suggestions in nushell", list.map(fixed).collect(), columns)
+        });
         let all = column![
             block(
                 "at the prompt: ctrl shift and a key (everything else goes to the program)",
                 prompt,
                 columns
             ),
+            list,
             block("scroll mode: single keys", scrolled, columns),
             block("the mouse", mouse, columns),
         ]

@@ -12,8 +12,10 @@ use super::links::{self, Link, Opens, Target, opens};
 use super::preview::Preview;
 use super::reader::{Current, Found, Seen, Step};
 use super::stage::{Bar, Stage};
+use super::suggest::Around;
 use super::{Answered, Chip, Command, Hand, Look, Message, Mode, Own, count};
 use crate::foot::{self, Answer, Kinds, Question, Status};
+use crate::suggest::view as list;
 use crate::widget::{self, CommandState, Frame, Grid, Pointer, Term, Zoom, plain};
 
 /// The most columns a line of the box has, so that it fits the window a question is asked in by pad.
@@ -867,6 +869,30 @@ impl Hand {
     // --- all of it
 
     /// The terminal with everything of Seance's over it. It fills the space there is.
+    /// The suggestions, to lie right over [`Hand::view`] and as large. It is there without any, too: it
+    /// has to see whether a finger or the mouse was used last.
+    pub fn suggestions<'a>(&'a self, around: Around<'a>) -> Element<'a, Message> {
+        let shown = self.suggested();
+        let (col, row) = shown.map_or((0, 0), |shown| shown.cursor);
+        let enter = self.suggest.as_ref().map(|s| s.settings.enter);
+        list::view(shown.map(|s| s.list.clone()), |act| {
+            Message::Own(Own::Suggest(act))
+        })
+        .zoom(around.zoom)
+        .cursor(col, row)
+        .lift(around.lift)
+        .covered(around.covered)
+        .pad(around.pad)
+        .enter(enter.unwrap_or_default())
+        .home(around.home)
+        .into()
+    }
+
+    /// The foot in [`Hand::view`] says something at the prompt, which covers the last rows.
+    pub fn says(&self) -> bool {
+        self.mode == Mode::Prompt && (self.said.is_some() || self.hover.is_some())
+    }
+
     pub fn view<'a>(&'a self, term: &'a Term, look: Look) -> Element<'a, Message> {
         let frame = term.frame();
         let seen = frame.guest::<Seen>().cloned().unwrap_or_default();

@@ -74,6 +74,7 @@ pub use painter::{Over, Paint};
 pub use pty::{Front, fresh_start};
 pub use term::{
     Clipboard, Event, Events, Exit, Folder, Limits, Notice, Options, Program, Progress, StartError, Term,
+    Writer,
 };
 pub use view::{Input, Mouse, MouseAct, Pointer, Spot, View, view};
 

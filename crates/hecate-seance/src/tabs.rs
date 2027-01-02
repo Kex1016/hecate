@@ -18,6 +18,7 @@ use crate::app::single::Client;
 use crate::config::Config;
 use crate::shell;
 use hecate_seance::input::{self, Hand};
+use hecate_seance::suggest::When;
 
 /// The longest name a program can give its tab.
 const LONGEST: usize = 200;
@@ -280,6 +281,8 @@ pub struct Tab {
     pub ended: Option<Ended>,
     /// Who waits for it to be closed.
     client: Option<Arc<Client>>,
+    /// Hears what is typed, for the suggestions.
+    serving: Option<shell::suggest::Serving>,
 }
 
 impl Tab {
@@ -295,6 +298,7 @@ impl Tab {
             began: Instant::now(),
             ended: None,
             client,
+            serving: None,
         }
     }
 
@@ -305,6 +309,7 @@ impl Tab {
         self.said = Said::default();
         self.began = Instant::now();
         self.in_sight = false;
+        self.serving = None;
         // A shell can begin elsewhere. A command does what it does to the folder it is in.
         if let Some(folder) = self
             .start
@@ -317,8 +322,14 @@ impl Tab {
             self.body = Body::Failed(StartError { program, error });
             return None;
         }
+        let (program, env, marks) = (self.start.program(), &self.start.env, config.command_marks);
+        // what was given to nushell it has for good: a tab begun without suggestions stays without
+        let (program, socket) = match config.suggestions.when {
+            When::Never => (shell::set_up(program, env, marks), None),
+            When::Typing | When::Asked => shell::set_up_suggesting(program, env, marks),
+        };
         let options = Options {
-            program: shell::set_up(self.start.program(), &self.start.env, config.command_marks),
+            program,
             folder: self.start.folder.clone(),
             env: self.start.env.to_vec(),
             clean: true,
@@ -332,6 +343,13 @@ impl Tab {
             Ok((term, events)) => {
                 let mut hand = Box::new(Hand::new(config.hand()));
                 hand.hides();
+                if let Some(socket) = socket {
+                    let hears = hand.suggest(&term, config.suggestions, self.start.env.clone());
+                    match socket.serve(term.pid(), hears) {
+                        Ok(serving) => self.serving = Some(serving),
+                        Err(e) => tracing::warn!("no suggestions in this tab: {e}"),
+                    }
+                }
                 self.body = Body::Open { term, hand };
                 Some(events)
             }
@@ -386,6 +404,7 @@ impl Tab {
                 ran: self.began.elapsed(),
             };
             self.ended = Some(ended);
+            self.serving = None;
         }
         let mark = self.said.hear(event);
         // a bell isn't covered up by what comes after it

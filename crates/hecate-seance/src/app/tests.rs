@@ -20,6 +20,7 @@ use crate::tabs::Body;
 use hecate_seance::input::DELAY;
 
 mod sight;
+mod suggest;
 
 const OURS: Modifiers = Modifiers::CTRL.union(Modifiers::SHIFT);
 

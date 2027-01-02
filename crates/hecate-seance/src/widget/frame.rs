@@ -374,7 +374,7 @@ impl Frame {
         self.guest.as_deref()?.downcast_ref()
     }
 
-    pub(super) fn blank(size: Size, colors: &Colors) -> Frame {
+    pub(crate) fn blank(size: Size, colors: &Colors) -> Frame {
         Frame {
             seq: 0,
             size,
