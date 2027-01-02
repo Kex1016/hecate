@@ -1635,3 +1635,30 @@ fn a_hard_link_that_fails_leaves_the_old_file() {
         assert_eq!(left.len(), if gone { 1 } else { 2 }, "{left:?}");
     }
 }
+
+/// A file that gets shorter while it is added, or can't be read to its end, is reported and the
+/// rest of the archive is made. Files in `/sys` say 4096 bytes and hold a few.
+#[test]
+fn a_file_that_shrinks_is_reported() {
+    let short = Path::new("/sys/kernel/mm/transparent_hugepage/enabled");
+    if !fs::metadata(short).is_ok_and(|m| m.len() == 4096) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let good = tmp.path().join("good.txt");
+    fs::write(&good, "good").unwrap();
+    let dest = tmp.path().join("a.zip");
+    let f = run(
+        Box::new(Compress::new(
+            vec![short.to_path_buf(), good],
+            dest.clone(),
+            CompressOpts::default(),
+        )),
+        never,
+    );
+    assert!(f.fatal.is_none(), "{:?}", f.fatal);
+    assert_eq!(f.failed.len(), 1, "{:?}", f.failed);
+    assert!(f.failed[0].to_string().contains("enabled"), "{}", f.failed[0]);
+    let a = backend(tmp.path());
+    assert_eq!(read_all(&a, &inside(&dest, "good.txt")).unwrap(), b"good");
+}
