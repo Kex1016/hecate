@@ -61,21 +61,18 @@ async fn on_runtime<T: Send + 'static>(f: impl Future<Output = T> + Send + 'stat
     crate::services::hub::runtime().spawn(f).await.ok()
 }
 
-async fn running(conn: &zbus::Connection) -> bool {
-    let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else {
-        return false;
-    };
-    match zbus::names::BusName::try_from(DEST) {
-        Ok(name) => dbus.name_has_owner(name).await.unwrap_or(false),
-        Err(_) => false,
-    }
+/// Whether Crossroads runs. `None` when the bus can't say.
+async fn running(conn: &zbus::Connection) -> Option<bool> {
+    let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
+    let name = zbus::names::BusName::try_from(DEST).ok()?;
+    dbus.name_has_owner(name).await.ok()
 }
 
 /// Every portal inhibition, or `None` when Crossroads isn't running.
 pub async fn inhibitors() -> Option<Vec<Blocker>> {
     on_runtime(async {
         let conn = crate::services::hub::bus::session().await.ok()?;
-        if !running(&conn).await {
+        if running(&conn).await != Some(true) {
             return None;
         }
         let reply = conn
@@ -94,22 +91,39 @@ pub async fn inhibitors() -> Option<Vec<Blocker>> {
 pub async fn ask_end(what: u32) -> Option<Vec<Blocker>> {
     on_runtime(async move {
         let conn = crate::services::hub::bus::session().await.ok()?;
-        let body = (what,);
-        let call = conn.call_method(Some(DEST), PATH, Some(IFACE), "QueryEnd", &body);
-        let reply = tokio::time::timeout(QUERY_TIMEOUT, call)
-            .await
-            .ok()?
-            .map_err(|e| tracing::debug!("session: Crossroads QueryEnd: {e}"))
-            .ok()?;
-        reply.body().deserialize().ok().map(blockers)
+        query_end(&conn, what, QUERY_TIMEOUT).await
     })
     .await
     .flatten()
 }
 
-/// [`ask_end`], with nobody in the way when Crossroads didn't answer.
-pub async fn query_end(what: u32) -> Vec<Blocker> {
-    ask_end(what).await.unwrap_or_default()
+/// [`ask_end`] for who hasn't looked whether Crossroads runs: without it nothing was inhibited.
+pub async fn ask_end_if_running(what: u32) -> Option<Vec<Blocker>> {
+    on_runtime(async move {
+        let conn = crate::services::hub::bus::session().await.ok()?;
+        query_end_if_running(&conn, what, QUERY_TIMEOUT).await
+    })
+    .await
+    .flatten()
+}
+
+async fn query_end_if_running(conn: &zbus::Connection, what: u32, limit: Duration) -> Option<Vec<Blocker>> {
+    if running(conn).await? {
+        query_end(conn, what, limit).await
+    } else {
+        Some(vec![])
+    }
+}
+
+async fn query_end(conn: &zbus::Connection, what: u32, limit: Duration) -> Option<Vec<Blocker>> {
+    let body = (what,);
+    let call = conn.call_method(Some(DEST), PATH, Some(IFACE), "QueryEnd", &body);
+    let reply = tokio::time::timeout(limit, call)
+        .await
+        .ok()?
+        .map_err(|e| tracing::debug!("session: Crossroads QueryEnd: {e}"))
+        .ok()?;
+    reply.body().deserialize().ok().map(blockers)
 }
 
 fn send(method: &'static str) {
@@ -155,5 +169,36 @@ mod tests {
             reason: " ".into(),
         };
         assert_eq!(host.words(false), "An app is keeping the session.");
+    }
+
+    struct Crossroads;
+
+    #[zbus::interface(name = "moe.haiiro.hecate.Crossroads1")]
+    impl Crossroads {
+        /// Answers for a logout, and hangs for anything else.
+        async fn query_end(&self, what: u32) -> Vec<(String, String, u32, String)> {
+            if what != LOGOUT {
+                std::future::pending::<()>().await;
+            }
+            vec![("app".into(), String::new(), LOGOUT, "busy".into())]
+        }
+    }
+
+    /// Nobody there keeps nothing; one that is there and says nothing is not the same.
+    #[tokio::test]
+    async fn no_crossroads_is_not_one_that_hangs() {
+        use crate::services::testing;
+        let Some(bus) = testing::bus() else { return };
+        let conn = testing::client(bus).await;
+        let long = Duration::from_secs(10);
+        let said = query_end_if_running(&conn, LOGOUT, long).await;
+        assert_eq!(said, Some(vec![]));
+        let fake = testing::client(bus).await;
+        fake.object_server().at(PATH, Crossroads).await.unwrap();
+        fake.request_name(DEST).await.unwrap();
+        let said = query_end_if_running(&conn, LOGOUT, long).await.unwrap();
+        assert_eq!(said[0].reason, "busy");
+        let soon = Duration::from_millis(300);
+        assert_eq!(query_end_if_running(&conn, SUSPEND, soon).await, None);
     }
 }
