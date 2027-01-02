@@ -439,7 +439,7 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
     // PropertiesChanged after its InterfacesAdded, never before (where it would be dropped, or
     // overwritten by that signal's older values).
     let mut signals = dbus::all_signals(&conn, DEST, "/").await?;
-    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Result<(), String>)>();
+    let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Ended>();
 
     // The pairing agent, on a connection of its own (see `agent`).
     let (agent_tx, mut agent_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -510,13 +510,14 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
                     _ => {}
                 }
             }
-            Some((path, result)) = done_rx.recv() => {
-                if ours.remove(&path) {
+            Some(Ended { path, pairing, result }) = done_rx.recv() => {
+                // a Connect that failed meanwhile says nothing about the pairing
+                if pairing && ours.remove(&path) {
                     questions.done(&path, tokio::time::Instant::now());
                 }
                 io.state.modify(|s| {
                     if let Some(d) = s.devices.iter_mut().find(|d| d.path == path) {
-                        d.busy = false;
+                        d.busy = ours.contains(&path);
                     }
                     if let Err(e) = result {
                         s.error = Some((path, e));
@@ -600,7 +601,7 @@ async fn command_(
     io: &Io<Bluetooth>,
     conn: &Connection,
     command: Command,
-    done: &tokio::sync::mpsc::UnboundedSender<(String, Result<(), String>)>,
+    done: &tokio::sync::mpsc::UnboundedSender<Ended>,
 ) {
     let state = io.state.get();
     let adapter = state.adapter().map(|a| a.path.clone());
@@ -724,6 +725,14 @@ async fn command_(
     }
 }
 
+/// A slow call that ended.
+struct Ended {
+    path: String,
+    /// It was `Pair`.
+    pairing: bool,
+    result: Result<(), String>,
+}
+
 /// Connect and pair take seconds (or a minute, waiting for the device): run them off the
 /// loop, with the device marked busy until they end.
 fn slow(
@@ -731,7 +740,7 @@ fn slow(
     conn: &Connection,
     path: String,
     steps: &'static [&'static str],
-    done: &tokio::sync::mpsc::UnboundedSender<(String, Result<(), String>)>,
+    done: &tokio::sync::mpsc::UnboundedSender<Ended>,
 ) {
     io.state.modify(|s| {
         if let Some(d) = s.devices.iter_mut().find(|d| d.path == path) {
@@ -755,7 +764,12 @@ fn slow(
                 break;
             }
         }
-        let _ = done.send((path, result));
+        let pairing = steps.contains(&"Pair");
+        let _ = done.send(Ended {
+            path,
+            pairing,
+            result,
+        });
     });
 }
 

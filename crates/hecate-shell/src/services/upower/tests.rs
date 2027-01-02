@@ -53,6 +53,24 @@ fn alerts_fire_once_on_the_way_in() {
     );
 }
 
+/// It slept with the screen open when `lock.beforeSleep` said otherwise.
+#[tokio::test]
+async fn the_empty_battery_sleeps_behind_the_lock() {
+    static ASKED: std::sync::Mutex<Vec<(sleep::Verb, bool)>> = std::sync::Mutex::new(Vec::new());
+    fn suspend(verb: sleep::Verb, lock_first: bool) {
+        ASKED.lock().unwrap().push((verb, lock_first));
+    }
+    let mut config = Config::default();
+    fire(Alert::Suspend, &config, suspend).await;
+    config.hyprland.idle.lock = 0;
+    config.lock.before_sleep = false;
+    fire(Alert::Suspend, &config, suspend).await;
+    assert_eq!(
+        *ASKED.lock().unwrap(),
+        [(sleep::Verb::Suspend, true), (sleep::Verb::Suspend, false)]
+    );
+}
+
 struct Daemon {
     on_battery: bool,
     lid_closed: bool,
@@ -254,6 +272,31 @@ async fn follows_the_daemon() {
         h.wait_for(t, |s| s.battery().is_some_and(|b| b.percentage == 42.0))
             .await
             .is_some()
+    );
+
+    // Anyone else saying so changes nothing.
+    let other = testing::client(bus).await;
+    let me = crate::services::hub::bus::system().await.unwrap();
+    let me = me.unique_name().unwrap().to_string();
+    for to in [None, Some(me.as_str())] {
+        let low = std::collections::HashMap::from([("Percentage", Value::from(1.0))]);
+        other
+            .emit_signal(
+                to,
+                display,
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                &(DEVICE, low, Vec::<&str>::new()),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        h.wait_for(Duration::from_millis(500), |s| {
+            s.battery().is_some_and(|b| b.percentage != 42.0)
+        })
+        .await
+        .is_none()
     );
 
     // A pad shows up.

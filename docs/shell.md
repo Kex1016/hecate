@@ -371,7 +371,8 @@ not every minute.
 
 A notification that only updates its progress never counts as unread again. Replies follow KDE's
 `inline-reply`: an action of that name and the `NotificationReplied` signal, sent to the app that
-asked and to no one else.
+asked and to no one else. A notification with buttons, or with a reply being typed, can only be replaced
+by the program that sent it: `notify-send -A … -r <id>` run again brings a second one.
 
 ## Terminal: Seance
 

@@ -15,7 +15,7 @@ use super::graph::{Client, Graph, Link, Node, Stream};
 use super::names::{Ident, Proc};
 
 pub enum Ask {
-    /// End a stream.
+    /// End a stream, by its node's serial. Its number may be another object's by now.
     Destroy(u32),
     Quit,
 }
@@ -41,8 +41,8 @@ impl Follower {
         Ok(Follower { ask, streams })
     }
 
-    pub fn end_stream(&self, node: u32) {
-        let _ = self.ask.send(Ask::Destroy(node));
+    pub fn end_stream(&self, serial: u32) {
+        let _ = self.ask.send(Ask::Destroy(serial));
     }
 }
 
@@ -190,9 +190,13 @@ fn follow(
 
     let _asked = asked.attach(main.loop_(), {
         let (main, registry) = (main.downgrade(), registry.downgrade());
+        let shared = Rc::downgrade(&shared);
         move |ask| match ask {
-            Ask::Destroy(id) => {
-                if let Some(r) = registry.upgrade() {
+            Ask::Destroy(serial) => {
+                let node = shared
+                    .upgrade()
+                    .and_then(|s| s.graph.borrow().with_serial(serial));
+                if let (Some(r), Some(id)) = (registry.upgrade(), node) {
                     let _ = r.destroy_global(id);
                 }
             }

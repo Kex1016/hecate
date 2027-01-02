@@ -35,6 +35,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 
+use super::dbus;
 use super::hub::{Io, Service, Status, bus};
 use crate::config::schema::ScreenRecord;
 pub use options::{Key, Request};
@@ -812,23 +813,32 @@ pub(crate) async fn show_in_folder(path: &str) {
     }
 }
 
-/// `ActionInvoked` of the notifications server: (id, action key).
-async fn actions() -> Option<impl futures::Stream<Item = (u32, String)>> {
+/// What the notifications server says.
+enum Said {
+    /// `ActionInvoked`: an id and an action's key.
+    Action(u32, String),
+    /// Another server, or none: its ids start over.
+    Gone,
+}
+
+async fn server() -> Option<impl futures::Stream<Item = Said>> {
+    const SERVER: &str = "org.freedesktop.Notifications";
     let conn = bus::session().await.ok()?;
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface("org.freedesktop.Notifications")
-        .ok()?
-        .member("ActionInvoked")
-        .ok()?
-        .build();
-    let stream = zbus::MessageStream::for_match_rule(rule, &conn, Some(16))
-        .await
-        .ok()?;
-    Some(stream.filter_map(|m| async move {
-        let m = m.ok()?;
-        m.body().deserialize::<(u32, String)>().ok()
-    }))
+    let gone = dbus::owner_changes(&conn, SERVER).await.ok()?;
+    let stream = dbus::signals_from(
+        &conn,
+        SERVER,
+        "/org/freedesktop/Notifications",
+        SERVER,
+        "ActionInvoked",
+    )
+    .await
+    .ok()?;
+    let actions = stream.filter_map(|m| async move {
+        let (id, action) = m.body().deserialize::<(u32, String)>().ok()?;
+        Some(Said::Action(id, action))
+    });
+    Some(futures::stream::select(gone.map(|_| Said::Gone), actions))
 }
 
 impl Service for Recorder {
@@ -857,7 +867,7 @@ impl Service for Recorder {
         r.io_state.modify(|s| s.status = Status::Ready);
         let mut current = config.borrow().screen_record.clone();
         r.sync_replay(&current, false).await;
-        let mut acts = Box::pin(match actions().await {
+        let mut said = Box::pin(match server().await {
             Some(s) => s.left_stream(),
             None => futures::stream::pending().right_stream(),
         });
@@ -883,7 +893,10 @@ impl Service for Recorder {
                         r.sync_replay(&current, true).await;
                     }
                 }
-                Some((id, action)) = acts.next() => r.action(id, &action).await,
+                Some(s) = said.next() => match s {
+                    Said::Action(id, action) => r.action(id, &action).await,
+                    Said::Gone => r.notes.clear(),
+                },
             }
         }
     }

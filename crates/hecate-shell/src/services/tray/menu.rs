@@ -1,13 +1,16 @@
 //! `com.canonical.dbusmenu`: an item's menu as a tree.
 
-use std::collections::HashMap;
+use serde::de::{IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use zbus::zvariant::{Signature, Type, Value};
 
-use serde::{Deserialize, Serialize};
-use zbus::zvariant::{OwnedValue, Type, Value};
-
-use crate::services::value::{self, Props, PropsExt};
+use super::item::cut;
+use crate::services::value::{LeanProps, PropsExt};
 
 pub const IFACE: &str = "com.canonical.dbusmenu";
+
+/// Entries kept of one menu or submenu.
+const ENTRIES: usize = 300;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Toggle {
@@ -27,8 +30,6 @@ pub struct Entry {
     pub enabled: bool,
     pub visible: bool,
     pub icon_name: String,
-    /// PNG bytes (`icon-data`).
-    pub icon_data: Vec<u8>,
     pub toggle: Toggle,
     /// `Some(true)` on, `Some(false)` off, `None` neither/unknown.
     pub toggled: Option<bool>,
@@ -69,50 +70,58 @@ pub fn strip_mnemonic(label: &str) -> (String, Option<char>) {
     (out, mnemonic)
 }
 
-fn unwrap<'a>(v: &'a Value<'a>) -> &'a Value<'a> {
-    match v {
-        Value::Value(b) => unwrap(b),
-        v => v,
+/// One layout node on the wire, `(ia{sv}av)`; the children are variants holding nodes.
+#[derive(Debug, Clone, Deserialize, Type)]
+#[zvariant(signature = "(ia{sv}av)")]
+pub struct Node(i32, LeanProps, Vec<Child>);
+
+/// The node in a child's variant, or nothing where it holds something else.
+#[derive(Debug, Clone)]
+struct Child(Option<Node>);
+
+impl Type for Child {
+    const SIGNATURE: &'static Signature = &Signature::Variant;
+}
+
+impl<'de> Deserialize<'de> for Child {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Variant;
+
+        impl<'de> Visitor<'de> for Variant {
+            type Value = Child;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a variant")
+            }
+
+            // a variant comes as its signature, then its value
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Child, A::Error> {
+                let signature: Option<String> = seq.next_element()?;
+                match signature.as_deref() {
+                    Some("(ia{sv}av)") => seq.next_element().map(Child),
+                    Some("v") => Ok(seq.next_element()?.unwrap_or(Child(None))),
+                    _ => seq.next_element::<IgnoredAny>().map(|_| Child(None)),
+                }
+            }
+        }
+
+        d.deserialize_any(Variant)
     }
 }
 
-/// One layout node on the wire, `(ia{sv}av)`; the children are variants holding nodes.
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct Node(pub i32, pub HashMap<String, OwnedValue>, pub Vec<OwnedValue>);
-
-/// One `(ia{sv}av)` node held in a variant (a child).
-pub fn parse_node(v: &Value<'_>) -> Option<Entry> {
-    let Value::Structure(s) = unwrap(v) else {
-        return None;
-    };
-    let f = s.fields();
-    let id = value::i64(f.first()?)? as i32;
-    let props: Props = value::dict(f.get(1)?);
-    let children = match f.get(2).map(unwrap) {
-        Some(Value::Array(a)) => a.iter().filter_map(parse_node).collect(),
-        _ => vec![],
-    };
-    Some(entry(id, &props, children))
+/// The node and what is under it.
+fn node_entry(Node(id, props, children): Node) -> Entry {
+    let children = children
+        .into_iter()
+        .filter_map(|c| c.0)
+        .take(ENTRIES)
+        .map(node_entry)
+        .collect();
+    entry(id, &props, children)
 }
 
-/// The root (or any node read straight off the wire).
-pub fn node_entry(n: &Node) -> Entry {
-    let children = n.2.iter().filter_map(|v| parse_node(v)).collect();
-    entry(n.0, &n.1, children)
-}
-
-fn entry(id: i32, props: &Props, children: Vec<Entry>) -> Entry {
-    let (label, mnemonic) = strip_mnemonic(&props.str("label").unwrap_or_default());
-    let icon_data = match props.get("icon-data").map(|v| unwrap(v)) {
-        Some(Value::Array(a)) => a
-            .iter()
-            .filter_map(|b| match b {
-                Value::U8(b) => Some(*b),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
-    };
+fn entry(id: i32, props: &LeanProps, children: Vec<Entry>) -> Entry {
+    let (label, mnemonic) = strip_mnemonic(&cut(props.str("label").unwrap_or_default()));
     Entry {
         id,
         label,
@@ -121,7 +130,6 @@ fn entry(id: i32, props: &Props, children: Vec<Entry>) -> Entry {
         enabled: props.bool("enabled").unwrap_or(true),
         visible: props.bool("visible").unwrap_or(true),
         icon_name: props.str("icon-name").unwrap_or_default(),
-        icon_data,
         toggle: match props.str("toggle-type").as_deref() {
             Some("checkmark") => Toggle::Checkmark,
             Some("radio") => Toggle::Radio,
@@ -160,7 +168,7 @@ pub async fn layout(conn: &zbus::Connection, bus: &str, path: &str) -> zbus::Res
         .await?;
     let body = reply.body();
     let (revision, root): (u32, Node) = body.deserialize()?;
-    let root = node_entry(&root);
+    let root = node_entry(root);
     Ok(Menu {
         revision,
         entries: root.children,

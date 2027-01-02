@@ -5,7 +5,12 @@
 use haiiro_iced::iced::widget::image;
 use haiiro_iced::tokens::palette;
 
+use crate::panels::widgets::art;
+
 pub const CELLS: u32 = 96;
+
+/// The longest side that is scaled in one go.
+const MOST_SIDE: u32 = 8192;
 
 /// The 8x8 Bayer matrix, thresholds 0..63.
 const BAYER: [u8; 64] = [
@@ -21,6 +26,16 @@ fn rgb(hex: u32) -> [u8; 3] {
 /// `cells` x `cells` RGBA: the picture stretched to the square, grey, stretched to the full
 /// range, then compared with the matrix. Light cells are `light`, the rest `dark`.
 pub fn dither(img: &::image::DynamicImage, cells: u32, dark: [u8; 3], light: [u8; 3]) -> Vec<u8> {
+    // The resize keeps a row of cells for the whole length of the other side, so a very long
+    // picture is brought down first.
+    let long = img.width() > MOST_SIDE || img.height() > MOST_SIDE;
+    let short;
+    let img = if long {
+        short = img.thumbnail_exact(img.width().min(MOST_SIDE), img.height().min(MOST_SIDE));
+        &short
+    } else {
+        img
+    };
     let small = img
         .resize_exact(cells, cells, ::image::imageops::FilterType::Triangle)
         .to_rgba8();
@@ -45,39 +60,10 @@ pub fn dither(img: &::image::DynamicImage, cells: u32, dark: [u8; 3], light: [u8
 
 /// The art for a player's `mpris:artUrl`: a file, or an http(s) address fetched with curl.
 pub async fn load(url: String) -> Option<image::Handle> {
-    let bytes = fetch(&url).await?;
-    crate::services::hub::runtime()
-        .spawn_blocking(move || {
-            let img = ::image::load_from_memory(&bytes).ok()?;
-            let px = dither(&img, CELLS, rgb(palette::BASE), rgb(palette::MUTED));
-            Some(image::Handle::from_rgba(CELLS, CELLS, px))
-        })
-        .await
-        .ok()
-        .flatten()
-}
-
-async fn fetch(url: &str) -> Option<Vec<u8>> {
-    if let Some(path) = url.strip_prefix("file://") {
-        let path = percent_encoding::percent_decode_str(path)
-            .decode_utf8()
-            .ok()?
-            .into_owned();
-        return std::fs::read(path).ok();
-    }
-    if url.starts_with('/') {
-        return std::fs::read(url).ok();
-    }
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let fut = tokio::process::Command::new("curl")
-            .args(["-sL", "--max-time", "10", "--", url])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output();
-        let out = crate::services::hub::runtime().spawn(fut).await.ok()?.ok()?;
-        return out.status.success().then_some(out.stdout);
-    }
-    None
+    let px = art::foreign(&url, |img| {
+        dither(&img, CELLS, rgb(palette::BASE), rgb(palette::MUTED))
+    });
+    Some(image::Handle::from_rgba(CELLS, CELLS, px.await?))
 }
 
 #[cfg(test)]
@@ -113,6 +99,20 @@ mod tests {
                 .count()
         };
         assert!(lit(0, 8) < lit(24, 32));
+    }
+
+    /// Scaling one side first asks for as many rows of the whole other side as there are cells.
+    #[test]
+    fn a_very_thin_picture_takes_no_more_memory() {
+        for (w, h) in [(30_000_000, 1), (1, 30_000_000)] {
+            let img = ::image::DynamicImage::ImageLuma8(::image::GrayImage::new(w, h));
+            let started = std::time::Instant::now();
+            assert_eq!(
+                dither(&img, CELLS, [0; 3], [255; 3]).len(),
+                (CELLS * CELLS * 4) as usize
+            );
+            assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+        }
     }
 
     #[test]

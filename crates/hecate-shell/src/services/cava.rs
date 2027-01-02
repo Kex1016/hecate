@@ -71,11 +71,10 @@ fn program() -> std::ffi::OsString {
 }
 
 /// Where the config for `bars` goes: `$XDG_RUNTIME_DIR/hecate-shell/cava-<bars>.conf`.
-fn config_path(bars: usize) -> PathBuf {
-    let run = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    run.join("hecate-shell").join(format!("cava-{bars}.conf"))
+/// `None` without that folder: anybody can write in the temporary one.
+fn config_path(run: Option<std::ffi::OsString>, bars: usize) -> Option<PathBuf> {
+    let run = PathBuf::from(run.filter(|r| !r.is_empty())?);
+    Some(run.join("hecate-shell").join(format!("cava-{bars}.conf")))
 }
 
 /// The bars, `bars` of them, for as long as the subscription lives. Nothing is sent while
@@ -100,7 +99,11 @@ pub fn frames(bars: usize) -> Subscription<Frame> {
 /// Keep cava running and pass its frames on until `tx` closes. A cava that is missing or
 /// exits is tried again after a while, but never in a tight loop.
 pub async fn run(bars: usize, tx: tokio::sync::mpsc::Sender<Frame>) {
-    run_with(program(), config_path(bars), bars, tx).await
+    let Some(config) = config_path(std::env::var_os("XDG_RUNTIME_DIR"), bars) else {
+        tracing::warn!("cava: no XDG_RUNTIME_DIR to put its config in");
+        return;
+    };
+    run_with(program(), config, bars, tx).await
 }
 
 /// [`run`] with the program and the config's path given (tests).

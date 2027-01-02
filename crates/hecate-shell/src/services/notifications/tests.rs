@@ -492,6 +492,73 @@ fn apps_are_counted_by_day_and_only_so_many_are_kept() {
     assert!(!s.kept.apps.contains_key("discord"));
 }
 
+/// The reply line stays open over a replacement, and an answer goes out under the old id.
+#[test]
+fn another_program_cannot_take_over_what_waits_for_an_answer() {
+    let from = |sender: &str, replaces_id: u32, summary: &str| Incoming {
+        replaces_id,
+        sender: sender.into(),
+        ..incoming(summary)
+    };
+    let question = |sender: &str, replaces_id: u32, label: &str| Incoming {
+        actions: vec![Action {
+            identifier: "allow".into(),
+            text: label.into(),
+        }],
+        ..from(sender, replaces_id, label)
+    };
+    let mut s = Store::new(vec![]);
+    let asked = s.notify(question(":1.1", 0, "Allow"), 0);
+    let other = s.notify(question(":1.2", asked, "later"), 1);
+    assert_ne!(other, asked, "listed as a new one");
+    assert_eq!(s.get(asked).unwrap().summary, "Allow");
+    // the app itself may
+    assert_eq!(s.notify(question(":1.1", asked, "Allow it"), 2), asked);
+
+    // a reply is being typed
+    let chat = s.notify(from(":1.1", 0, "Ada"), 3);
+    s.pin(chat, true, 3);
+    assert_ne!(s.notify(from(":1.2", chat, "Ada"), 4), chat);
+    assert!(s.get(chat).unwrap().pinned);
+    s.pin(chat, false, 5);
+
+    // nothing waits: a script run again replaces what its last run showed
+    assert_eq!(s.notify(from(":1.3", chat, "step 2"), 6), chat);
+    assert_eq!(s.get(chat).unwrap().summary, "step 2");
+}
+
+#[test]
+fn a_transient_one_never_stays_in_the_history() {
+    let brief = |expire_timeout: i32| Incoming {
+        transient: true,
+        expire_timeout,
+        ..incoming("brief")
+    };
+    // no popup: popups are held off
+    let mut s = Store::new(vec![]);
+    s.popups_inhibited = true;
+    s.notify(brief(-1), 0);
+    assert!(s.to_json() == "[]", "{}", s.to_json());
+    // no popup, and do-not-disturb won't show it later
+    let mut s = Store::new(vec![]);
+    s.set_silent(true, 0);
+    s.rules.after = false;
+    s.notify(brief(-1), 0);
+    assert_eq!(s.to_json(), "[]");
+    // a popup without a timeout, closed by hand
+    let mut s = Store::new(vec![]);
+    let id = s.notify(brief(0), 0);
+    assert!(s.get(id).unwrap().popup);
+    s.timeout(id);
+    s.tick(1);
+    assert!(s.get(id).is_none());
+    let id = s.notify(brief(0), 2);
+    assert!(s.get(id).unwrap().popup);
+    s.timeout_all();
+    s.tick(3);
+    assert!(s.get(id).is_none());
+}
+
 #[test]
 fn what_an_app_sends_is_cut_to_a_card() {
     let long = "ä".repeat(100_000);
@@ -974,6 +1041,40 @@ async fn serves_the_bus() {
         (cl.args().unwrap().id, cl.args().unwrap().reason),
         (id, CloseReason::Expired as u32)
     );
+
+    // A picture that is still being written doesn't land on what replaced its notification.
+    let id = c
+        .notify("app", 0, "", "Track 0", "", &[], HashMap::new(), 60_000)
+        .await
+        .unwrap();
+    let side = 3000i32;
+    let noise: Vec<u8> = (0..side * side * 3)
+        .map(|i| (i.wrapping_mul(1_103_515_245) >> 13) as u8)
+        .collect();
+    let cover = zbus::zvariant::Structure::from((side, side, side * 3, false, 8i32, 3i32, noise));
+    let first = {
+        let c = c.clone();
+        tokio::spawn(async move {
+            let hints = HashMap::from([("image-data", Value::from(cover))]);
+            c.notify("app", id, "", "Track 1", "", &[], hints, 60_000).await
+        })
+    };
+    let title = |s: &State, title: &str| s.list.iter().any(|n| n.id == id && n.summary == title);
+    assert!(
+        h.wait_for(Duration::from_secs(30), |s| title(s, "Track 1"))
+            .await
+            .is_some()
+    );
+    c.notify("app", id, "", "Track 2", "", &[], HashMap::new(), 60_000)
+        .await
+        .unwrap();
+    first.await.unwrap().unwrap();
+    let s = h.wait_for(t, |s| title(s, "Track 2")).await.unwrap();
+    let n = s.list.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(n.image, "");
+    c.close_notification(id).await.unwrap();
+    let cl = tokio::time::timeout(t, closed.next()).await.unwrap().unwrap();
+    assert_eq!(cl.args().unwrap().id, id);
 
     // The app closes one itself.
     let id = c
