@@ -92,7 +92,8 @@ pub trait Slot: Default {
         iced::widget::Space::new().into()
     }
 
-    /// A key while the page has them, when [`Slot::draws`].
+    /// A key while the page has them, when [`Slot::draws`]. Held, a key that doesn't move comes
+    /// once, so it can't answer a question its first press asked.
     fn key(
         &mut self,
         _settings: &mut Settings,
@@ -102,13 +103,6 @@ pub trait Slot: Default {
         _ctx: &Ctx,
     ) -> Keyed<Self::Msg> {
         Keyed::Pass
-    }
-
-    /// Whether a held `key` is one press only while the page has the keys. The window drops
-    /// its repeats before [`Slot::key`] sees them, so a held key can't answer a question the
-    /// first press asked.
-    fn once(&self, _key: &Key) -> bool {
-        false
     }
 
     /// The page came up: read what it shows.
@@ -198,12 +192,6 @@ macro_rules! slots {
                     $( $(#[$meta])* SlotId::$id => {
                         Slot::view(&self.$field, settings, ctx).map(SlotMsg::$id)
                     } )*
-                }
-            }
-
-            pub fn once(&self, id: SlotId, key: &Key) -> bool {
-                match id {
-                    $( $(#[$meta])* SlotId::$id => Slot::once(&self.$field, key), )*
                 }
             }
 

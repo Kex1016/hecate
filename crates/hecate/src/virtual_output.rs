@@ -520,6 +520,8 @@ impl State {
         }
         self.hecate.remove_output(&output);
         tracing::info!("removed virtual output {name}");
+        // It may have been the last one: a monitor the config switched off comes back on.
+        self.backend.keep_one_output(&mut self.hecate);
         true
     }
 

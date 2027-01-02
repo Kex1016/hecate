@@ -194,11 +194,18 @@ pub fn open_dir(dir: &Path) -> Result<OwnedFd> {
     .map_err(|e| Error::io(dir, e))
 }
 
+/// Keeps the start of `name`, which may already be as long as a name can be.
 fn temp_name(name: &OsStr) -> OsString {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     let mut t = OsString::from(".");
-    t.push(name);
+    let name = name.as_bytes();
+    // not inside a character: FAT takes UTF-8 only
+    let mut end = name.len().min(200);
+    while end < name.len() && end > 196 && name[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    t.push(OsStr::from_bytes(&name[..end]));
     t.push(format!(
         ".satchel-{}-{}",
         std::process::id(),
@@ -410,6 +417,17 @@ mod tests {
                 ("/etc/cakeos/link".into(), "/nix/store/x".into()),
             ]),
             clean: vec!["sudoers".into(), "NIXOS".into()],
+        }
+    }
+
+    #[test]
+    fn a_temporary_name_is_not_cut_inside_a_character() {
+        for lead in ["", "a", "aa", "aaa"] {
+            for c in ["é", "語", "🎂"] {
+                let name = format!("{lead}{}", c.repeat(250 / c.len()));
+                let t = temp_name(OsStr::new(&name));
+                assert!(t.to_str().is_some() && t.len() < 255, "{t:?}");
+            }
         }
     }
 

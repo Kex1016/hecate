@@ -20,8 +20,8 @@ pub const PROGRAM_ENV: &str = "HECATE_SATCHEL";
 /// display, missing libraries): Crossroads falls back to GTK's chooser instead.
 pub const EARLY: Duration = Duration::from_secs(4);
 
-/// Most bytes read from its stdout.
-const MAX_OUT: u64 = 1 << 20;
+/// Most bytes kept of its stdout: some hundred thousand files.
+const MAX_OUT: u64 = 64 << 20;
 
 /// How long a closed request's Satchel gets to quit after SIGTERM.
 const GRACE: Duration = Duration::from_secs(2);
@@ -91,6 +91,8 @@ pub async fn run(program: &Path, ask: &Ask, closed: impl Future<Output = ()>) ->
         let mut out = Vec::new();
         if let Some(s) = stdout.as_mut() {
             let _ = s.take(MAX_OUT).read_to_end(&mut out).await;
+            // never leave it waiting on a full pipe: it wouldn't end
+            let _ = tokio::io::copy(s, &mut tokio::io::sink()).await;
         }
         (out, child.wait().await)
     };
@@ -151,5 +153,36 @@ async fn tint_gold(pid: i32) {
             Err(e) if e.contains("is not set") => return,
             Err(_) => tokio::time::sleep(Duration::from_millis(150)).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn an_answer_with_very_many_files_is_read_to_its_end() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("satchel");
+        // 30,000 addresses of about 80 bytes: more than two megabytes on one line
+        std::fs::write(
+            &program,
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"response\":0,\"uris\":[\"file:///first\"'\n\
+             i=0; while [ $i -lt 30000 ]; do \
+             printf ',\"file:///a/folder/with/quite/a/long/name/so/that/it/adds/up/quickly/photo-%s.jpeg\"' $i; \
+             i=$((i+1)); done\nprintf ']}\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ask =
+            super::super::options::parse(super::super::options::Kind::Open, "", "", "", &Default::default())
+                .ask;
+        let run = run(&program, &ask, std::future::pending());
+        let got = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("it hangs");
+        let Run::Answered(a) = got else { panic!("{got:?}") };
+        assert_eq!(a.uris.len(), 30_001);
     }
 }

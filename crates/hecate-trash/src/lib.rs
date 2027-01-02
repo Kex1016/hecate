@@ -43,6 +43,26 @@ pub fn encode(path: &Path) -> String {
     percent_encode(path.as_os_str().as_bytes(), PATH).to_string()
 }
 
+/// What an info file's name ends in.
+const INFO: &str = ".trashinfo";
+
+/// The longest name a file can have, in bytes.
+const NAME_MAX: usize = 255;
+
+/// The start of `name`, at most `max` bytes and not cut inside a character. The whole name
+/// stays in the info file's `Path=`.
+fn shorten(name: &OsStr, max: usize) -> &OsStr {
+    let b = name.as_bytes();
+    if b.len() <= max {
+        return name;
+    }
+    let mut end = max;
+    while end > max.saturating_sub(4) && b[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    OsStr::from_bytes(&b[..end])
+}
+
 /// The user's id.
 pub fn uid() -> u32 {
     // SAFETY: getuid has no preconditions and can't fail.
@@ -349,15 +369,14 @@ impl Trash {
     /// info file (`O_EXCL`, never through a link) with `text`. Returns the name.
     pub fn reserve(&self, base: &OsStr, text: &str) -> Result<OsString> {
         for n in 1u64.. {
-            let mut name = base.to_os_string();
-            if n > 1 {
-                name.push(format!(".{n}"));
-            }
+            let number = if n > 1 { format!(".{n}") } else { String::new() };
+            let mut name = OsString::from(shorten(base, NAME_MAX - INFO.len() - number.len()));
+            name.push(number);
             if fs::statat(&self.files, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW).is_ok() {
                 continue;
             }
             let mut info_name = name.clone();
-            info_name.push(".trashinfo");
+            info_name.push(INFO);
             let shown = self.path.join("info").join(&info_name);
             match fs::openat(
                 &self.info,
@@ -390,7 +409,7 @@ impl Trash {
         let base = path.file_name().ok_or_else(|| Error::Root(path.to_path_buf()))?;
         let name = self.reserve(base, &info_text(path, self.top.as_deref()))?;
         let mut info_name = name.clone();
-        info_name.push(".trashinfo");
+        info_name.push(INFO);
         let undo = || {
             let _ = fs::unlinkat(&self.info, info_name.as_os_str(), AtFlags::empty());
         };
@@ -412,7 +431,7 @@ impl Trash {
     /// The modification time of `name`'s info file.
     pub fn info_mtime(&self, name: &OsStr) -> Option<i64> {
         let mut info_name = name.to_os_string();
-        info_name.push(".trashinfo");
+        info_name.push(INFO);
         fs::statat(&self.info, info_name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
             .ok()
             .map(|st| st.st_mtime)
@@ -731,7 +750,7 @@ impl Trash {
             return;
         }
         let mut info_name = name.to_os_string();
-        info_name.push(".trashinfo");
+        info_name.push(INFO);
         let _ = fs::unlinkat(&self.info, info_name.as_os_str(), AtFlags::empty());
         self.forget_size(name);
     }
@@ -969,7 +988,7 @@ impl Trashed {
 
     pub fn info(&self) -> PathBuf {
         let mut n = self.name.clone();
-        n.push(".trashinfo");
+        n.push(INFO);
         self.trash_dir.join("info").join(n)
     }
 }
@@ -1034,6 +1053,24 @@ mod tests {
         assert_eq!(t2.name, OsString::from("a b%.png.2"));
         for d in [&home, &home.join("files"), &home.join("info")] {
             assert_eq!(std::fs::metadata(d).unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
+
+    #[test]
+    fn a_name_as_long_as_names_get_goes_to_the_trash_and_back() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("data/Trash");
+        // 85 characters of three bytes: the cut must not split one
+        let long = "\u{65e5}".repeat(85);
+        for again in [false, true] {
+            let pic = file(root.path(), &format!("pics/{long}"));
+            let t = trash_in(&pic, &home, device_top).unwrap();
+            assert!(!pic.exists() && t.file().exists() && t.info().exists());
+            assert!(t.name.to_str().is_some(), "{:?}", t.name);
+            let held = Trash::existing_home(&home).unwrap().unwrap();
+            let items = held.items();
+            assert_eq!(items.len(), 1 + usize::from(again));
+            assert!(items.iter().all(|i| i.original == pic), "{items:?}");
         }
     }
 
@@ -1103,7 +1140,7 @@ mod tests {
         assert_eq!(t.path, admin_mine);
         let name = moved(&t, &pic).unwrap();
         let mut info = name.clone();
-        info.push(".trashinfo");
+        info.push(INFO);
         let text = std::fs::read_to_string(admin_mine.join("info").join(info)).unwrap();
         assert!(text.contains("Path=photos/p.jpg\n"));
 

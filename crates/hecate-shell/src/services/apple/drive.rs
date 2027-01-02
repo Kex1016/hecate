@@ -79,11 +79,33 @@ fn remote(config: &Config) -> String {
     if r.is_empty() { "icloud".into() } else { r.clone() }
 }
 
-fn socket() -> String {
-    let run = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-    format!("{run}/hecate-icloud-drive.sock")
+/// rclone's remote control, which asks nobody for a password: only in the user's own runtime
+/// directory, never where others can get at it. Without one there is no mount.
+fn socket() -> Option<String> {
+    socket_in(std::env::var("XDG_RUNTIME_DIR").ok())
 }
 
+fn socket_in(run: Option<String>) -> Option<String> {
+    let run = run.filter(|r| r.starts_with('/'))?;
+    Some(format!("{run}/hecate-icloud-drive.sock"))
+}
+
+/// `path` as a `file://` address has it; nothing in it means anything to grep or sed.
+fn uri_path(path: &str) -> String {
+    path.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// A script that takes longer than this is hanging on a network that went away.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// $1 remote, $2 folder, $3 unit, $4 socket, $5 the folder in a `file://` address.
 pub const MOUNT_SCRIPT: &str = r#"mkdir -p "$2" || { echo "error cannot create $2"; exit 0; }
 if ! systemctl --user is-active --quiet "$3"; then
     systemctl --user reset-failed "$3" 2>/dev/null
@@ -96,10 +118,10 @@ fi
 for i in 1 2 3 4 5 6 7 8 9 10; do mountpoint -q "$2" && break; sleep 1; done
 if mountpoint -q "$2"; then echo ok; else echo "error $(journalctl --user -u "$3" -n 3 --no-pager -o cat 2>/dev/null | tail -n 1)"; fi
 b="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"; mkdir -p "$(dirname "$b")"; touch "$b"
-grep -q "^file://$2 " "$b" 2>/dev/null || echo "file://$2 iCloud" >> "$b"
+grep -q "^file://$5 " "$b" 2>/dev/null || echo "file://$5 iCloud" >> "$b"
 p="${XDG_DATA_HOME:-$HOME/.local/share}/user-places.xbel"
-if [ -f "$p" ] && ! grep -q "href=\"file://$2\"" "$p"; then
-    sed -i "s|</xbel>| <bookmark href=\"file://$2\"><title>iCloud</title><info><metadata owner=\"http://freedesktop.org\"><bookmark:icon name=\"folder-cloud\"/></metadata></info></bookmark>\n</xbel>|" "$p"
+if [ -f "$p" ] && ! grep -qF "href=\"file://$5\"" "$p"; then
+    sed -i "s|</xbel>| <bookmark href=\"file://$5\"><title>iCloud</title><info><metadata owner=\"http://freedesktop.org\"><bookmark:icon name=\"folder-cloud\"/></metadata></info></bookmark>\n</xbel>|" "$p"
 fi"#;
 
 pub const PROBE_SCRIPT: &str = r#"command -v rclone >/dev/null || { echo missing; exit 0; }
@@ -189,16 +211,19 @@ pub fn mount_result(answer: &str) -> (&'static str, String) {
     }
 }
 
-async fn sh(script: &str, args: &[&str]) -> String {
-    let out = Process::new("sh")
-        .arg("-c")
-        .arg(script)
-        .arg("drive")
-        .args(args)
-        .output()
-        .await;
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+/// What the script printed; `None` when it could not run or took longer than [`LIMIT`].
+async fn sh(script: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Process::new("sh");
+    cmd.arg("-c").arg(script).arg("drive").args(args);
+    output(cmd, LIMIT).await
+}
+
+async fn output(mut cmd: Process, limit: Duration) -> Option<String> {
+    let out = tokio::time::timeout(limit, cmd.kill_on_drop(true).output())
+        .await
+        .ok()?
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// A command in the user's terminal: `xdg-terminal-exec` when there is one, else `apps.terminal`.
@@ -224,7 +249,9 @@ pub struct Drive;
 
 impl Drive {
     async fn probe(io: &Io<Self>, config: &Config) {
-        let text = sh(PROBE_SCRIPT, &[&remote(config), &mount_point(config)]).await;
+        let Some(text) = sh(PROBE_SCRIPT, &[&remote(config), &mount_point(config)]).await else {
+            return;
+        };
         let (installed, configured, mounted) = parse_probe(&text);
         io.state.modify(|s| {
             s.installed = installed;
@@ -241,11 +268,16 @@ impl Drive {
 
     async fn mount(io: &Io<Self>, config: &Config) {
         io.state.modify(|s| s.status = "mounting".into());
-        let answer = sh(
-            MOUNT_SCRIPT,
-            &[&remote(config), &mount_point(config), UNIT, &socket()],
-        )
-        .await;
+        let folder = mount_point(config);
+        let answer = match socket() {
+            Some(socket) => {
+                let uri = uri_path(&folder);
+                sh(MOUNT_SCRIPT, &[&remote(config), &folder, UNIT, &socket, &uri])
+                    .await
+                    .unwrap_or_else(|| "error mounting took too long".into())
+            }
+            None => "error there is no private runtime directory (XDG_RUNTIME_DIR)".into(),
+        };
         let (status, message) = mount_result(&answer);
         io.state.modify(|s| {
             s.mounted = status == "ok";
@@ -258,7 +290,10 @@ impl Drive {
         if !io.state.get().mounted {
             return;
         }
-        let text = sh(LIST_SCRIPT, &[&mount_point(config), &socket()]).await;
+        let socket = socket().unwrap_or_default();
+        let Some(text) = sh(LIST_SCRIPT, &[&mount_point(config), &socket]).await else {
+            return;
+        };
         let (entries, uploading) = parse_list(&text);
         io.state.modify(|s| {
             s.entries = entries;
@@ -270,14 +305,15 @@ impl Drive {
         if !io.state.get().mounted {
             return;
         }
-        let out = Process::new("rclone")
-            .args(["rc", "--unix-socket", &socket(), "operations/about"])
-            .arg(format!("fs={}:", remote(config)))
-            .output()
-            .await;
-        let q = out
-            .ok()
-            .and_then(|o| parse_about(&String::from_utf8_lossy(&o.stdout)));
+        let mut cmd = Process::new("rclone");
+        cmd.args([
+            "rc",
+            "--unix-socket",
+            &socket().unwrap_or_default(),
+            "operations/about",
+        ])
+        .arg(format!("fs={}:", remote(config)));
+        let q = output(cmd, LIMIT).await.and_then(|o| parse_about(&o));
         io.state.modify(|s| s.quota = q);
     }
 }
@@ -303,7 +339,7 @@ impl Service for Drive {
                 Self::refresh(&io, &config).await;
                 Self::quota(&io, &config).await;
             } else if !wanted && last_wanted {
-                unmount(&io);
+                unmount(&io).await;
             }
             last_wanted = wanted;
             tokio::select! {
@@ -319,7 +355,7 @@ impl Service for Drive {
                             let s = io.state.get();
                             if s.installed && s.configured { Self::mount(&io, &config).await; }
                         }
-                        Command::Unmount => unmount(&io),
+                        Command::Unmount => unmount(&io).await,
                         Command::Refresh => { Self::probe(&io, &config).await; Self::refresh(&io, &config).await; }
                         Command::Open => { crate::panels::claude::detach(&["xdg-open".into(), mount_point(&config)], None); }
                         Command::SignIn => {
@@ -341,10 +377,11 @@ impl Service for Drive {
     }
 }
 
-fn unmount(io: &Io<Drive>) {
-    let _ = std::process::Command::new("systemctl")
-        .args(["--user", "stop", UNIT])
-        .status();
+async fn unmount(io: &Io<Drive>) {
+    let mut cmd = Process::new("systemctl");
+    cmd.args(["--user", "stop", UNIT]);
+    // systemd itself gives a stop that hangs up after a while
+    output(cmd, 2 * LIMIT).await;
     io.state.modify(|s| {
         s.mounted = false;
         s.entries.clear();

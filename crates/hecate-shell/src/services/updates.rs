@@ -192,7 +192,7 @@ impl Machine for Real {
                 Checked::CakeOS(Status::parse(updater::check(tool.clone()).await.as_deref()))
             }
             Way::Arch => {
-                let out = crate::panels::quick::support::out(ARCH.into()).await;
+                let out = crate::panels::quick::support::out_within(ARCH.into(), ARCH_LIMIT).await;
                 Checked::Arch(out.and_then(|o| o.trim().parse::<i64>().ok()))
             }
         }
@@ -416,6 +416,9 @@ fn fold(s: &mut State, status: Status) {
     });
     s.recount();
 }
+
+/// It fetches the package lists.
+const ARCH_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// Arch: repository updates plus the AUR helper's.
 const ARCH: &str = "pacman=$(checkupdates 2>/dev/null | wc -l); aur=$(yay -Qua 2>/dev/null | wc -l || paru -Qua 2>/dev/null | wc -l || echo 0); echo $((pacman + aur))";

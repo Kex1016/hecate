@@ -1,4 +1,4 @@
-//! systemd-logind calls the services share: suspend, this session, backlight brightness.
+//! systemd-logind calls the services share: this session, backlight brightness.
 
 use zbus::zvariant::{OwnedFd, OwnedObjectPath};
 
@@ -10,13 +10,6 @@ const DEST: &str = "org.freedesktop.login1";
 const PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
-
-pub async fn suspend() -> zbus::Result<()> {
-    let conn = bus::system().await?;
-    conn.call_method(Some(DEST), PATH, Some(MANAGER), "Suspend", &(false,))
-        .await
-        .map(|_| ())
-}
 
 /// This process's session object (`GetSessionByPID`, else logind's `auto`).
 pub async fn session_path() -> zbus::Result<OwnedObjectPath> {

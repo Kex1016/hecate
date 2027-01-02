@@ -1,12 +1,14 @@
 //! Saving as the user: what is on disk ([`OnDisk`]), whether it changed since it was opened, and
 //! the write itself. A file you own is replaced atomically (a temporary file beside it, synced,
-//! renamed over it, the mode kept); a file someone else owns that you may write, or one with
-//! other hard links, is written in place so its owner and links stay. A link is saved through:
+//! renamed over it, its mode, group and attributes kept); a file someone else owns that you may
+//! write, one with other hard links, or one in a folder you can't write is written in place. A link is saved through:
 //! its target changes, the link stays.
 //!
 //! Saving as root is the helper's (`crate::helper`); this module only says when it is needed.
 
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -193,6 +195,101 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
     Some(parent.join(target.file_name()?))
 }
 
+/// Puts `bytes` in the place of `target` (`now`, or a new file) in one step, its mode, group,
+/// attributes and access list kept. `false`, with nothing changed, when only writing into the
+/// file that is there keeps it what it is: its folder takes no new file, or its group is one
+/// this user can't give.
+fn replace(target: &Path, bytes: &[u8], now: Option<&std::fs::Metadata>) -> Result<bool, SaveError> {
+    let dir = target.parent().unwrap_or(Path::new("/"));
+    // the name may be as long as names get already, and the rest has to fit; not cut inside a
+    // character, since FAT takes UTF-8 only
+    let name = target.file_name().unwrap_or_default().as_bytes();
+    let mut end = name.len().min(200);
+    while end < name.len() && end > 196 && name[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    let name = OsStr::from_bytes(&name[..end]);
+    let mode = now.map_or(0o644, |m| m.mode() & 0o7777);
+    let mut tmp = None;
+    for n in 0..32 {
+        let mut p = OsString::from(".");
+        p.push(name);
+        p.push(format!(".scribe-{}-{n}", std::process::id()));
+        let p = dir.join(p);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&p)
+        {
+            Ok(f) => {
+                tmp = Some((p, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if now.is_some() && e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(false),
+            Err(e) => return Err(io(e, target)),
+        }
+    }
+    let Some((tmp_path, mut f)) = tmp else {
+        return Err(SaveError::Failed("no free temporary name beside the file".into()));
+    };
+    let result = (|| {
+        f.write_all(bytes)?;
+        // the group first: a change of it clears set-id bits
+        if let Some(now) = now
+            && f.metadata()?.gid() != now.gid()
+            && std::os::unix::fs::fchown(&f, None, Some(now.gid())).is_err()
+        {
+            std::fs::remove_file(&tmp_path)?;
+            return Ok(false);
+        }
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        if now.is_some()
+            && let Ok(old) = std::fs::File::open(target)
+        {
+            copy_xattrs(&old, &f);
+        }
+        f.sync_all()?;
+        std::fs::rename(&tmp_path, target)?;
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok::<_, std::io::Error>(true)
+    })();
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        io(e, target)
+    })
+}
+
+/// Copies extended attributes, the access list among them. One that can't be read or set is
+/// left out: the text is what matters.
+fn copy_xattrs(from: &std::fs::File, to: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    let (from, to) = (from.as_raw_fd(), to.as_raw_fd());
+    // what the kernel allows at most, for the list and for each value
+    let mut names = vec![0u8; 64 << 10];
+    // SAFETY: an open file and a buffer of the length given.
+    let len = unsafe { libc::flistxattr(from, names.as_mut_ptr().cast(), names.len()) };
+    names.truncate(len.max(0) as usize);
+    let mut value = vec![0u8; 64 << 10];
+    for name in names.split_inclusive(|&b| b == 0) {
+        let Ok(name) = std::ffi::CStr::from_bytes_with_nul(name) else {
+            continue;
+        };
+        // SAFETY: open files, a C string, and a buffer of the length given; what is set is what
+        // was just read into it.
+        unsafe {
+            let n = libc::fgetxattr(from, name.as_ptr(), value.as_mut_ptr().cast(), value.len());
+            if n >= 0 {
+                libc::fsetxattr(to, name.as_ptr(), value.as_ptr().cast(), n as usize, 0);
+            }
+        }
+    }
+}
+
 /// Saves `bytes` to `path` as the user. `was` is what was on disk when the text was read
 /// (`None` for a new file); unless `force`, a file that changed since is not overwritten.
 pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Result<OnDisk, SaveError> {
@@ -221,7 +318,7 @@ pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Resu
     let in_place = now
         .as_ref()
         .is_some_and(|m| m.uid() != me || m.nlink() > 1 || !m.file_type().is_file());
-    if in_place {
+    if in_place || !replace(&target, bytes, now.as_ref())? {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .truncate(true)
@@ -229,48 +326,6 @@ pub fn save(path: &Path, bytes: &[u8], was: Option<OnDisk>, force: bool) -> Resu
             .map_err(|e| io(e, &target))?;
         f.write_all(bytes).map_err(|e| io(e, &target))?;
         f.sync_all().map_err(|e| io(e, &target))?;
-    } else {
-        let dir = target.parent().unwrap_or(Path::new("/"));
-        let name = target
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mode = now.as_ref().map_or(0o644, |m| m.mode() & 0o7777);
-        let mut tmp = None;
-        for n in 0..32 {
-            let p = dir.join(format!(".{name}.scribe-{}-{n}", std::process::id()));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&p)
-            {
-                Ok(f) => {
-                    tmp = Some((p, f));
-                    break;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(io(e, &target)),
-            }
-        }
-        let Some((tmp_path, mut f)) = tmp else {
-            return Err(SaveError::Failed("no free temporary name beside the file".into()));
-        };
-        let result = (|| {
-            f.write_all(bytes)?;
-            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-            f.sync_all()?;
-            std::fs::rename(&tmp_path, &target)?;
-            if let Ok(d) = std::fs::File::open(dir) {
-                let _ = d.sync_all();
-            }
-            Ok::<_, std::io::Error>(())
-        })();
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(io(e, &target));
-        }
     }
     OnDisk::read(&target)
         .map(|d| d.with_text(bytes))
@@ -376,6 +431,71 @@ mod tests {
         std::fs::hard_link(&real, &hard).unwrap();
         save(&real, b"both", OnDisk::read(&real), false).unwrap();
         assert_eq!(std::fs::read(&hard).unwrap(), b"both");
+    }
+
+    #[test]
+    fn a_name_as_long_as_names_get_is_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("n".repeat(255));
+        std::fs::write(&f, "old").unwrap();
+        save(&f, b"new", OnDisk::read(&f), false).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_save_keeps_the_group_and_the_attributes() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.txt");
+        std::fs::write(&f, "old").unwrap();
+        let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid C strings and lengths.
+        let tagged = unsafe {
+            libc::setxattr(c(&f).as_ptr(), c"user.tag".as_ptr(), b"red".as_ptr().cast(), 3, 0) == 0
+        };
+        // only root may pick any group
+        // SAFETY: no preconditions, and a valid C string.
+        let grouped = unsafe { libc::geteuid() == 0 && libc::chown(c(&f).as_ptr(), u32::MAX, 54321) == 0 };
+        let ino = std::fs::metadata(&f).unwrap().ino();
+        save(&f, b"new", OnDisk::read(&f), false).unwrap();
+        let m = std::fs::metadata(&f).unwrap();
+        assert_ne!(m.ino(), ino, "still replaced in one step");
+        if grouped {
+            assert_eq!(m.gid(), 54321);
+        }
+        if tagged {
+            let mut v = [0u8; 8];
+            // SAFETY: valid C strings and a buffer of the length given.
+            let n = unsafe {
+                libc::getxattr(
+                    c(&f).as_ptr(),
+                    c"user.tag".as_ptr(),
+                    v.as_mut_ptr().cast(),
+                    v.len(),
+                )
+            };
+            assert_eq!(&v[..n.max(0) as usize], b"red");
+        }
+    }
+
+    #[test]
+    fn my_file_in_a_folder_i_can_not_write_is_saved_in_place() {
+        // SAFETY: no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root writes every folder
+        }
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("etc");
+        std::fs::create_dir(&sub).unwrap();
+        let f = sub.join("a.conf");
+        std::fs::write(&f, "old").unwrap();
+        let mode = |m| std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        let saved = save(&f, b"new", OnDisk::read(&f), false);
+        mode(0o755);
+        saved.unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
     }
 
     #[test]

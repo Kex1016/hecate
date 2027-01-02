@@ -40,7 +40,10 @@ pub use fsops::{
     ModeSpec, chmod, chown, hardlink, mkdir, remove_at, remove_tree, rename, rename_noreplace, symlink,
     write_new_file,
 };
-pub use transfer::{Choice, Conflict, Done, Mode, Resolution, Transfer, TransferReport, measure};
+pub use transfer::{
+    Choice, Conflict, Done, INSIDE_ITSELF, Mode, Resolution, Transfer, TransferReport, lands_inside, measure,
+    still,
+};
 
 use crate::core::vfs::{Cancel, Error, Op, Result};
 

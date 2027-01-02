@@ -200,3 +200,35 @@ fn a_held_entry_stays_itself_when_something_is_copied() {
         assert!(!picks(&got), "pressed {was:?}, picked {got:?}");
     }
 }
+
+/// A small file can hold a great many pixels: past the limit there is no thumbnail.
+#[test]
+fn a_picture_that_unpacks_too_large_is_not_decoded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("entry");
+    let png = ::image::ImageFormat::Png;
+    ::image::RgbaImage::new(200, 100)
+        .save_with_format(&file, png)
+        .unwrap();
+    let small = decode(&file, (50, 50), DECODED_BYTES).expect("an ordinary one");
+    assert_eq!(small.dimensions(), (50, 25));
+    assert!(decode(&file, (50, 50), 200 * 100 * 4 - 1).is_none());
+}
+
+/// The field sees a Delete first: one that took a character forgets no entry.
+#[test]
+fn a_delete_in_the_filter_forgets_nothing() {
+    let mut r = Reliquary {
+        query: "ab".into(),
+        ..Default::default()
+    };
+    let _ = r.input("b".into());
+    assert!(!r.edited, "only what the field says counts");
+    let _ = r.update(Message::Input("".into()), &ctx());
+    assert!(r.edited);
+    r.open = true;
+    let delete = || Key::Named(Named::Delete);
+    assert_eq!(r.key(delete(), Modifiers::CTRL, true, &ctx()).units(), 0);
+    assert!(!r.edited);
+    assert_eq!(r.key(delete(), Modifiers::CTRL, true, &ctx()).units(), 1, "clear");
+}

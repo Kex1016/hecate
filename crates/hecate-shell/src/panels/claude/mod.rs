@@ -12,12 +12,12 @@ pub mod sessions;
 pub mod tint;
 pub mod toasts;
 
-use std::process::{Command, Stdio};
-
 pub use ask::ClaudeAsk;
 pub use cards::AppleCards;
 pub use fail_toast::ClaudeFailToast;
 pub use sessions::ClaudeSessions;
+
+use crate::panels::launcher::apps;
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -26,36 +26,13 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Runs `argv` detached from the shell in `cwd`: its own process group, no stdio, reaped by a
-/// thread so it never lingers.
+/// Starts `argv` in `cwd` as the user's own program: it outlives the shell.
 pub fn detach(argv: &[String], cwd: Option<&str>) {
-    let Some((program, args)) = argv.split_first() else {
-        return;
-    };
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    match cwd {
-        Some(dir) if std::path::Path::new(dir).is_dir() => {
-            cmd.current_dir(dir);
-        }
-        _ => {
-            if let Some(home) = std::env::var_os("HOME") {
-                cmd.current_dir(home);
-            }
-        }
-    }
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    match cmd.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => tracing::warn!("claude: {program}: {e}"),
-    }
+    let name = argv
+        .first()
+        .and_then(|p| p.rsplit('/').next())
+        .unwrap_or_default();
+    apps::launch(argv, name, cwd.map(std::path::Path::new));
 }
 
 /// `bash -c <script> _ <args...>` detached.

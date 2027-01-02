@@ -1,31 +1,29 @@
 //! `updater`: what waits for an update, in one window, and installing it.
 //! `hecate-shell msg cakeosUpdater open` shows CakeOS (or Arch), Flatpak apps and device
 //! firmware, each with its own update. CakeOS asks when to apply (next boot or now), takes the
-//! sudo password at a prompt and runs `update-cakeos apply`. An app that now asks for more, and
+//! sudo password at a prompt and runs `update-cakeos apply` outside the shell ([`apply`]). An app that now asks for more, and
 //! firmware, which can't be taken back, each wait for their own yes. What runs lives here, not
 //! in the window: hiding the window does not stop it. Nothing new starts under the lock.
 //!
 //! The checking is [`crate::services::updates`]; the installs and the yes are [`jobs`].
 
+mod apply;
 mod jobs;
 mod logic;
 mod view;
 
 use std::collections::HashMap;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::SinkExt;
-use futures::channel::mpsc;
 use haiiro_iced::iced;
 use haiiro_iced::{Pixelate, Typed};
 use iced::keyboard::key::{Named, Physical};
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::stack;
 use iced::{Element, Length, Subscription, Task, event};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use self::apply::Run;
 use self::jobs::{AppsJob, Consent, FwJob, Question};
 use self::logic::Log;
 pub(crate) use self::logic::{Commit, Status};
@@ -112,10 +110,14 @@ pub enum Message {
     Back,
     Close,
     Closed,
-    /// A line of `apply`'s output.
-    Line(String),
+    /// sudo or what it started said no, with this exit code: no update runs.
+    Refused(i32, Vec<String>),
+    /// Lines of `apply`'s output.
+    Lines(Vec<String>),
     /// `apply` ended.
     Exit(i32),
+    /// The update an earlier shell started, if there is one to tell about.
+    Left(Option<Run>),
     Reboot,
     TryAgain,
     Go(Page),
@@ -172,6 +174,8 @@ pub struct Updater {
     mode: Mode,
     password: Typed,
     applying: bool,
+    /// The update that runs or ran last.
+    run: Option<Run>,
     outcome: Outcome,
     apply_mode: Mode,
     log: Log,
@@ -220,60 +224,16 @@ if [ -f /etc/cakeos/flake.nix ] && [ -x "$u" ]; then echo "$u"; fi"#,
         .filter(|s| !s.is_empty())
 }
 
+/// It asks GitHub, and may fetch its newest self first.
+const CHECK_LIMIT: Duration = Duration::from_secs(10 * 60);
+
 pub(crate) async fn check(tool: String) -> Option<String> {
-    support::out(format!(
+    let script = format!(
         "env PATH={} {} check --json",
         support::q(&run::path()),
         support::q(&tool)
-    ))
-    .await
-}
-
-/// `sudo -S update-cakeos apply`, the password on stdin; every line it prints (both streams)
-/// becomes a message, then its exit code.
-fn apply_stream(tool: String, mode: Mode, password: Typed) -> impl futures::Stream<Item = Message> {
-    iced::stream::channel(64, async move |mut out: mpsc::Sender<Message>| {
-        let spawned = tokio::process::Command::new("sudo")
-            .args(["-S", "-k", "-p", ""])
-            .arg("env")
-            .arg(format!("PATH={}", run::path()))
-            .arg(&tool)
-            .args(["apply", "--mode", mode.word()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(false)
-            .spawn();
-        let mut child = match spawned {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = out
-                    .send(Message::Line(format!("!!! couldn't start sudo: {e}")))
-                    .await;
-                let _ = out.send(Message::Exit(127)).await;
-                return;
-            }
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(password.as_bytes()).await;
-            let _ = stdin.write_all(b"\n").await;
-            // closed: sudo doesn't wait for more
-        }
-        let mut stdout = BufReader::new(child.stdout.take().expect("piped")).lines();
-        let mut stderr = BufReader::new(child.stderr.take().expect("piped")).lines();
-        let (mut so_done, mut se_done) = (false, false);
-        while !(so_done && se_done) {
-            let line = tokio::select! {
-                l = stdout.next_line(), if !so_done => match l { Ok(Some(l)) => Some(l), _ => { so_done = true; None } },
-                l = stderr.next_line(), if !se_done => match l { Ok(Some(l)) => Some(l), _ => { se_done = true; None } },
-            };
-            if let Some(line) = line {
-                let _ = out.send(Message::Line(line)).await;
-            }
-        }
-        let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(-1);
-        let _ = out.send(Message::Exit(code)).await;
-    })
+    );
+    support::out_within(script, CHECK_LIMIT).await
 }
 
 /// Remove the runtimes nothing uses, from the installations that have some.
@@ -421,7 +381,47 @@ impl Updater {
         self.apply_mode = self.mode;
         self.applying = true;
         let password = std::mem::take(&mut self.password);
-        Task::run(apply_stream(self.info.tool.clone(), self.mode, password), |m| m)
+        let run = Run::new(self.mode);
+        self.run = Some(run.clone());
+        Task::run(apply::start(self.info.tool.clone(), run, password), |m| m)
+    }
+
+    /// Read on where the shell before this one stopped.
+    fn resume(&mut self, run: Run) -> Task<Message> {
+        if self.busy() {
+            return Task::none();
+        }
+        self.log = Log::default();
+        self.result_line = "Starting…".into();
+        self.outcome = Outcome::None;
+        self.apply_mode = run.mode;
+        self.applying = true;
+        self.run = Some(run);
+        Task::run(apply::resume(), |m| m)
+    }
+
+    fn say(&mut self, lines: Vec<String>) {
+        for line in lines {
+            self.log.push(&line);
+        }
+        if self.applying && !self.log.status.is_empty() {
+            self.result_line = self.log.status.clone();
+        }
+    }
+
+    /// Nothing was started: sudo refused the password, or something is in the way.
+    fn refused(&mut self, code: i32, said: Vec<String>) -> Task<Message> {
+        self.say(said);
+        if !self.log.wrong_password() {
+            return self.exited(code);
+        }
+        self.applying = false;
+        self.outcome = Outcome::WrongPassword;
+        if self.open {
+            common::focus(PASSWORD_FIELD)
+        } else {
+            Task::none()
+        }
     }
 
     fn exited(&mut self, code: i32) -> Task<Message> {
@@ -435,8 +435,6 @@ impl Updater {
                 Mode::Boot => "Restart to finish the update".into(),
                 Mode::Switch => "CakeOS is up to date".into(),
             };
-        } else if self.log.wrong_password() {
-            self.outcome = Outcome::WrongPassword;
         } else {
             self.outcome = Outcome::Failed;
             self.result_line = self
@@ -445,11 +443,7 @@ impl Updater {
                 .unwrap_or_else(|| format!("The update failed (exit code {code})"));
         }
         ask_service(updates::Command::Check);
-        if self.outcome == Outcome::WrongPassword && self.open {
-            common::focus(PASSWORD_FIELD)
-        } else {
-            Task::none()
-        }
+        Task::none()
     }
 
     // ---- apps ---------------------------------------------------------------------------
@@ -832,13 +826,19 @@ impl Updater {
                     self.mapped = false;
                 }
             }
-            Message::Line(line) => {
-                self.log.push(line);
-                if self.applying && !self.log.status.is_empty() {
-                    self.result_line = self.log.status.clone();
+            Message::Refused(code, said) => return self.refused(code, said),
+            Message::Lines(lines) => self.say(lines),
+            Message::Exit(code) => {
+                if let Some(run) = &self.run {
+                    apply::ended(run);
+                }
+                return self.exited(code);
+            }
+            Message::Left(run) => {
+                if let Some(run) = run {
+                    return self.resume(run);
                 }
             }
-            Message::Exit(code) => return self.exited(code),
             Message::Reboot => {
                 return Task::perform(support::run("systemctl reboot || loginctl reboot".into()), |_| {
                     Message::Nop
@@ -931,7 +931,7 @@ impl Updater {
             }
             Message::ShowLog => self.show_log = !self.show_log,
             Message::Browse(what) => {
-                return Task::perform(support::run(what.into()), |_| Message::Nop);
+                crate::panels::launcher::apps::user_sh(what);
             }
             Message::Offered(show) => {
                 if show {
@@ -1018,12 +1018,17 @@ impl Panel for Updater {
     }
 
     fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
-        if let Event::Enabled(false) = event {
-            self.open = false;
-            self.mapped = false;
-            self.password.clear();
-            self.asking = None;
-            self.consent = Consent::default();
+        match event {
+            // an update that switches starts this shell in its middle
+            Event::Enabled(true) => return Task::perform(apply::left(), Message::Left),
+            Event::Enabled(false) => {
+                self.open = false;
+                self.mapped = false;
+                self.password.clear();
+                self.asking = None;
+                self.consent = Consent::default();
+            }
+            _ => {}
         }
         Task::none()
     }

@@ -558,6 +558,8 @@ impl Tty {
                 return;
             }
         };
+        // What is connected now decides which monitors are wanted.
+        let changed = self.keep_one_output(hecate);
         for event in events {
             match event {
                 DrmScanEvent::Connected {
@@ -571,6 +573,26 @@ impl Tty {
                 _ => {}
             }
         }
+        if changed {
+            self.apply_output_enablement(hecate);
+        }
+    }
+
+    /// Of every connected monitor, keep one on (`Hecate::keep_one_output`).
+    pub fn keep_one_output(&self, hecate: &mut Hecate) -> bool {
+        let mut connected = Vec::new();
+        for device in self.devices.values() {
+            for (conn, _) in device.scanner.crtcs() {
+                if conn.state() == connector::State::Connected
+                    && !conn.modes().is_empty()
+                    && !is_non_desktop(device.manager.device(), conn.handle())
+                {
+                    connected.push(connector_name(conn));
+                }
+            }
+        }
+        connected.sort();
+        hecate.keep_one_output(&connected)
     }
 
     /// At exit: leave each output's last frame on screen for whatever comes next (the session
@@ -610,6 +632,9 @@ impl Tty {
             }
             self.event_loop.remove(device.token);
         }
+        if self.keep_one_output(hecate) {
+            self.apply_output_enablement(hecate);
+        }
     }
 
     fn connector_connected(
@@ -639,7 +664,7 @@ impl Tty {
         };
         let name = connector_name(&connector);
         let config = hecate.config.outputs.get(&name).cloned().unwrap_or_default();
-        if config.enable == Some(false) {
+        if !hecate.output_wanted(&name) {
             tracing::info!("output {name} disabled in config");
             return;
         }
@@ -1348,12 +1373,7 @@ impl Tty {
                 if conn.state() != connector::State::Connected {
                     continue;
                 }
-                let enable = hecate
-                    .config
-                    .outputs
-                    .get(&connector_name(conn))
-                    .and_then(|c| c.enable)
-                    != Some(false);
+                let enable = hecate.output_wanted(&connector_name(conn));
                 match (device.surfaces.contains_key(&crtc), enable) {
                     (true, false) => to_disable.push((*node, crtc)),
                     (false, true) => to_enable.push((*node, conn.clone(), crtc)),
@@ -1375,6 +1395,7 @@ impl Tty {
 
     /// Re-apply enablement, modes, scale, transform and position from the config.
     pub fn apply_output_config(&mut self, hecate: &mut Hecate) {
+        self.keep_one_output(hecate);
         self.apply_output_enablement(hecate);
         let Some(renderer) = self.renderer.as_mut() else {
             return;

@@ -83,6 +83,8 @@ pub struct Reliquary {
     /// Mapped from the open until the close frames have played.
     mapped: bool,
     query: String,
+    /// The field just took an edit: a Delete then removed a character, not an entry.
+    edited: bool,
     selected: usize,
     state: Arc<State>,
     /// The whole entry (Tab) is shown beside the list.
@@ -312,7 +314,10 @@ impl Reliquary {
             return self.leave_field();
         }
         let current = self.current().map(|e| e.id);
+        // the field is told first: a Delete that edited the filter is no Delete for the list
+        let edited = std::mem::take(&mut self.edited);
         match key.as_ref() {
+            Key::Named(Named::Delete) if edited => Task::none(),
             Key::Named(Named::Delete) if mods.control() => Task::done(Message::Clear),
             Key::Named(Named::Delete) => current.map_or_else(Task::none, |id| self.forget(id)),
             _ if captured => Task::none(),
@@ -384,20 +389,35 @@ impl Reliquary {
 
 /// A picture entry's thumbnail, `most` large, decoded off the main loop.
 pub(crate) async fn thumbnail(path: PathBuf, most: (u32, u32)) -> Option<Handle> {
-    crate::services::hub::runtime()
+    let turn = DECODING.acquire().await.ok()?;
+    let small = crate::services::hub::runtime()
         .spawn_blocking(move || {
-            let img = ::image::ImageReader::open(path)
-                .ok()?
-                .with_guessed_format()
-                .ok()?
-                .decode()
-                .ok()?;
-            let small = img.thumbnail(most.0, most.1).to_rgba8();
-            Some(Handle::from_rgba(small.width(), small.height(), small.into_raw()))
+            let _turn = turn;
+            decode(&path, most, DECODED_BYTES)
         })
         .await
-        .ok()
-        .flatten()
+        .ok()??;
+    Some(Handle::from_rgba(small.width(), small.height(), small.into_raw()))
+}
+
+/// How many pictures are decoded at once: an entry holds whatever a program offered, and a small
+/// file can unpack to a great many pixels.
+static DECODING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// The most one may take unpacked: an 8K screen's picture fits. A larger one has no thumbnail.
+const DECODED_BYTES: u64 = 192 * 1024 * 1024;
+
+fn decode(path: &std::path::Path, most: (u32, u32), bytes: u64) -> Option<::image::RgbaImage> {
+    let mut limits = ::image::Limits::default();
+    limits.max_image_width = Some(32_768);
+    limits.max_image_height = Some(32_768);
+    limits.max_alloc = Some(bytes);
+    let mut reader = ::image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    Some(reader.decode().ok()?.thumbnail(most.0, most.1).to_rgba8())
 }
 
 /// The head of an entry's text (or the names of its files), read from the history's file.
@@ -451,7 +471,10 @@ impl Panel for Reliquary {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::State(s) => self.set_state(s),
-            Message::Input(text) => self.input(text),
+            Message::Input(text) => {
+                self.edited = true;
+                self.input(text)
+            }
             Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
             Message::Hover(i) => {
                 self.selected = i;

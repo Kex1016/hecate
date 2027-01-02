@@ -156,7 +156,10 @@ impl Media {
     fn seek_by(&self, seconds: i64) -> Task<Message> {
         match self.active() {
             Some(p) if p.can_seek && p.track.length > 0 => {
-                let to = (p.position_at(self.now_ms) + seconds * 1_000_000).clamp(0, p.track.length);
+                let to = p
+                    .position_at(self.now_ms)
+                    .saturating_add(seconds * 1_000_000)
+                    .clamp(0, p.track.length);
                 self.send(Command::SetPosition(None, to))
             }
             _ => Task::none(),

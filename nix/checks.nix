@@ -8,6 +8,8 @@
   wayland,
   runCommand,
   python3,
+  curl,
+  jq,
   dbus,
   imagemagick,
   gitMinimal,
@@ -54,7 +56,12 @@
   shell-claude-bridge =
     runCommand "hecate-shell-claude-bridge"
       {
-        nativeBuildInputs = [ python3 ];
+        # curl and jq: the iCloud Drive sign-in script; its test skips itself without them
+        nativeBuildInputs = [
+          python3
+          curl
+          jq
+        ];
       }
       ''
         export HOME=$TMPDIR

@@ -73,7 +73,17 @@ fn hard(path: &str, target: &str) -> E {
 }
 
 fn build(out: &Path, fmt: WriteFormat, filt: i32, password: Option<&str>, entries: &[E]) {
-    let mut options = vec![];
+    build_with(out, fmt, filt, vec![], password, entries)
+}
+
+fn build_with(
+    out: &Path,
+    fmt: WriteFormat,
+    filt: i32,
+    mut options: Vec<String>,
+    password: Option<&str>,
+    entries: &[E],
+) {
     if password.is_some() {
         options.push("zip:encryption=aes256".to_owned());
     }
@@ -1025,6 +1035,119 @@ fn bombs_are_stopped_and_cleaned_up() {
     assert_eq!(problem(&e), Some(Problem::Bomb));
 }
 
+/// A tiny file with a path of many folders: the cursor resting on it used to end the app.
+#[test]
+fn paths_of_endless_folders_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = backend(tmp.path());
+    let deep = |levels: usize| {
+        let archive = tmp.path().join(format!("{levels}.tar.gz"));
+        let path = "a/".repeat(levels) + "f";
+        build(
+            &archive,
+            WriteFormat::Tar,
+            filter::GZIP,
+            None,
+            &[file(&path, b"x")],
+        );
+        archive
+    };
+    for levels in [12_000, 200_000] {
+        let archive = deep(levels);
+        assert!(fs::metadata(&archive).unwrap().len() < 8 * 1024);
+        let e = list(&a, inside(&archive, "")).unwrap_err();
+        assert_eq!(problem(&e), Some(Problem::TooDeep), "{levels}: {e}");
+        let dest = tmp.path().join(format!("dest-{levels}"));
+        fs::create_dir(&dest).unwrap();
+        let job = Extract::new(a.clone(), Loc::Local(archive), Selection::All, dest.clone());
+        let f = run(Box::new(job.limits(Limits::none())), never);
+        assert_eq!(problems(&f), vec![Problem::TooDeep]);
+        assert!(snapshot(&dest).is_empty());
+    }
+    // deeper than any path the system opens by name, and still listed
+    let fine = deep(1_000);
+    assert_eq!(list(&a, inside(&fine, "")).unwrap().len(), 1);
+    assert!(
+        list(&a, inside(&fine, &"a/".repeat(1_000)))
+            .unwrap()
+            .contains_key(OsStr::new("f"))
+    );
+}
+
+/// Folders an archive only implies count against the limit like its entries do.
+#[test]
+fn implied_folders_are_limited_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = backend(tmp.path());
+    a.set_limits(Limits {
+        entries_floor: 1_000,
+        entries_ceiling: 1_000,
+        ..Limits::default()
+    });
+    let archive = tmp.path().join("wide.tar.gz");
+    let entries: Vec<E> = (0..20)
+        .map(|i| file(&(format!("{i}/") + &"a/".repeat(100) + "f"), b""))
+        .collect();
+    build(&archive, WriteFormat::Tar, filter::GZIP, None, &entries);
+    let e = list(&a, inside(&archive, "")).unwrap_err();
+    assert_eq!(problem(&e), Some(Problem::Bomb), "{e}");
+    let small = tmp.path().join("small.tar.gz");
+    build(&small, WriteFormat::Tar, filter::GZIP, None, &entries[..5]);
+    assert_eq!(list(&a, inside(&small, "")).unwrap().len(), 5);
+}
+
+/// A stored 7z with one byte of its first file turned over.
+fn damaged_7z(tmp: &Path, size: usize) -> PathBuf {
+    let archive = tmp.join(format!("damaged-{size}.7z"));
+    let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+    build_with(
+        &archive,
+        WriteFormat::SevenZip,
+        filter::NONE,
+        vec!["7zip:compression=store".into()],
+        None,
+        &[file("bad.bin", &data), file("good.txt", b"still fine")],
+    );
+    let mut bytes = fs::read(&archive).unwrap();
+    bytes[32 + size / 2] ^= 0xff;
+    fs::write(&archive, bytes).unwrap();
+    archive
+}
+
+#[test]
+fn a_damaged_7z_is_never_passed_off_as_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = backend(tmp.path());
+    for size in [11_600, 5_800_000] {
+        let archive = damaged_7z(tmp.path(), size);
+        let dest = tmp.path().join(format!("out-{size}"));
+        fs::create_dir(&dest).unwrap();
+        let job = Extract::new(
+            a.clone(),
+            Loc::Local(archive.clone()),
+            Selection::All,
+            dest.clone(),
+        );
+        let f = run(Box::new(job), never);
+        assert!(f.fatal.is_none(), "{:?}", f.fatal);
+        assert_eq!(f.failed.len(), 1, "{size}: {:?}", f.failed);
+        let said = f.failed[0].to_string();
+        assert!(said.contains("bad.bin") && said.contains("CRC"), "{said}");
+        assert!(!dest.join("bad.bin").exists(), "a cut file is not left behind");
+        assert_eq!(fs::read(dest.join("good.txt")).unwrap(), b"still fine");
+
+        assert!(read_all(&a, &inside(&archive, "bad.bin")).is_err());
+
+        // a change would give the damaged file a good checksum: the archive stays as it is
+        let before = fs::read(&archive).unwrap();
+        let paths = vec![PathBuf::from("good.txt")];
+        let job = Change::new(a.clone(), Loc::Local(archive.clone()), Edit::Delete { paths });
+        let f = run(Box::new(job), never);
+        assert!(f.fatal.is_some());
+        assert_eq!(fs::read(&archive).unwrap(), before);
+    }
+}
+
 #[test]
 fn extract_here_is_smart() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1468,4 +1591,74 @@ fn archive_names_and_mime_types() {
     assert!(!is_archive_name(OsStr::new("x.txt")));
     assert!(is_archive_mime("application/vnd.debian.binary-package"));
     assert_eq!(stem(OsStr::new("backup.tar.xz")), OsString::from("backup"));
+}
+
+/// The file it would replace stays when the hard link can't be made.
+#[test]
+fn a_hard_link_that_fails_leaves_the_old_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("a.tar");
+    build(
+        &archive,
+        WriteFormat::Tar,
+        filter::NONE,
+        None,
+        &[file("first.txt", b"new"), hard("second.txt", "first.txt")],
+    );
+    let dest = tmp.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("second.txt"), "old").unwrap();
+    for gone in [true, false] {
+        let first = dest.join("first.txt");
+        let f = run(
+            Box::new(Extract::new(
+                backend(tmp.path()),
+                Loc::Local(archive.clone()),
+                Selection::All,
+                dest.clone(),
+            )),
+            move |_| {
+                if gone {
+                    // nothing to link to any more
+                    fs::remove_file(&first).unwrap();
+                }
+                Resolution::once(Choice::Overwrite)
+            },
+        );
+        assert_eq!(f.failed.len(), usize::from(gone), "{:?}", f.failed);
+        let want: &[u8] = if gone { b"old" } else { b"new" };
+        assert_eq!(fs::read(dest.join("second.txt")).unwrap(), want);
+        let left: Vec<_> = fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), if gone { 1 } else { 2 }, "{left:?}");
+    }
+}
+
+/// A file that gets shorter while it is added, or can't be read to its end, is reported and the
+/// rest of the archive is made. Files in `/sys` say 4096 bytes and hold a few.
+#[test]
+fn a_file_that_shrinks_is_reported() {
+    let short = Path::new("/sys/kernel/mm/transparent_hugepage/enabled");
+    if !fs::metadata(short).is_ok_and(|m| m.len() == 4096) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let good = tmp.path().join("good.txt");
+    fs::write(&good, "good").unwrap();
+    let dest = tmp.path().join("a.zip");
+    let f = run(
+        Box::new(Compress::new(
+            vec![short.to_path_buf(), good],
+            dest.clone(),
+            CompressOpts::default(),
+        )),
+        never,
+    );
+    assert!(f.fatal.is_none(), "{:?}", f.fatal);
+    assert_eq!(f.failed.len(), 1, "{:?}", f.failed);
+    assert!(f.failed[0].to_string().contains("enabled"), "{}", f.failed[0]);
+    let a = backend(tmp.path());
+    assert_eq!(read_all(&a, &inside(&dest, "good.txt")).unwrap(), b"good");
 }

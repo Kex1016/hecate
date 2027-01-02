@@ -335,7 +335,7 @@ impl Shots {
         for k in keys {
             match k {
                 Press::Key(k) => self.call(Message::Key(k.clone(), Modifiers::empty(), false)),
-                Press::Text(t) => self.call(Message::Ley(LeyMsg::Input(t.to_string()))),
+                Press::Text(t) => self.call(Message::Ley(LeyMsg::Input(t.to_string().into()))),
             }
         }
     }

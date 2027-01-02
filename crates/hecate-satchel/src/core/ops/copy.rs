@@ -197,40 +197,51 @@ fn commit_staged(ctx: &Ctx, staging: Staging, out: &File, dst: &Path, replace: R
 }
 
 /// Copies the bytes of `src` into `out` from `start` to `end`, preferring `copy_file_range`.
-/// Returns false if the kernel can't do it for these files (caller falls back).
+/// Where the kernel can't do it for these files, or fails without saying on which side, the
+/// bytes are read and written here.
 fn copy_range(
     ctx: &Ctx,
     src: &File,
     out: &File,
     start: u64,
     end: u64,
-    dst: &Path,
+    (src_path, dst): (&Path, &Path),
     kernel: &mut bool,
 ) -> Result<()> {
     let mut off = start;
     while off < end {
         ctx.checkpoint()?;
-        ctx.fault(Point::Read, dst)?;
+        ctx.fault(Point::Read, src_path)?;
         ctx.fault(Point::Write, dst)?;
         let want = ((end - off) as usize).min(CHUNK);
         if *kernel {
             let (mut off_in, mut off_out) = (off, off);
-            match rfs::copy_file_range(src, Some(&mut off_in), out, Some(&mut off_out), want) {
+            let copied = match ctx.fault(Point::CopyRange, dst) {
+                Ok(()) => rfs::copy_file_range(src, Some(&mut off_in), out, Some(&mut off_out), want),
+                Err(e) => Err(Errno::from_raw_os_error(e.raw_os_error().unwrap_or(libc::EIO))),
+            };
+            match copied {
                 Ok(0) => *kernel = false, // procfs-like or a FUSE that says nothing: read it ourselves
                 Ok(n) => {
                     off += n as u64;
                     ctx.progress.add_bytes(n as u64);
                     continue;
                 }
-                Err(Errno::XDEV | Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP | Errno::PERM) => {
-                    *kernel = false
-                }
+                Err(
+                    Errno::XDEV
+                    | Errno::NOSYS
+                    | Errno::INVAL
+                    | Errno::OPNOTSUPP
+                    | Errno::PERM
+                    // the source or the destination: the calls below tell
+                    | Errno::IO,
+                ) => *kernel = false,
                 Err(e) => return Err(Error::errno(Op::Write, dst, e)),
             }
         }
         // read and write
         let mut buf = vec![0u8; BUF.min(want)];
-        let n = rustix::io::pread(src, &mut buf, off).map_err(|e| Error::errno(Op::Read, dst, e))?;
+        let n = rustix::io::pread(src, &mut buf, off).map_err(|e| Error::errno(Op::Read, src_path, e))?;
         if n == 0 {
             break; // the source shrank under us; the size check catches it
         }
@@ -268,31 +279,60 @@ fn extents(src: &File, size: u64, sparse: bool) -> Vec<(u64, u64)> {
     out
 }
 
-/// Copies extended attributes (user, security, trusted as far as we may). Attributes the
-/// destination filesystem can't hold (vfat, some FUSE) are dropped quietly: the file itself is
-/// what matters.
-fn copy_xattrs(src: &File, out: &File) {
+/// Extended attributes: names and values.
+pub(crate) type Xattrs = Vec<(CString, Vec<u8>)>;
+
+/// The extended attributes of an open file or folder (user, security, trusted as far as we may).
+pub(crate) fn read_xattrs(src: &File) -> Xattrs {
     let mut names = vec![0u8; 4096];
     let len = loop {
         match rfs::flistxattr(src, &mut names[..]) {
             Ok(n) => break n,
             Err(Errno::RANGE) => names.resize(names.len() * 4, 0),
-            Err(_) => return,
+            Err(_) => return vec![],
         }
     };
+    let mut out = vec![];
     for name in names[..len].split(|&b| b == 0).filter(|n| !n.is_empty()) {
-        let Ok(cname) = CString::new(name) else { continue };
+        let Ok(name) = CString::new(name) else { continue };
         let mut value = vec![0u8; 256];
         let n = loop {
-            match rfs::fgetxattr(src, cname.as_c_str(), &mut value[..]) {
+            match rfs::fgetxattr(src, name.as_c_str(), &mut value[..]) {
                 Ok(n) => break Some(n),
                 Err(Errno::RANGE) => value.resize(value.len() * 4, 0),
                 Err(_) => break None,
             }
         };
         if let Some(n) = n {
-            let _ = rfs::fsetxattr(out, cname.as_c_str(), &value[..n], rfs::XattrFlags::empty());
+            value.truncate(n);
+            out.push((name, value));
         }
+    }
+    out
+}
+
+/// Sets them. Those the destination filesystem can't hold (vfat, some FUSE) are dropped
+/// quietly: the file itself is what matters.
+pub(crate) fn write_xattrs(out: &File, xattrs: &Xattrs) {
+    for (name, value) in xattrs {
+        let _ = rfs::fsetxattr(out, name.as_c_str(), value, rfs::XattrFlags::empty());
+    }
+}
+
+/// A mode or time the destination doesn't keep (a phone, a network share, a drive mounted for
+/// another user) is dropped like an attribute it can't hold; anything else is an error.
+fn if_kept(r: Result<()>) -> Result<()> {
+    match r {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL)
+            ) =>
+        {
+            tracing::debug!("not kept: {e}");
+            Ok(())
+        }
+        r => r,
     }
 }
 
@@ -350,6 +390,10 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
         ctx.fault(Point::Write, dst)?;
         if rfs::ioctl_ficlone(&out, &input).is_ok() {
             cloned = true;
+            // it may have grown since it was looked at: the same bytes as without a clone
+            if out.metadata().ctx(Op::Stat, dst)?.len() > size {
+                rfs::ftruncate(&out, size).map_err(|e| Error::errno(Op::Write, dst, e))?;
+            }
             ctx.progress.add_bytes(size);
         }
     }
@@ -357,7 +401,7 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
         let sparse = meta.blocks() * 512 < size;
         let mut kernel = true;
         for (start, end) in extents(&input, size, sparse) {
-            if let Err(e) = copy_range(ctx, &input, &out, start, end, dst, &mut kernel) {
+            if let Err(e) = copy_range(ctx, &input, &out, start, end, (src, dst), &mut kernel) {
                 ctx.progress.bytes_done.store(before, Ordering::Relaxed);
                 return Err(e);
             }
@@ -385,7 +429,7 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
     }
 
     ctx.fault(Point::Attrs, dst)?;
-    copy_xattrs(&input, &out);
+    write_xattrs(&out, &read_xattrs(&input));
     if opts.owner && (out_meta.uid(), out_meta.gid()) != (meta.uid(), meta.gid()) {
         let _ = rfs::fchown(
             &out,
@@ -393,8 +437,13 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
             Some(rfs::Gid::from_raw(meta.gid())),
         );
     }
-    rfs::fchmod(&out, Mode::from_raw_mode(copied_mode(&meta, opts.owner))).ctx(Op::Chmod, dst)?;
-    rfs::futimens(&out, &timestamps(&meta)).ctx(Op::Times, dst)?;
+    if_kept(ctx.fault(Point::Mode, dst).and_then(|()| {
+        rfs::fchmod(&out, Mode::from_raw_mode(copied_mode(&meta, opts.owner))).ctx(Op::Chmod, dst)
+    }))?;
+    if_kept(
+        ctx.fault(Point::Times, dst)
+            .and_then(|()| rfs::futimens(&out, &timestamps(&meta)).ctx(Op::Times, dst)),
+    )?;
     if opts.fsync {
         ctx.fault(Point::Sync, dst)?;
         rfs::fsync(&out).ctx(Op::Sync, dst)?;

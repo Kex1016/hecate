@@ -641,6 +641,15 @@ impl Settings {
         match input {
             evdev::Input::Pads(nodes) => {
                 self.pads.down.retain(|id, _| nodes.iter().any(|n| n.id == *id));
+                // its release never comes
+                if self
+                    .pads
+                    .learned
+                    .is_some_and(|(pad, _)| !nodes.iter().any(|n| n.id == pad))
+                {
+                    self.pads.learned = None;
+                    menu::REMAPPING.store(self.pads.listen.is_some(), Ordering::Relaxed);
+                }
                 self.pads.nodes = nodes;
             }
             evdev::Input::Grabbed(_) => {}
@@ -950,5 +959,34 @@ mod tests {
             .collect();
         assert!(notes.iter().any(|n| n == "pressed: A LB"), "{notes:?}");
         assert!(super::super::model::page_by_id("gamepad").is_some());
+    }
+
+    /// The pads stay deaf to the shell menu while a page waits for a button, so the wait has to end
+    /// with the page, however it is closed.
+    #[test]
+    fn the_shortcut_that_closes_the_page_ends_the_wait() {
+        let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+        let mut s = listening();
+        s.started = true;
+        s.pads.listen = Some(Listen {
+            key: None,
+            peak: BTreeSet::new(),
+        });
+        let _ = s.shortcut("settingsToggle", true, &ctx);
+        assert!(!s.open);
+        assert!(s.pads.listen.is_none());
+    }
+
+    /// The release of the key just learned never comes from a pad that is gone.
+    #[test]
+    fn a_pad_that_goes_lets_go_of_the_key_it_taught() {
+        let ctx = Ctx::new(std::sync::Arc::new(crate::config::Config::default()));
+        let mut s = listening();
+        s.pads.learned = Some((3, 0x13b));
+        let nodes = s.pads.nodes.clone();
+        let _ = s.pad_input(evdev::Input::Pads(nodes), &ctx);
+        assert!(s.pads.learned.is_some(), "still there");
+        let _ = s.pad_input(evdev::Input::Pads(vec![]), &ctx);
+        assert!(s.pads.learned.is_none());
     }
 }

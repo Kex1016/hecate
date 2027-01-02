@@ -82,8 +82,12 @@ impl Alarms {
     pub fn update(&mut self, message: Message, config: &Config) -> Then {
         match message {
             Message::State(s) => {
+                // the engine sorts them by time: the same alarm can be in another row now
+                let id = self.selected().map(|a| a.id);
                 self.state = s;
-                self.at = self.at.min(self.state.alarms.len().saturating_sub(1));
+                let last = self.state.alarms.len().saturating_sub(1);
+                let row = self.state.alarms.iter().position(|a| Some(a.id) == id);
+                self.at = row.unwrap_or(self.at.min(last));
             }
             Message::Select(i) => self.at = i.min(self.state.alarms.len().saturating_sub(1)),
             Message::Toggle(id) => send(Command::Toggle(id)),

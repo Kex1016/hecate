@@ -134,11 +134,12 @@ impl Helper {
         let fs = Fs::system()?;
         // Refuse before asking for a password.
         fs.walk(&path, want)?;
-        let data = read_text(text.as_fd(), MAX_BYTES)?;
         let Some(sender) = hdr.sender() else {
             return Err(Error::NotAuthorized("a call without a sender".into()));
         };
         polkit::check(conn, sender.as_str(), &path).await?;
+        // only now: up to the cap, it is root's memory the caller fills
+        let data = read_text(text.as_fd(), MAX_BYTES)?;
         let _one = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let new = fs.save(&path, &data, want)?;
         tracing::info!("saved {path} for {sender} ({} bytes)", data.len());

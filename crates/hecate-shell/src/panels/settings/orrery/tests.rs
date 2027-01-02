@@ -453,3 +453,37 @@ fn the_canvas_fit_round_trips() {
     assert!((lx - 2560.0).abs() < 1e-6 && (ly - 720.0).abs() < 1e-6);
     assert!(f.scale <= 0.25);
 }
+
+/// The drag knows its screen by number, and the numbers are others once a screen has gone.
+#[test]
+fn a_drag_ends_when_the_screens_change() {
+    let mut o = orrery(two());
+    let fit = Fit {
+        scale: 0.1,
+        ox: 0.0,
+        oy: 0.0,
+    };
+    o.pointer_moved(3000.0, 500.0, fit);
+    o.pressed();
+    o.pointer_moved(3100.0, 500.0, fit);
+    assert!(o.drag.is_some());
+    o.loaded(Ok(Snapshot {
+        screens: two()[..1].to_vec(),
+        ..Snapshot::default()
+    }));
+    assert!(o.drag.is_none());
+    o.pointer_moved(3200.0, 500.0, fit);
+    o.released();
+    assert_eq!(o.draft.len(), 1);
+}
+
+#[test]
+fn a_screen_without_modes_has_none_to_step_to() {
+    let mut screens = two();
+    screens[0].modes.clear();
+    screens[0].mode = None;
+    let mut o = orrery(screens);
+    o.step(Field::Mode, 1);
+    o.step(Field::Refresh, 1);
+    assert_eq!(o.draft[0].mode, None);
+}

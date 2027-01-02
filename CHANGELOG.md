@@ -107,6 +107,8 @@
   if it was unmaximized while full screen.
 - A notification that updates its progress no longer counts as unread again, and pictures of
   notifications that are gone are deleted.
+- Layer rule `no_input_method`: keep input methods away from what is typed into a layer. The shell's
+  password dialog uses it.
 - Layer rule `no_capture`: leave a layer out of screenshots and shared screens. The shell's share
   and region pickers use it, so the share picker's previews no longer show the picker.
 - The lock is confirmed once every monitor shows it, or after a second, and `LockChanged` waits

@@ -2,10 +2,11 @@
 //! `applications/*.desktop` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, the first one of an
 //! id winning, hidden and `NoDisplay` entries left out.
 //!
-//! Also how the launcher starts things: [`spawn`] runs a program detached from the shell (its
+//! Also how the shell starts things the user keeps: [`launch`] runs a program detached from the shell (its
 //! own systemd scope and session, reaped by a thread), so it outlives the shell.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -155,7 +156,7 @@ pub fn load_all(dirs: &[PathBuf]) -> Vec<App> {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&file) else {
+            let Some(text) = read_entry(&file) else {
                 continue;
             };
             if let Some(app) = parse(&id, &text, &lang, &file) {
@@ -165,6 +166,28 @@ pub fn load_all(dirs: &[PathBuf]) -> Vec<App> {
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
+}
+
+/// The most of a desktop entry that is read; one with every language is a few tens of kilobytes.
+const MOST_ENTRY: u64 = 1024 * 1024;
+
+/// A desktop entry's text. `None` for anything but a file of a sensible size: a pipe would be
+/// waited on for ever.
+fn read_entry(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MOST_ENTRY {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MOST_ENTRY).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
@@ -374,9 +397,7 @@ pub fn exec_argv(exec: &str, name: &str, icon: &str, path: &Path) -> Vec<String>
     out
 }
 
-/// Runs `argv` detached from the shell, so it outlives a crash or restart of the shell:
-/// in a transient scope of the user's systemd where there is one ([`scoped`]), in a session of
-/// its own (`setsid`), with no stdin/stdout, reaped by a thread so it never lingers as a zombie.
+/// Starts `argv` as an app of the user's, as [`launch`] does, in `$HOME`.
 pub fn spawn(argv: &[String]) {
     let name = argv
         .first()
@@ -391,20 +412,51 @@ pub fn spawn(argv: &[String]) {
 
 /// [`spawn`], with `name` (a desktop id, say) in the scope's unit name.
 pub fn spawn_named(argv: &[String], name: &str) {
+    launch(argv, name, None);
+}
+
+/// The one way to start something the user keeps (an app, a terminal, a game). It runs detached
+/// from the shell, so it outlives a crash or restart of the shell: in a transient scope of the
+/// user's systemd where there is one ([`scoped`]), in a session of its own (`setsid`), with no
+/// stdin/stdout, reaped by a thread so it never lingers as a zombie. It gets the user's own
+/// `PATH`, without the shell's tools ([`USER_PATH`]).
+///
+/// `name` goes into the scope's unit name and the log. It starts in `cwd`, or in `$HOME` when
+/// that is `None` or no folder. Returns its pid (`--scope` execs the command, so it is the
+/// command's own), or `None` when it couldn't start, which is logged.
+pub fn launch(argv: &[String], name: &str, cwd: Option<&Path>) -> Option<i32> {
+    start(argv, name, cwd, user_path().as_deref())
+}
+
+/// What the package's wrapper keeps the `PATH` in that the shell was started with
+/// (`nix/shell-package.nix` puts the shell's tools before it).
+const USER_PATH: &str = "HECATE_SHELL_USER_PATH";
+
+fn user_path() -> Option<OsString> {
+    std::env::var_os(USER_PATH).filter(|p| !p.is_empty())
+}
+
+/// [`launch`] with the `PATH` to give it (`None`: the shell's).
+fn start(argv: &[String], name: &str, cwd: Option<&Path>, path: Option<&OsStr>) -> Option<i32> {
+    let program = argv.first()?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     if let Some(scoped) = scoped(argv, name, runtime.as_deref()) {
-        match spawn_detached(&scoped, name) {
-            Ok(_) => return,
+        match spawn_detached(&scoped, name, cwd, path) {
+            Ok(pid) => return Some(pid as i32),
             // no systemd-run on PATH: start it as it is
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                tracing::warn!("launcher: systemd-run {}: {e}", argv[0]);
-                return;
+                tracing::warn!("launcher: systemd-run {program}: {e}");
+                return None;
             }
         }
     }
-    if let Err(e) = spawn_detached(argv, name) {
-        tracing::warn!("launcher: {}: {e}", argv.first().map_or("", |s| s));
+    match spawn_detached(argv, name, cwd, path) {
+        Ok(pid) => Some(pid as i32),
+        Err(e) => {
+            tracing::warn!("launcher: {program}: {e}");
+            None
+        }
     }
 }
 
@@ -452,7 +504,12 @@ fn exit_report(name: &str, status: std::process::ExitStatus) -> Option<String> {
 }
 
 /// Starts `argv` in a session of its own and returns its pid. `name` is for the log.
-fn spawn_detached(argv: &[String], name: &str) -> std::io::Result<u32> {
+fn spawn_detached(
+    argv: &[String],
+    name: &str,
+    cwd: Option<&Path>,
+    path: Option<&OsStr>,
+) -> std::io::Result<u32> {
     use std::os::unix::process::CommandExt;
     let Some((program, args)) = argv.split_first() else {
         return Err(std::io::ErrorKind::InvalidInput.into());
@@ -461,11 +518,17 @@ fn spawn_detached(argv: &[String], name: &str) -> std::io::Result<u32> {
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Only a HOME that exists: a missing one (the Nix build sandbox's /homeless-shelter)
+        .stderr(Stdio::null())
+        .env_remove(USER_PATH);
+    if let Some(path) = path {
+        cmd.env("PATH", path);
+    }
+    // Only a folder that exists: a missing one (the Nix build sandbox's /homeless-shelter)
     // would fail the spawn itself with NotFound.
-    if let Some(home) = std::env::var_os("HOME").filter(|h| std::path::Path::new(h).is_dir()) {
-        cmd.current_dir(home);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dirs = [cwd.map(Path::to_owned), home];
+    if let Some(dir) = dirs.into_iter().flatten().find(|d| d.is_dir()) {
+        cmd.current_dir(dir);
     }
     // A session of its own (and so its own process group): no SIGHUP or group signal from
     // whatever started the shell reaches it.
@@ -492,16 +555,32 @@ fn spawn_detached(argv: &[String], name: &str) -> std::io::Result<u32> {
     Ok(pid)
 }
 
-/// `bash -c <command>`, detached.
+/// `bash -c <command>`, detached, for the shell's own helpers: with the shell's tools.
 pub fn sh(command: &str) {
-    spawn(&["bash".into(), "-c".into(), command.into()]);
+    helper(&["bash".into(), "-c".into(), command.into()]);
 }
 
 /// `bash -c <command> _ <args...>`: the args reach the script as `$1`.. without any quoting.
 pub fn sh_args(command: &str, args: &[&str]) {
     let mut argv = vec!["bash".to_owned(), "-c".into(), command.into(), "_".into()];
     argv.extend(args.iter().map(|s| (*s).to_owned()));
-    spawn(&argv);
+    helper(&argv);
+}
+
+fn helper(argv: &[String]) {
+    start(argv, "bash", None, None);
+}
+
+/// A command line of the user's own: [`sh`] as they would run it, without the shell's tools.
+pub fn user_sh(command: &str) {
+    spawn(&["bash".into(), "-c".into(), command.into()]);
+}
+
+/// Where the program `name` is on the shell's `PATH`.
+pub(super) fn find(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
 }
 
 /// Single-quotes a word for bash.
@@ -512,7 +591,7 @@ pub fn quote(s: &str) -> String {
 /// `terminal -e bash -c '<command>; exec bash'`, as the QML launcher's `runInTerminal`.
 pub fn in_terminal(terminal: &str, command: &str) {
     let inner = format!("{command}; exec bash");
-    sh(&format!("{terminal} -e bash -c {}", quote(&inner)));
+    user_sh(&format!("{terminal} -e bash -c {}", quote(&inner)));
 }
 
 /// Opens a URL or file with the user's default app.
@@ -640,8 +719,66 @@ mod tests {
     }
 
     #[test]
+    fn a_pipe_or_an_endless_entry_is_no_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apps = tmp.path().join("applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let text = "[Desktop Entry]\nType=Application\nName=Fine\nExec=fine\n";
+        std::fs::write(apps.join("fine.desktop"), text).unwrap();
+        let big = std::fs::File::create(apps.join("big.desktop")).unwrap();
+        big.set_len(1 << 40).unwrap();
+        let pipe = std::ffi::CString::new(apps.join("pipe.desktop").to_str().unwrap()).unwrap();
+        // SAFETY: a path of our own.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let dirs = [tmp.path().to_owned()];
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(load_all(&dirs)));
+        let all = heard
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("no waiting");
+        assert_eq!(all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Fine"]);
+    }
+
+    #[test]
     fn quoting_for_bash() {
         assert_eq!(quote("it's"), r"'it'\''s'");
+    }
+
+    /// The wrapper's variable counts for [`launch`] itself. It is the process's, so the test runs
+    /// itself once more with it set.
+    #[test]
+    fn a_launched_app_gets_the_path_the_wrapper_kept() {
+        const NAME: &str = "panels::launcher::apps::tests::a_launched_app_gets_the_path_the_wrapper_kept";
+        const OUT: &str = "HECATE_TEST_LAUNCH_OUT";
+        if let Some(out) = std::env::var_os(OUT) {
+            let script = "echo \"$PATH\" > \"$1\"";
+            let sh = find("sh").unwrap().display().to_string();
+            let out = PathBuf::from(out).display().to_string();
+            let pid = launch(
+                &[sh, "-c".into(), script.into(), "sh".into(), out.clone()],
+                "sh",
+                None,
+            );
+            assert!(pid.is_some());
+            for _ in 0..500 {
+                if std::fs::read_to_string(&out).is_ok_and(|s| s.ends_with('\n')) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("it never ran");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let again = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(OUT, &out)
+            .env(USER_PATH, "/the/users/own")
+            .env_remove("XDG_RUNTIME_DIR")
+            .output()
+            .unwrap();
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "/the/users/own\n");
     }
 
     #[test]
@@ -687,7 +824,7 @@ mod tests {
 
     #[test]
     fn spawned_apps_lead_a_session_of_their_own() {
-        let pid = spawn_detached(&["sleep".into(), "30".into()], "sleep").unwrap() as libc::pid_t;
+        let pid = spawn_detached(&["sleep".into(), "30".into()], "sleep", None, None).unwrap() as libc::pid_t;
         // SAFETY: plain syscalls on a pid we started.
         let (sid, pgid) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
         unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -695,5 +832,54 @@ mod tests {
         assert_eq!(pgid, pid, "not the leader of its own process group");
         // SAFETY: as above, for the test process itself.
         assert_ne!(sid, unsafe { libc::getsid(0) });
+    }
+
+    /// Runs `script` the way apps are started and returns what it wrote to `$1`.
+    fn started(cwd: Option<&Path>, path: Option<&OsStr>) -> String {
+        let tmp = tempfile::tempdir().unwrap();
+        let (part, out) = (tmp.path().join("part"), tmp.path().join("out"));
+        let script =
+            format!("echo \"$PWD $PATH ${{{USER_PATH}-none}}\" > \"$1\" && exec \"$3\" \"$1\" \"$2\"");
+        let argv = [
+            find("sh").unwrap().display().to_string(),
+            "-c".into(),
+            script,
+            "sh".into(),
+            part.display().to_string(),
+            out.display().to_string(),
+            find("mv").unwrap().display().to_string(),
+        ];
+        let pid = spawn_detached(&argv, "sh", cwd, path).unwrap();
+        assert!(pid > 0);
+        for _ in 0..500 {
+            if let Ok(said) = std::fs::read_to_string(&out) {
+                return said.trim().to_owned();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("it never ran");
+    }
+
+    #[test]
+    fn an_app_gets_the_users_own_path_and_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        assert_eq!(
+            started(Some(&dir), Some(OsStr::new("/the/users/own"))),
+            format!("{} /the/users/own none", dir.display())
+        );
+        // a helper keeps the shell's, and a folder that is gone doesn't stop the start
+        let shells = std::env::var("PATH").unwrap();
+        let said = started(Some(Path::new("/no/such/folder")), None);
+        assert!(said.ends_with(&format!(" {shells} none")), "{said}");
+    }
+
+    #[test]
+    fn a_launch_says_its_pid_or_that_there_is_none() {
+        let pid = start(&["sleep".into(), "30".into()], "sleep", None, None).unwrap();
+        // SAFETY: a signal to the process started above.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        assert_eq!(start(&["/no/such/program".into()], "x", None, None), None);
+        assert_eq!(start(&[], "x", None, None), None);
     }
 }

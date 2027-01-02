@@ -23,20 +23,24 @@ pub struct App {
 /// A program's own words, made safe to show in a dialog that asks for something: nothing in
 /// them can break the line, turn the text around or push the rest out of the frame.
 pub fn plain(words: &str) -> String {
-    const LONGEST: usize = 64;
-    let mut out: String = words
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-        })
-        .take(LONGEST + 1)
-        .collect();
-    if out.chars().count() > LONGEST {
-        out = out.chars().take(LONGEST - 1).collect();
-        out.push('\u{2026}');
+    cut(words, 64)
+}
+
+/// [`plain`] with a limit of its own. Long words lose their middle, so both ends can be read.
+pub fn cut(words: &str, max: usize) -> String {
+    crate::services::updates::text::plain(words, max)
+        .trim()
+        .to_owned()
+}
+
+/// What to call an address, read as a browser reads it: a web address by the site it goes to, any
+/// other by its kind. Nothing when it can't be read, since a guess could name the wrong site.
+fn link(uri: &str) -> Option<String> {
+    let url = url::Url::parse(uri).ok()?;
+    match (url.scheme(), url.host_str()) {
+        ("http" | "https", host) => Some(cut(host?, 64)),
+        (scheme, _) => Some(format!("a {} link", cut(scheme, 24))),
     }
-    out.trim().to_owned()
 }
 
 /// The app id to show under `name`, which the program chose for itself: a sandboxed app can call
@@ -105,6 +109,10 @@ pub struct Chooser {
     pub content_type: String,
     pub filename: String,
     pub uri: String,
+    /// What `uri` is called: its site, or its kind. Empty without an address.
+    pub link: String,
+    /// The address can't be read, so nobody can say where it goes.
+    pub unsure: bool,
     pub activation_token: String,
     pub apps: Vec<OpenApp>,
     pub cursor: usize,
@@ -201,10 +209,10 @@ fn apps(v: &Value) -> Vec<OpenApp> {
             (!id.is_empty()).then(|| OpenApp {
                 name: {
                     let n = s(a, "name");
-                    if n.is_empty() { id.clone() } else { n }
+                    cut(if n.is_empty() { &id } else { &n }, 60)
                 },
                 icon: s(a, "icon"),
-                comment: s(a, "comment"),
+                comment: cut(&s(a, "comment"), 120),
                 default: b(a, "default"),
                 last: b(a, "last"),
                 id,
@@ -219,10 +227,10 @@ pub fn shortcut_rows(v: &Value) -> Vec<Shortcut> {
         .flatten()
         .map(|r| Shortcut {
             id: s(r, "id"),
-            description: s(r, "description"),
-            asked: s(r, "asked"),
+            description: cut(&s(r, "description"), 160),
+            asked: cut(&s(r, "asked"), 40),
             key: s(r, "key"),
-            error: s(r, "error"),
+            error: cut(&s(r, "error"), 160),
             changed: false,
         })
         .collect()
@@ -233,11 +241,11 @@ impl Question {
     pub fn read(id: &str, q: &Value, outputs: &[String]) -> Option<Question> {
         let kind = match q.get("kind")?.as_str()? {
             "access" => Kind::Access(Access {
-                title: s(q, "title"),
-                subtitle: s(q, "subtitle"),
-                body: s(q, "body"),
+                title: cut(&s(q, "title"), 160),
+                subtitle: cut(&s(q, "subtitle"), 300),
+                body: cut(&s(q, "body"), 1000),
                 grant: {
-                    let g = s(q, "grant_label");
+                    let g = cut(&s(q, "grant_label"), 24);
                     if g.is_empty() {
                         "allow".into()
                     } else {
@@ -245,7 +253,7 @@ impl Question {
                     }
                 },
                 deny: {
-                    let d = s(q, "deny_label");
+                    let d = cut(&s(q, "deny_label"), 24);
                     if d.is_empty() {
                         "deny".into()
                     } else {
@@ -263,7 +271,7 @@ impl Question {
                             .and_then(Value::as_array)
                             .into_iter()
                             .flatten()
-                            .map(|o| (s(o, "id"), s(o, "label")))
+                            .map(|o| (s(o, "id"), cut(&s(o, "label"), 32)))
                             .collect();
                         let mut value = s(c, "default");
                         if options.is_empty() {
@@ -277,7 +285,7 @@ impl Question {
                         }
                         Choice {
                             id: s(c, "id"),
-                            label: s(c, "label"),
+                            label: cut(&s(c, "label"), 80),
                             options,
                             value,
                         }
@@ -286,10 +294,14 @@ impl Question {
             }),
             "app_chooser" => {
                 let apps = apps(q.get("apps").unwrap_or(&Value::Null));
+                let uri = s(q, "uri");
+                let link = link(&uri);
                 Kind::Chooser(Chooser {
-                    content_type: s(q, "content_type"),
-                    filename: s(q, "filename"),
-                    uri: s(q, "uri"),
+                    content_type: cut(&s(q, "content_type"), 60),
+                    filename: cut(&s(q, "filename"), 200),
+                    unsure: !uri.is_empty() && link.is_none(),
+                    link: link.unwrap_or_else(|| if uri.is_empty() { "" } else { "a link" }.into()),
+                    uri: cut(&uri, 400),
                     activation_token: s(q, "activation_token"),
                     apps,
                     cursor: 0,
@@ -303,12 +315,12 @@ impl Question {
                 listening: false,
             }),
             "background" => Kind::Background(Background {
-                comment: s(q, "comment"),
+                comment: cut(&s(q, "comment"), 200),
                 remember: true,
             }),
             "wallpaper" => Kind::Wallpaper(Wallpaper {
                 path: s(q, "path"),
-                name: s(q, "name"),
+                name: cut(&s(q, "name"), 120),
                 set_on: s(q, "set_on"),
                 place: 0,
                 outputs: outputs.to_vec(),
@@ -329,17 +341,18 @@ impl Question {
     }
 
     /// `portal update`: AppChooser's `UpdateChoices` sends a new `apps` list; the cursor stays
-    /// on the same app when it is still offered.
-    pub fn update(&mut self, changes: &Value) {
+    /// on the same app when it is still offered. True when it is not: another app is marked now.
+    pub fn update(&mut self, changes: &Value) -> bool {
         if let Kind::Chooser(c) = &mut self.kind
             && let Some(list) = changes.get("apps")
         {
             let at = c.apps.get(c.cursor).map(|a| a.id.clone());
             c.apps = apps(list);
-            c.cursor = at
-                .and_then(|id| c.apps.iter().position(|a| a.id == id))
-                .unwrap_or(0);
+            let still = at.and_then(|id| c.apps.iter().position(|a| a.id == id));
+            c.cursor = still.unwrap_or(0);
+            return still.is_none();
         }
+        false
     }
 
     /// The window's title: `access: zen asks`, `open: zine.pdf`.
@@ -347,14 +360,11 @@ impl Question {
         match &self.kind {
             Kind::Access(_) => format!("access: {} asks", self.app.name),
             Kind::Chooser(c) => {
-                let what = if !c.filename.is_empty() {
-                    c.filename.clone()
-                } else if !c.uri.is_empty() {
-                    c.uri.clone()
-                } else {
-                    c.content_type.clone()
-                };
-                format!("open: {what}")
+                let what = [&c.filename, &c.link, &c.content_type]
+                    .into_iter()
+                    .find(|w| !w.is_empty())
+                    .map_or("", String::as_str);
+                format!("open: {}", plain(what))
             }
             Kind::Shortcuts(s) if s.configure => format!("shortcuts: {}", self.app.name),
             Kind::Shortcuts(_) => format!("shortcuts: {} asks", self.app.name),

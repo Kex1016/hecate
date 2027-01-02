@@ -31,10 +31,11 @@ use haiiro_iced::tokens::BAR_HEIGHT;
 use haiiro_iced::{
     Frame, Ink, InkButton, Pixelate, PromptLine, Role, TextInput, Toggle, caption, chip, hint, rich, text,
 };
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::keyboard::{self, Key, key::Named, key::Physical};
 use iced::widget::{Column, Row, Space, container, mouse_area, opaque, stack};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
 
+use crate::core::arm::Arm;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
@@ -88,8 +89,6 @@ const PAD: f32 = 12.;
 const LAUNCHER_DELAY_MS: u64 = 120;
 /// The note comes up this long before an event.
 const NOTE_LEAD_MS: Ms = 10 * 60 * 1000;
-/// A question that takes longer is given up.
-const TIMEOUT: Duration = Duration::from_secs(120);
 const FIELDS: [&str; 5] = ["title", "start", "end", "where", "with"];
 const FIELD_KEYS: [&str; 5] = ["title", "start", "end", "location", "invite"];
 
@@ -138,7 +137,12 @@ pub enum Message {
     Tick,
     /// Closes the card of this run, if it is still up.
     Expire(u64),
-    Key(Key, Modifiers, bool),
+    /// A key went down: key, captured, physical key, repeat.
+    Key(Key, bool, Physical, bool),
+    /// A key went up.
+    KeyUp(Physical),
+    /// The card drew this question.
+    Drawn(u64),
 }
 
 #[derive(Default)]
@@ -154,6 +158,10 @@ pub struct AppleCards {
     now: Ms,
     /// Bumped on every show: an answer for an older card is dropped.
     run: u64,
+    /// Nothing is sent, added or played until what the card asks has been on screen for a moment.
+    arm: Arm,
+    /// Counts the questions the card asked.
+    asked: u64,
     proposal: Option<Proposal>,
     fields: [String; 5],
     invalid: [bool; 5],
@@ -180,8 +188,15 @@ impl AppleCards {
         self.mode == Some(Kind::Note)
     }
 
+    /// The wait before an answer starts over, once the card has drawn again.
+    fn ask_again(&mut self) {
+        self.arm.start();
+        self.asked += 1;
+    }
+
     fn reset(&mut self) {
         self.run += 1;
+        self.ask_again();
         self.phase = Phase::Pending;
         self.message.clear();
         self.proposal = None;
@@ -237,15 +252,9 @@ impl AppleCards {
         self.message.clear();
         self.phase = Phase::Thinking;
         let run = self.run;
-        Task::perform(
-            async move {
-                match tokio::time::timeout(TIMEOUT, runner::run(String::new(), prompt)).await {
-                    Ok(r) => r,
-                    Err(_) => Err("claude took too long".into()),
-                }
-            },
-            move |r| Message::Answer(run, r),
-        )
+        Task::perform(runner::run(String::new(), prompt), move |r| {
+            Message::Answer(run, r)
+        })
     }
 
     fn ask(&mut self) -> Task<Message> {
@@ -375,6 +384,15 @@ impl AppleCards {
             self.message = "pick a calendar first".into();
             return Task::none();
         }
+        let wrong: Vec<&str> = (0..FIELDS.len())
+            .filter(|i| self.invalid[*i])
+            .map(|i| FIELDS[i])
+            .collect();
+        if !wrong.is_empty() {
+            // the event still has what was there before
+            self.message = format!("can't read the {}", wrong.join(" and the "));
+            return Task::none();
+        }
         self.message.clear();
         self.phase = Phase::Adding;
         let payload = logic::create_payload(p);
@@ -420,9 +438,14 @@ impl AppleCards {
         }
     }
 
-    fn key(&mut self, key: Key, captured: bool) -> Task<Message> {
+    /// `may`: the key may answer. One that is pressed too early starts the wait over, so
+    /// somebody who is typing as the card comes up doesn't answer it.
+    fn key(&mut self, key: Key, captured: bool, may: bool) -> Task<Message> {
         if !self.open() {
             return Task::none();
+        }
+        if !self.arm.ready() {
+            self.ask_again();
         }
         match key {
             Key::Named(Named::Escape) => {
@@ -433,7 +456,7 @@ impl AppleCards {
                 }
                 self.update_no()
             }
-            Key::Named(Named::Enter) if !captured => match self.phase {
+            Key::Named(Named::Enter) if !captured && may => match self.phase {
                 Phase::Pending | Phase::Error => self.ask(),
                 Phase::Proposed | Phase::Editing => match self.mode {
                     Some(Kind::Event) => self.add(),
@@ -886,8 +909,19 @@ impl AppleCards {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            Some(Message::Key(key, modifiers, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            status == event::Status::Captured,
+            physical_key,
+            repeat,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -951,7 +985,8 @@ impl Panel for AppleCards {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
-        let card = Pixelate::new(opaque(self.card()), self.open())
+        let card = common::drawn(self.card(), self.asked, Message::Drawn(self.asked));
+        let card = Pixelate::new(opaque(card), self.open())
             .reduced_motion(common::reduced_motion(ctx))
             .on_closed(Message::Closed);
         if self.toast() {
@@ -982,10 +1017,13 @@ impl Panel for AppleCards {
                 return self.check_upcoming(ctx);
             }
             Message::Cider(s) => self.cider = s,
+            // a button that came up under the pointer
+            Message::Ask | Message::Add | Message::Play if !self.arm.may_click() => {}
             Message::Ask => return self.ask(),
             Message::Answer(run, r) => {
                 if run == self.run && self.phase == Phase::Thinking {
                     self.answered(r);
+                    self.ask_again();
                 }
             }
             Message::Add => return self.add(),
@@ -1005,6 +1043,7 @@ impl Panel for AppleCards {
                     Err(e) => {
                         self.message = e;
                         self.phase = Phase::Error;
+                        self.ask_again();
                     }
                 }
             }
@@ -1071,7 +1110,16 @@ impl Panel for AppleCards {
                     return self.close();
                 }
             }
-            Message::Key(key, _, captured) => return self.key(key, captured),
+            Message::Key(key, captured, physical, repeat) => {
+                let may = self.arm.press(&physical, repeat);
+                return self.key(key, captured, may);
+            }
+            Message::KeyUp(physical) => self.arm.release(&physical),
+            Message::Drawn(asked) => {
+                if self.open() && asked == self.asked {
+                    self.arm.drawn();
+                }
+            }
         }
         Task::none()
     }

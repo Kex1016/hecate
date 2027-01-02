@@ -16,7 +16,7 @@ use iced::{Alignment, Element, Length, Padding};
 use super::{Chip, Knob, ListKind, Message, Quick, Then, lists, timer, todo};
 use crate::core::panel::Ctx;
 use crate::panels::common;
-use crate::panels::notify::{age, clip_body, plain};
+use crate::panels::notify::{age, clip_body, plain, refuses};
 use crate::services::{network::WifiStatus, notifications};
 
 /// The panel's width (`HTokens.quickPanelWidth`).
@@ -428,9 +428,11 @@ fn card<'a>(q: &Quick, n: &'a notifications::Notification) -> Element<'a, Messag
             } else {
                 Message::NoteInvoke
             };
+            let no = refuses(&label);
             let b = InkButton::new(label).on_press(press(n.id, a.identifier.clone()));
             buttons = buttons.push(match i {
                 _ if dismiss => b.ink(Ink::Muted),
+                _ if no => b.love(),
                 0 => b.gold(),
                 _ => b.flat(),
             });

@@ -14,13 +14,14 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use haiiro_iced::pad::route::{HELLO, Routed, encode};
 use haiiro_iced::pad::{self as kit, Kind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 /// What decides who gets the pad, as the service sees it now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -57,7 +58,7 @@ impl Gate {
 struct Client {
     id: u64,
     pid: i32,
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<String>,
     /// What it was told last: its layout is on, with these glyphs.
     on: Option<Kind>,
 }
@@ -68,7 +69,7 @@ pub enum Join {
     Joined {
         id: u64,
         pid: i32,
-        tx: mpsc::UnboundedSender<String>,
+        tx: mpsc::Sender<String>,
     },
     Left(u64),
 }
@@ -239,10 +240,17 @@ impl Router {
     }
 }
 
-/// Queues one message; false when the connection is gone.
-fn send(tx: &mpsc::UnboundedSender<String>, msg: &Routed) -> bool {
+/// Apps connected at once, at most.
+const CONNECTIONS: usize = 32;
+/// Lines waiting for an app that doesn't read, before it is dropped.
+const QUEUE: usize = 1024;
+/// How long one line may take to be written.
+const WRITE_WAIT: Duration = Duration::from_secs(5);
+
+/// Queues one message; false when the connection is gone or its queue is full.
+fn send(tx: &mpsc::Sender<String>, msg: &Routed) -> bool {
     match encode(msg) {
-        Some(line) => tx.send(line).is_ok(),
+        Some(line) => tx.try_send(line).is_ok(),
         None => true,
     }
 }
@@ -272,9 +280,16 @@ pub async fn serve(listener: UnixListener, tx: mpsc::UnboundedSender<Join>) {
     // SAFETY: getuid can't fail.
     let uid = unsafe { libc::getuid() };
     let mut next = 0u64;
+    let open = Arc::new(Semaphore::new(CONNECTIONS));
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                // out of descriptors: the socket stays readable, so wait before trying again
+                tracing::warn!("gamepad: pad socket: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
         };
         let Ok(cred) = stream.peer_cred() else { continue };
         let Some(pid) = cred.pid().filter(|p| *p > 0) else {
@@ -283,8 +298,15 @@ pub async fn serve(listener: UnixListener, tx: mpsc::UnboundedSender<Join>) {
         if cred.uid() != uid {
             continue;
         }
+        let Ok(place) = open.clone().try_acquire_owned() else {
+            continue;
+        };
         next += 1;
-        tokio::spawn(client(stream, next, pid, tx.clone()));
+        let joins = tx.clone();
+        tokio::spawn(async move {
+            client(stream, next, pid, joins).await;
+            drop(place);
+        });
     }
 }
 
@@ -293,7 +315,7 @@ async fn client(stream: UnixStream, id: u64, pid: i32, joins: mpsc::UnboundedSen
     if wr.write_all(format!("{HELLO}\n").as_bytes()).await.is_err() {
         return;
     }
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<String>(QUEUE);
     if joins.send(Join::Joined { id, pid, tx }).is_err() {
         return;
     }
@@ -304,7 +326,9 @@ async fn client(stream: UnixStream, id: u64, pid: i32, joins: mpsc::UnboundedSen
             line = rx.recv() => match line {
                 Some(mut l) => {
                     l.push('\n');
-                    if wr.write_all(l.as_bytes()).await.is_err() {
+                    // an app that doesn't read would hold this task, and its place, for ever
+                    let sent = tokio::time::timeout(WRITE_WAIT, wr.write_all(l.as_bytes())).await;
+                    if !matches!(sent, Ok(Ok(()))) {
                         break;
                     }
                 }
@@ -335,13 +359,13 @@ mod tests {
         }
     }
 
-    fn app(r: &mut Router, id: u64, pid: i32, g: &Gate) -> mpsc::UnboundedReceiver<String> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    fn app(r: &mut Router, id: u64, pid: i32, g: &Gate) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel(QUEUE);
         r.join(Join::Joined { id, pid, tx }, g);
         rx
     }
 
-    fn got(rx: &mut mpsc::UnboundedReceiver<String>) -> Vec<Routed> {
+    fn got(rx: &mut mpsc::Receiver<String>) -> Vec<Routed> {
         let mut v = Vec::new();
         while let Ok(l) = rx.try_recv() {
             v.push(decode(&l).unwrap());
@@ -575,7 +599,7 @@ mod tests {
             panic!("no join")
         };
         assert_eq!(pid, std::process::id() as i32);
-        tx.send("cmd a".into()).unwrap();
+        tx.try_send("cmd a".into()).unwrap();
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("cmd a"));
         drop(lines);
         match jrx.recv().await {
@@ -584,5 +608,18 @@ mod tests {
         }
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app that asks for the pad and stops reading is dropped, not queued for ever.
+    #[test]
+    fn an_app_that_stops_reading_is_dropped() {
+        let mut r = Router::default();
+        let g = gate(Some(7));
+        let _rx = app(&mut r, 1, 7, &g);
+        for _ in 0..2 * QUEUE {
+            r.input(&g, Input::Pressed(Button::Down), Instant::now());
+            r.input(&g, Input::Released(Button::Down), Instant::now());
+        }
+        assert!(r.apps().is_empty());
     }
 }

@@ -5,6 +5,9 @@
 //! watcher) has it, this service reads the list from that watcher and registers as a host;
 //! once the name comes to it, it serves the list itself ([`Mode`]).
 //!
+//! An app can take a call and never answer it, so the loop never waits for one: what an item is
+//! told goes through a queue of its own ([`Known::tell`]), and a call gives up after [`REPLY`].
+//!
 //! Menus are fetched when a panel opens one ([`Command::OpenMenu`]) and kept current while open.
 
 pub mod item;
@@ -12,11 +15,13 @@ pub mod menu;
 pub mod watcher;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use zbus::Connection;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 use zbus::object_server::SignalEmitter;
@@ -26,10 +31,18 @@ pub use menu::{Entry, Menu, Toggle};
 
 use super::dbus;
 use super::hub::{Backoff, Io, Service, Status};
+use super::value::LeanProps;
 use crate::config::schema::Tray as TrayConfig;
 
 const KDE: &str = "org.kde.StatusNotifierItem";
 const FDO: &str = "org.freedesktop.StatusNotifierItem";
+
+/// How long an app has to answer a call.
+const REPLY: Duration = Duration::from_secs(5);
+/// The first and the longest wait before an item that didn't say what it is is asked again.
+const AGAIN: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(60));
+/// Calls that wait for one app; more are dropped.
+const QUEUE: usize = 16;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -156,18 +169,93 @@ struct Known {
     path: String,
     /// Its unique name, to route its signals.
     owner: String,
-    iface: &'static str,
+    /// Known once its properties were read: the KDE name, or ayatana's freedesktop one.
+    iface: Arc<OnceLock<&'static str>>,
+    /// Calls to it, made one after the other.
+    calls: mpsc::Sender<BoxFuture<'static, zbus::Result<()>>>,
+    /// There is something new to read of it.
+    stale: Arc<Notify>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Known {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl Known {
+    fn new(
+        conn: &Connection,
+        key: &str,
+        bus: &str,
+        path: &str,
+        owner: String,
+        ev_tx: &mpsc::UnboundedSender<Event>,
+    ) -> Self {
+        let (calls, mut queue) = mpsc::channel::<BoxFuture<'static, zbus::Result<()>>>(QUEUE);
+        let app = key.to_owned();
+        tokio::spawn(async move {
+            while let Some(call) = queue.recv().await {
+                if let Err(e) = call.await {
+                    tracing::debug!("tray: {app}: {e}");
+                }
+            }
+        });
+        let (iface, stale) = (Arc::default(), Arc::new(Notify::new()));
+        stale.notify_one();
+        let item = (key.to_owned(), bus.to_owned(), path.to_owned());
+        let reader = read_item(
+            conn.clone(),
+            item,
+            Arc::clone(&iface),
+            Arc::clone(&stale),
+            ev_tx.clone(),
+        );
+        Known {
+            bus: bus.to_owned(),
+            path: path.to_owned(),
+            owner,
+            iface,
+            calls,
+            stale,
+            reader: tokio::spawn(reader),
+        }
+    }
+
+    fn tell(&self, call: impl Future<Output = zbus::Result<()>> + Send + 'static) {
+        if self.calls.try_send(Box::pin(call)).is_err() {
+            tracing::debug!("tray: {} has enough to answer", self.bus);
+        }
+    }
+
+    /// Call `method` on the item itself.
+    fn call<B>(&self, conn: &Connection, method: &'static str, body: B)
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType + Send + Sync + 'static,
+    {
+        let (conn, bus, path) = (conn.clone(), self.bus.clone(), self.path.clone());
+        let iface = *self.iface.get().unwrap_or(&KDE);
+        self.tell(async move {
+            conn.call_method(Some(bus.as_str()), path.as_str(), Some(iface), method, &body)
+                .await
+                .map(|_| ())
+        });
+    }
 }
 
 enum Event {
     /// An item's props were fetched again.
-    Item(String, Option<Box<item::Item>>),
+    Item(String, Box<item::Item>),
     Menu(String, Option<Menu>),
 }
 
 async fn host(io: &mut Io<Tray>) -> zbus::Result<()> {
     // Our own connection: the watcher name goes when the service stops.
-    let conn = zbus::connection::Builder::session()?.build().await?;
+    let conn = zbus::connection::Builder::session()?
+        .method_timeout(REPLY)
+        .build()
+        .await?;
     let registry = Arc::new(Mutex::new(watcher::Registry::default()));
     let (changed_tx, mut changed_rx) = mpsc::unbounded_channel();
     conn.object_server()
@@ -182,15 +270,17 @@ async fn host(io: &mut Io<Tray>) -> zbus::Result<()> {
     let dbus_proxy = DBusProxy::new(&conn).await?;
     let mut acquired = dbus_proxy.receive_name_acquired().await?;
     let mut owners = dbus_proxy.receive_name_owner_changed().await?;
-    let mut other_registered = dbus::signals(
+    let mut other_registered = dbus::signals_from(
         &conn,
+        watcher::NAME,
         watcher::PATH,
         watcher::NAME,
         "StatusNotifierItemRegistered",
     )
     .await?;
-    let mut other_unregistered = dbus::signals(
+    let mut other_unregistered = dbus::signals_from(
         &conn,
+        watcher::NAME,
         watcher::PATH,
         watcher::NAME,
         "StatusNotifierItemUnregistered",
@@ -292,19 +382,18 @@ async fn host(io: &mut Io<Tray>) -> zbus::Result<()> {
                 let header = m.header();
                 let (Some(sender), Some(path)) = (header.sender(), header.path()) else { continue };
                 let (sender, path) = (sender.to_string(), path.to_string());
-                for (key, k) in known.iter().filter(|(_, k)| k.owner == sender && k.path == path) {
-                    fetch_item(&conn, key, k, &ev_tx);
+                for k in known.values().filter(|k| k.owner == sender && k.path == path) {
+                    k.stale.notify_one();
                 }
             }
             Some(m) = menu_signals.next() => menu_changed(io, &conn, &known, &m, &ev_tx),
             Some(m) = menu_props.next() => menu_changed(io, &conn, &known, &m, &ev_tx),
             Some(ev) = ev_rx.recv() => match ev {
-                Event::Item(key, Some(fresh)) => io.state.modify(|s| {
+                Event::Item(key, fresh) => io.state.modify(|s| {
                     if let Some(i) = s.items.iter_mut().find(|i| i.key == key) {
                         *i = *fresh;
                     }
                 }),
-                Event::Item(..) => {}
                 Event::Menu(key, menu) => io.state.modify(|s| {
                     // Only while it is open.
                     if let (Some(open), Some(menu)) = (s.menus.get_mut(&key), menu) {
@@ -314,7 +403,7 @@ async fn host(io: &mut Io<Tray>) -> zbus::Result<()> {
             },
             command = io.commands.recv() => {
                 let Some(command) = command else { return Ok(()) };
-                command_(io, &conn, &known, command, &ev_tx).await;
+                command_(io, &conn, &known, command, &ev_tx);
             }
         }
     }
@@ -372,21 +461,14 @@ async fn sync(
             Err(_) => String::new(),
         };
         if owner.is_empty() {
+            // gone already: nobody will say so again
+            if mode == Mode::Watcher {
+                let mut r = registry.lock().unwrap_or_else(|e| e.into_inner());
+                r.items.retain(|i| i != key);
+            }
             continue;
         }
-        // The KDE name first; ayatana's items use the freedesktop one.
-        let iface = if dbus::get_all(conn, bus, path, KDE).await.is_ok() {
-            KDE
-        } else {
-            FDO
-        };
-        let k = Known {
-            bus: bus.to_owned(),
-            path: path.to_owned(),
-            owner,
-            iface,
-        };
-        fetch_item(conn, key, &k, ev_tx);
+        let k = Known::new(conn, key, bus, path, owner, ev_tx);
         known.insert(key.clone(), k);
     }
     io.state.modify(|s| {
@@ -405,32 +487,54 @@ async fn sync(
     });
 }
 
-fn fetch_item(conn: &Connection, key: &str, k: &Known, ev_tx: &mpsc::UnboundedSender<Event>) {
-    let (conn, key, bus, path, iface, tx) = (
-        conn.clone(),
-        key.to_owned(),
-        k.bus.clone(),
-        k.path.clone(),
-        k.iface,
-        ev_tx.clone(),
-    );
-    tokio::spawn(async move {
-        let item = match dbus::get_all(&conn, &bus, &path, iface).await {
-            Ok(props) => {
-                let mut i = Item {
-                    key: key.clone(),
-                    ..Default::default()
-                };
-                i.merge(&props);
-                Some(i)
+/// Read an item whenever it is `stale`. An app that is busy, or has nothing there yet, is asked
+/// again after a growing wait; it may never say by itself that it is ready.
+async fn read_item(
+    conn: Connection,
+    (key, bus, path): (String, String, String),
+    iface: Arc<OnceLock<&'static str>>,
+    stale: Arc<Notify>,
+    tx: mpsc::UnboundedSender<Event>,
+) {
+    loop {
+        stale.notified().await;
+        let mut wait = AGAIN.0;
+        let props = loop {
+            match item_props(&conn, &bus, &path, &iface).await {
+                Ok(props) => break props,
+                Err(e) => tracing::debug!("tray: {key}: {e}; again in {wait:?}"),
             }
-            Err(e) => {
-                tracing::debug!("tray: {key}: {e}");
-                None
-            }
+            // or at once, when the app itself says that something is new
+            let _ = tokio::time::timeout(wait, stale.notified()).await;
+            wait = (wait * 2).min(AGAIN.1);
         };
-        let _ = tx.send(Event::Item(key, item.map(Box::new)));
-    });
+        let mut item = Item {
+            key: key.clone(),
+            ..Default::default()
+        };
+        item.merge(&props);
+        let _ = tx.send(Event::Item(key.clone(), Box::new(item)));
+    }
+}
+
+/// An item's properties, and under which name it has them.
+async fn item_props(
+    conn: &Connection,
+    bus: &str,
+    path: &str,
+    iface: &OnceLock<&'static str>,
+) -> zbus::Result<LeanProps> {
+    if let Some(iface) = iface.get() {
+        return dbus::get_all_lean(conn, bus, path, iface).await;
+    }
+    let (found, props) = match dbus::get_all_lean(conn, bus, path, KDE).await {
+        Ok(props) => (KDE, props),
+        // the app said no, rather than nothing
+        Err(zbus::Error::MethodError(..)) => (FDO, dbus::get_all_lean(conn, bus, path, FDO).await?),
+        Err(e) => return Err(e),
+    };
+    let _ = iface.set(found);
+    Ok(props)
 }
 
 fn fetch_menu(conn: &Connection, key: &str, k: &Known, path: &str, ev_tx: &mpsc::UnboundedSender<Event>) {
@@ -476,99 +580,72 @@ fn menu_changed(
     }
 }
 
-async fn command_(
+fn command_(
     io: &Io<Tray>,
     conn: &Connection,
     known: &HashMap<String, Known>,
     command: Command,
     ev_tx: &mpsc::UnboundedSender<Event>,
 ) {
-    let call = |key: &str, method: &'static str| {
-        known
-            .get(key)
-            .map(|k| (k.bus.clone(), k.path.clone(), k.iface, method))
-    };
-    let result = match &command {
-        Command::Activate { key, x, y }
-        | Command::SecondaryActivate { key, x, y }
-        | Command::ContextMenu { key, x, y } => {
-            let method = match command {
-                Command::Activate { .. } => "Activate",
-                Command::SecondaryActivate { .. } => "SecondaryActivate",
-                _ => "ContextMenu",
-            };
-            match call(key, method) {
-                Some((bus, path, iface, method)) => conn
-                    .call_method(Some(bus.as_str()), path.as_str(), Some(iface), method, &(*x, *y))
-                    .await
-                    .map(|_| ()),
-                None => Ok(()),
+    let menu = |key: &str| Some((known.get(key)?, io.state.get().item(key)?.menu.clone()?));
+    match command {
+        Command::Activate { key, x, y } => {
+            if let Some(k) = known.get(&key) {
+                k.call(conn, "Activate", (x, y));
+            }
+        }
+        Command::SecondaryActivate { key, x, y } => {
+            if let Some(k) = known.get(&key) {
+                k.call(conn, "SecondaryActivate", (x, y));
+            }
+        }
+        Command::ContextMenu { key, x, y } => {
+            if let Some(k) = known.get(&key) {
+                k.call(conn, "ContextMenu", (x, y));
             }
         }
         Command::Scroll {
             key,
             delta,
             orientation,
-        } => match call(key, "Scroll") {
-            Some((bus, path, iface, method)) => {
-                let o = match orientation {
-                    Orientation::Vertical => "vertical",
-                    Orientation::Horizontal => "horizontal",
-                };
-                conn.call_method(
-                    Some(bus.as_str()),
-                    path.as_str(),
-                    Some(iface),
-                    method,
-                    &(*delta, o),
-                )
-                .await
-                .map(|_| ())
+        } => {
+            let o = match orientation {
+                Orientation::Vertical => "vertical",
+                Orientation::Horizontal => "horizontal",
+            };
+            if let Some(k) = known.get(&key) {
+                k.call(conn, "Scroll", (delta, o));
             }
-            None => Ok(()),
-        },
+        }
         Command::OpenMenu(key) => {
-            if let (Some(k), Some(path)) = (
-                known.get(key),
-                io.state.get().item(key).and_then(|i| i.menu.clone()),
-            ) {
+            if let Some((k, path)) = menu(&key) {
                 io.state.modify(|s| {
                     s.menus.entry(key.clone()).or_default();
                 });
-                fetch_menu(conn, key, k, &path, ev_tx);
+                fetch_menu(conn, &key, k, &path, ev_tx);
             }
-            Ok(())
         }
-        Command::CloseMenu(key) => {
-            io.state.modify(|s| {
-                s.menus.remove(key);
-            });
-            Ok(())
-        }
+        Command::CloseMenu(key) => io.state.modify(|s| {
+            s.menus.remove(&key);
+        }),
         Command::MenuAboutToShow { key, id } => {
-            if let (Some(k), Some(path)) = (
-                known.get(key),
-                io.state.get().item(key).and_then(|i| i.menu.clone()),
-            ) && menu::about_to_show(conn, &k.bus, &path, *id)
-                .await
-                .unwrap_or(false)
-            {
-                fetch_menu(conn, key, k, &path, ev_tx);
+            if let Some((k, path)) = menu(&key) {
+                let (conn, bus, tx) = (conn.clone(), k.bus.clone(), ev_tx.clone());
+                k.tell(async move {
+                    if menu::about_to_show(&conn, &bus, &path, id).await? {
+                        let fresh = menu::layout(&conn, &bus, &path).await?;
+                        let _ = tx.send(Event::Menu(key, Some(fresh)));
+                    }
+                    Ok(())
+                });
             }
-            Ok(())
         }
         Command::MenuClick { key, id } => {
-            match (
-                known.get(key),
-                io.state.get().item(key).and_then(|i| i.menu.clone()),
-            ) {
-                (Some(k), Some(path)) => menu::click(conn, &k.bus, &path, *id).await,
-                _ => Ok(()),
+            if let Some((k, path)) = menu(&key) {
+                let (conn, bus) = (conn.clone(), k.bus.clone());
+                k.tell(async move { menu::click(&conn, &bus, &path, id).await });
             }
         }
-    };
-    if let Err(e) = result {
-        tracing::debug!("tray: {command:?}: {e}");
     }
 }
 

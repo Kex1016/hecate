@@ -376,6 +376,10 @@ import ./vm-test.nix pkgs {
     def layers():
         return json.loads(sh("hecate msg --json layers"))
 
+    # A dialog takes no yes in the first second after it is drawn, nor within a second of other
+    # typing (crates/hecate-shell/src/core/arm.rs), and a layer is mapped before it is drawn.
+    READ = 2.5
+
     def wait_layer(part, timeout=120, gone=False):
         """Until a layer whose namespace contains `part` is mapped (or gone)."""
         deadline = time.monotonic() + timeout
@@ -552,11 +556,11 @@ import ./vm-test.nix pkgs {
         machine.succeed("rm -f /tmp/t1-opened-by-*")
         bg("openuri", "t1-portal openuri https://example.org/moths")
         wait_layer("portal", timeout=60)
-        time.sleep(1)
+        time.sleep(READ)
         shot("app-chooser")
         # the list shows fox and wolf; the second is picked
         keys("key", "j")
-        time.sleep(0.8)
+        time.sleep(READ)
         keys("key", "enter")
         r = result("openuri", timeout=120)
         assert r["response"] == 0, r
@@ -571,7 +575,7 @@ import ./vm-test.nix pkgs {
         # Crossroads), then remembers.
         bg("shot1", "t1-portal screenshot 0")
         wait_layer("portal", timeout=60)
-        time.sleep(1)
+        time.sleep(READ)
         shot("screenshot-access")
         keys("key", "y")
         r = result("shot1", timeout=120)
@@ -583,7 +587,7 @@ import ./vm-test.nix pkgs {
         # interactive: the region panel, Enter takes the whole screen once it is armed
         bg("shot2", "t1-portal screenshot 1")
         wait_layer("region", timeout=60)
-        time.sleep(1.5)
+        time.sleep(READ)
         shot("screenshot-region")
         keys("key", "enter")
         r = result("shot2", timeout=120)
@@ -598,7 +602,7 @@ import ./vm-test.nix pkgs {
         app_window("t1-ticker")
         bg("cast", "t1-portal screencast 1 90")
         wait_layer("share", timeout=60)
-        time.sleep(1.5)
+        time.sleep(READ)
         shot("share-picker")
         keys("key", "enter")
         r = result("cast", timeout=300)
@@ -611,7 +615,7 @@ import ./vm-test.nix pkgs {
         # a cast that stays: Crossroads lists it, the bar shows it, Close ends it
         bg("cast2", "t1-portal screencast 1 0")
         wait_layer("share", timeout=60)
-        time.sleep(1.5)
+        time.sleep(READ)
         keys("key", "enter")
         wait_out("cast2", "EVENT casting", "the second cast never started", 120)
         listed = sh("gdbus call --session --dest org.freedesktop.impl.portal.desktop.hecate "
@@ -628,7 +632,7 @@ import ./vm-test.nix pkgs {
     def shortcuts():
         bg("keys", "t1-portal shortcuts")
         wait_layer("portal", timeout=60)
-        time.sleep(1)
+        time.sleep(READ)
         shot("shortcuts")
         keys("key", "y")
         wait_out("keys", "EVENT bound", "BindShortcuts never answered", 60)
@@ -644,7 +648,7 @@ import ./vm-test.nix pkgs {
         try:
             wait_layer("portal", timeout=20)
             shot("background")
-            time.sleep(1)
+            time.sleep(READ)
             keys("key", "y")
         except AssertionError:
             notes.append("background: the frontend answered without a dialog")
@@ -656,7 +660,7 @@ import ./vm-test.nix pkgs {
     def wallpaper():
         bg("wall", f"t1-portal wallpaper {HOME}/Pictures/dusk.png")
         wait_layer("portal", timeout=60)
-        time.sleep(1.5)
+        time.sleep(READ)
         shot("wallpaper")
         keys("key", "y")
         r = result("wall", timeout=120)
@@ -674,7 +678,7 @@ import ./vm-test.nix pkgs {
         # h i Enter as evdev keycodes
         bg("rd", "t1-portal remote 35,23,28")
         wait_layer("portal", timeout=60)
-        time.sleep(1)
+        time.sleep(READ)
         shot("remote-dialog")
         keys("key", "y")
         r = result("rd", timeout=120)
@@ -688,7 +692,7 @@ import ./vm-test.nix pkgs {
         bg("ic", "t1-portal capture")
         try:
             wait_layer("portal", timeout=30)
-            time.sleep(1)
+            time.sleep(READ)
             shot("capture-dialog")
             keys("key", "y")
         except AssertionError:
@@ -977,7 +981,8 @@ import ./vm-test.nix pkgs {
         keys("type", "J")
         keys("key", "enter")
         wait_pos(lambda p: p != before, "Enter didn't apply the move the second time", 30)
-        time.sleep(1)
+        # the question takes no Enter while the screens settle (2 s), nor in its first second
+        time.sleep(READ + 2)
         keys("key", "enter")
         time.sleep(20)
         now = pos("headless-2")
@@ -1109,7 +1114,7 @@ import ./vm-test.nix pkgs {
             try:
                 wait_layer("pairing", timeout=10)
                 budget("pairing prompt after Enter", round((time.monotonic() - t) * 1000), 200)
-                time.sleep(1)
+                time.sleep(READ)
                 shot("ley-pairing")
                 keys("key", "y")
                 break

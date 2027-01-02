@@ -21,7 +21,9 @@ use std::time::Instant;
 use haiiro_iced::iced;
 use haiiro_iced::pad::{self, Actions, Kind as PadKind, keyboard as osk};
 use haiiro_iced::tokens::{CH, Role};
-use haiiro_iced::{Ink, InkButton, TextInput, body, caption, deco, draw, scroll, segmented, spin, text};
+use haiiro_iced::{
+    Ink, InkButton, TextInput, Typed, body, caption, deco, draw, scroll, segmented, spin, text,
+};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{Column, Row, Space, column, container, mouse_area, row, stack};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Task};
@@ -36,11 +38,16 @@ use crate::services::network::profiles::{
 };
 use crate::services::network::tailscale::{self, Backend, Tailscale};
 use crate::services::network::{self, Network, Profile, Secrets};
+use crate::services::updates::text::visible;
 
 /// The one text field a Ley page has at a time.
 pub const FIELD_ID: &str = "ley-field";
 /// The page's scroll area.
 pub const SCROLL_ID: &str = "ley-scroll";
+/// What the Wi-Fi list's last row, "a hidden network…", goes by: no SSID holds a zero byte.
+const HIDDEN_ROW: &str = "\0hidden";
+/// How long "press D again" stays armed.
+const ARMED_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The Ley pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,10 +104,17 @@ pub enum LeyMsg {
     Audio(Arc<audio::State>),
     /// The mouse on a row: select it, or act on it when it already is.
     Click(usize),
-    /// A page action by its key (a button pressed with the mouse).
+    /// A page action by its key (a button pressed with the mouse): for the page as a whole.
     Act(char),
+    /// A button of the card of the network in use: that network's SSID and the action's key.
+    OnNetwork(String, char),
+    /// The switch of a saved connection's row: its uuid, and on or off.
+    SetProfile(String, bool),
+    SetWifi(bool),
+    SetTailscale(bool),
+    SetLanAccess(bool),
     /// The text field's new value.
-    Input(String),
+    Input(Typed),
     /// Enter in the text field.
     Submit,
     /// The editor's controls, with the mouse.
@@ -136,7 +150,7 @@ pub enum Outcome {
 }
 
 /// A one-line question under the list: a password, a name, a file.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Ask {
     pub what: AskWhat,
     pub value: String,
@@ -144,6 +158,14 @@ pub struct Ask {
     pub secret: bool,
     /// A secret shown in clear ("shown").
     pub shown: bool,
+}
+
+impl std::fmt::Debug for Ask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ask")
+            .field("what", &self.what)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +199,8 @@ impl Drop for Share {
         if let Some(p) = &mut self.password {
             p.zeroize();
         }
+        // the code holds the password too
+        self.modules.zeroize();
     }
 }
 
@@ -278,9 +302,29 @@ pub fn band(freq: u32) -> (&'static str, u32) {
     match freq {
         2400..=2500 => ("2.4 GHz", (freq.saturating_sub(2407)) / 5),
         5000..=5900 => ("5 GHz", (freq - 5000) / 5),
-        5925..=7125 => ("6 GHz", (freq - 5950) / 5),
+        5925..=7125 => ("6 GHz", freq.saturating_sub(5950) / 5),
         _ => ("", 0),
     }
+}
+
+/// The Tailscale sign-in address, if it is one a browser should be given.
+fn login_link(url: &str) -> Option<&str> {
+    let host = url.strip_prefix("https://")?;
+    (!host.is_empty() && !host.starts_with('/') && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
+        .then_some(url)
+}
+
+/// A name somebody else chose, as the page draws it.
+/// Hidden and direction characters show as a mark, so that no name passes for another or
+/// reorders the words around it.
+fn clean(name: &str) -> String {
+    const LONGEST: usize = 64;
+    let mut chars = name.chars().map(|c| if visible(c) { c } else { '·' });
+    let mut out: String = chars.by_ref().take(LONGEST).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 /// The AP's security as the page writes it.
@@ -385,8 +429,23 @@ fn btn<'a>(words: String, ink: Ink, key: char) -> Element<'a, LeyMsg> {
 }
 
 /// on/off as two words, the current one on a pine band.
-fn onoff<'a>(on: bool, key: char) -> Element<'a, LeyMsg> {
-    segmented(["off", "on"], usize::from(on), move |_| LeyMsg::Act(key))
+fn onoff<'a>(on: bool, set: impl Fn(bool) -> LeyMsg + Clone + 'a) -> Element<'a, LeyMsg> {
+    switch(["off", "on"], on, set)
+}
+
+/// Two words, the current one lit: the word that is clicked is the one that is wanted.
+fn switch<'a>(
+    words: [&'a str; 2],
+    on: bool,
+    set: impl Fn(bool) -> LeyMsg + Clone + 'a,
+) -> Element<'a, LeyMsg> {
+    segmented(words, usize::from(on), move |i| {
+        if (i == 1) == on {
+            LeyMsg::Nothing
+        } else {
+            set(i == 1)
+        }
+    })
 }
 
 impl Ley {
@@ -455,6 +514,49 @@ impl Ley {
     pub fn row(&self, page: LeyPage) -> usize {
         let n = self.count(page);
         self.rows[page as usize].min(n.saturating_sub(1))
+    }
+
+    /// What each row of a page stands for. The lists are sorted anew by themselves, so the
+    /// cursor goes by this and not by the row's number.
+    fn row_ids(&self, page: LeyPage) -> Vec<String> {
+        match page {
+            LeyPage::Wifi => self
+                .net
+                .access_points
+                .iter()
+                .map(|a| a.ssid.clone())
+                .chain([HIDDEN_ROW.to_owned()])
+                .collect(),
+            LeyPage::Ethernet => self.ethernets().iter().map(|p| p.uuid.clone()).collect(),
+            LeyPage::Vpn => {
+                let peers = if self.ts_shown() { self.peers() } else { Vec::new() };
+                peers
+                    .iter()
+                    .map(|p| p.id.clone())
+                    .chain(self.net.vpns().map(|p| p.uuid.clone()))
+                    .collect()
+            }
+            LeyPage::Saved => self.saved().iter().map(|p| p.uuid.clone()).collect(),
+            LeyPage::Bluetooth => self.bt_rows().iter().map(|(_, d)| d.path.clone()).collect(),
+        }
+    }
+
+    /// Changes what a page lists and puts the cursor back on what it was on. When that is gone,
+    /// the row stays and nothing is left armed.
+    fn keep_cursor(&mut self, page: Option<LeyPage>, change: impl FnOnce(&mut Self)) {
+        let Some(page) = page else { return change(self) };
+        let ids = self.row_ids(page);
+        // a list with nothing but "a hidden network…" yet has nothing to keep to
+        let on = ids
+            .get(self.row(page))
+            .filter(|id| *id != HIDDEN_ROW || ids.len() > 1)
+            .cloned();
+        change(self);
+        let Some(on) = on else { return };
+        match self.row_ids(page).iter().position(|id| *id == on) {
+            Some(row) => self.rows[page as usize] = row,
+            None => self.confirm = None,
+        }
     }
 
     fn set_row(&mut self, page: LeyPage, row: usize) {
@@ -679,25 +781,27 @@ impl Ley {
     }
 
     fn say(&mut self, words: impl Into<String>, ink: Ink) {
+        // a question whose words are gone is not asked any more
+        self.confirm = None;
         self.said = Some((words.into(), ink));
     }
 
     /// D once arms, D again forgets: once the person can have read what the first one said, as
     /// in every consent dialog ([`crate::core::arm`]).
     pub(super) fn arm(&mut self, what: &str, name: &str) -> bool {
-        if self.confirm.as_deref() == Some(what) {
-            if self
-                .confirm_at
-                .is_none_or(|t| t.elapsed() < crate::core::arm::DELAY)
-            {
+        if self.confirm.as_deref() == Some(what)
+            && let Some(age) = self.confirm_at.map(|t| t.elapsed())
+            && age < ARMED_FOR
+        {
+            if age < crate::core::arm::DELAY {
                 return false;
             }
             self.confirm = None;
             return true;
         }
+        self.say(format!("press D again to forget {}", clean(name)), Ink::Love);
         self.confirm = Some(what.to_owned());
         self.confirm_at = Some(Instant::now());
-        self.say(format!("press D again to forget {name}"), Ink::Love);
         false
     }
 
@@ -716,6 +820,11 @@ impl Ley {
     fn wifi_act(&mut self, c: char) -> Task<LeyMsg> {
         let row = self.row(LeyPage::Wifi);
         let ap = self.net.access_points.get(row).cloned();
+        self.wifi_act_on(ap, c)
+    }
+
+    /// A Wi-Fi action on a network: the cursor's (keys, pad) or the card's.
+    fn wifi_act_on(&mut self, ap: Option<network::AccessPoint>, c: char) -> Task<LeyMsg> {
         match c {
             '\n' => match ap {
                 None => self.open_editor(Editor::new_wifi(String::new(), true)),
@@ -729,7 +838,7 @@ impl Ley {
                             ssid: ap.ssid.clone(),
                             password: None,
                         });
-                        self.say(format!("connecting to {}", ap.ssid), Ink::Subtle);
+                        self.say(format!("connecting to {}", clean(&ap.ssid)), Ink::Subtle);
                         Task::none()
                     } else if ap.security == "802.1X" {
                         self.open_editor(Editor::new_wifi(ap.ssid.clone(), false).enterprise())
@@ -783,7 +892,7 @@ impl Ley {
                     && self.arm(&p.uuid, &p.id)
                 {
                     net().send(network::Command::Forget(p.uuid.clone()));
-                    self.say(format!("forgot {}", p.id), Ink::Subtle);
+                    self.say(format!("forgot {}", clean(&p.id)), Ink::Subtle);
                 }
                 Task::none()
             }
@@ -927,7 +1036,7 @@ impl Ley {
             'D' => {
                 if self.arm(&p.uuid, &p.id) {
                     net().send(network::Command::Forget(p.uuid.clone()));
-                    self.say(format!("forgot {}", p.id), Ink::Subtle);
+                    self.say(format!("forgot {}", clean(&p.id)), Ink::Subtle);
                 }
                 Task::none()
             }
@@ -980,9 +1089,10 @@ impl Ley {
                         self.say("no exit node", Ink::Subtle);
                     } else if p.exit_node_option {
                         ts().send(tailscale::Command::SetExitNode(Some(p.id.clone())));
-                        self.say(format!("{} is the exit node", p.name), Ink::Subtle);
+                        self.say(format!("{} is the exit node", clean(&p.name)), Ink::Subtle);
                     } else {
-                        self.say(format!("{} doesn't offer to be an exit node", p.name), Ink::Gold);
+                        let name = clean(&p.name);
+                        self.say(format!("{name} doesn't offer to be an exit node"), Ink::Gold);
                     }
                 } else if self.ts.exit_node.is_some() {
                     ts().send(tailscale::Command::SetExitNode(None));
@@ -1008,7 +1118,7 @@ impl Ley {
                     };
                     if !what.is_empty() {
                         crate::panels::common::copy_text(&what);
-                        self.say(format!("copied {what}"), Ink::Foam);
+                        self.say(format!("copied {}", clean(&what)), Ink::Foam);
                     }
                 }
                 Task::none()
@@ -1020,7 +1130,7 @@ impl Ley {
                             &self.terminal,
                             &format!("exec ssh -- {}", crate::panels::launcher::apps::quote(&host)),
                         );
-                        self.say(format!("ssh {host}"), Ink::Foam);
+                        self.say(format!("ssh {}", clean(&host)), Ink::Foam);
                     }
                     Some(Err(why)) => self.say(why, Ink::Gold),
                     None => {}
@@ -1028,11 +1138,14 @@ impl Ley {
                 Task::none()
             }
             'o' => {
-                match &self.ts.auth_url {
-                    Some(url) => {
-                        crate::panels::launcher::apps::sh_args("xdg-open \"$1\"", &[url]);
-                        self.say("the login link is open in your browser", Ink::Subtle);
-                    }
+                match self.ts.auth_url.clone() {
+                    Some(url) => match login_link(&url) {
+                        Some(url) => {
+                            crate::panels::launcher::apps::spawn(&["xdg-open".into(), url.into()]);
+                            self.say("the login link is open in your browser", Ink::Subtle);
+                        }
+                        None => self.say("tailscale's login link is not a web address", Ink::Love),
+                    },
                     None => ts().send(tailscale::Command::Login),
                 }
                 Task::none()
@@ -1089,7 +1202,7 @@ impl Ley {
                     }
                 };
                 net().send(cmd);
-                self.say(format!("connecting to {ssid}"), Ink::Subtle);
+                self.say(format!("connecting to {}", clean(ssid)), Ink::Subtle);
             }
             AskWhat::Import => {
                 if !value.trim().is_empty() {
@@ -1157,11 +1270,11 @@ impl Ley {
         }
     }
 
-    fn input(&mut self, value: String) {
+    fn input(&mut self, value: Typed) {
         if let Some((v, c)) = self.field_mut() {
             v.zeroize();
-            *c = value.len();
-            *v = value;
+            v.push_str(&value);
+            *c = v.len();
         }
     }
 
@@ -1187,24 +1300,33 @@ impl Ley {
         match msg {
             LeyMsg::Net(s) => {
                 // the service asks for a password: ask it on the page too
-                if let Some(ssid) = &s.asking_password
-                    && self.net.asking_password.as_ref() != Some(ssid)
-                    && page == Some(LeyPage::Wifi)
-                    && self.ask.is_none()
-                {
-                    let ssid = ssid.clone();
-                    self.net = s;
-                    return self.ask_for(AskWhat::Password { ssid, again: true }, true);
-                }
+                let ask = s.asking_password.clone().filter(|ssid| {
+                    self.net.asking_password.as_ref() != Some(ssid)
+                        && page == Some(LeyPage::Wifi)
+                        && self.ask.is_none()
+                });
                 if let Some(e) = &s.error
                     && self.net.error.as_ref() != Some(e)
                 {
                     self.say(e.clone(), Ink::Love);
                 }
-                if s.saved.is_some() && s.saved != self.net.saved && !s.saving {
-                    self.editor = None;
+                if let Some(n) = &s.notice
+                    && self.net.notice.as_ref() != Some(n)
+                {
+                    self.say(n.clone(), Ink::Gold);
                 }
-                self.net = s;
+                // a new profile's editor closes when its own save is done, not another's
+                let done = self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.sent.is_some() && e.sent == s.saved && !s.saving);
+                if done {
+                    self.close_editor();
+                }
+                self.keep_cursor(page, |l| l.net = s);
+                if let Some(ssid) = ask {
+                    return self.ask_for(AskWhat::Password { ssid, again: true }, true);
+                }
             }
             LeyMsg::Ts(s) => {
                 if let Some(e) = &s.error
@@ -1212,7 +1334,11 @@ impl Ley {
                 {
                     self.say(e.clone(), Ink::Love);
                 }
-                self.ts = s;
+                // the machine's traffic leaves somewhere else: "seen as" is out of date
+                if self.shown == Some(LeyPage::Wifi) && s.exit_node != self.ts.exit_node {
+                    net().send(network::Command::WatchPublicIp(true));
+                }
+                self.keep_cursor(page, |l| l.ts = s);
             }
             LeyMsg::Bt(s) => {
                 if let Some((_, e)) = &s.error
@@ -1220,7 +1346,7 @@ impl Ley {
                 {
                     self.say(e.clone(), Ink::Love);
                 }
-                self.bt = s;
+                self.keep_cursor(page, |l| l.bt = s);
             }
             LeyMsg::Audio(s) => self.audio = s,
             LeyMsg::Click(i) => {
@@ -1235,6 +1361,27 @@ impl Ley {
                     return self.run(page, c);
                 }
             }
+            LeyMsg::OnNetwork(ssid, c) => {
+                if c != 'D' {
+                    self.confirm = None;
+                }
+                // gone or no longer in use: the card that was clicked is gone too
+                let ap = self.net.access_points.iter().find(|a| a.active && a.ssid == ssid);
+                if let Some(ap) = ap.cloned() {
+                    return self.wifi_act_on(Some(ap), c);
+                }
+            }
+            LeyMsg::SetProfile(uuid, on) => {
+                self.confirm = None;
+                net().send(if on {
+                    network::Command::Activate(uuid)
+                } else {
+                    network::Command::Deactivate(uuid)
+                });
+            }
+            LeyMsg::SetWifi(on) => net().send(network::Command::SetWifiEnabled(on)),
+            LeyMsg::SetTailscale(on) => ts().send(tailscale::Command::SetRunning(on)),
+            LeyMsg::SetLanAccess(on) => ts().send(tailscale::Command::SetAllowLan(on)),
             LeyMsg::Input(v) => self.input(v),
             LeyMsg::Submit => {
                 if let Some(page) = page {
@@ -1302,6 +1449,10 @@ impl Ley {
         if self.shown == Some(LeyPage::Bluetooth) {
             bt().send(bluetooth::Command::StopDiscovery);
         }
+        // the public address is asked for only while the page that shows it is up
+        if self.shown == Some(LeyPage::Wifi) {
+            net().send(network::Command::WatchPublicIp(false));
+        }
         self.typing = None;
         self.keyboard.close();
         self.ask = None;
@@ -1312,7 +1463,10 @@ impl Ley {
         self.said = None;
         match page {
             Some(LeyPage::Bluetooth) => bt().send(bluetooth::Command::StartDiscovery),
-            Some(LeyPage::Wifi) => net().send(network::Command::Rescan),
+            Some(LeyPage::Wifi) => {
+                net().send(network::Command::Rescan);
+                net().send(network::Command::WatchPublicIp(true));
+            }
             Some(LeyPage::Vpn) => ts().send(tailscale::Command::Refresh),
             _ => {}
         }
@@ -1423,7 +1577,12 @@ impl Ley {
         };
         let existing = !e.p.uuid.is_empty();
         match e.build() {
-            Ok((profile, secrets)) => {
+            Ok((mut profile, secrets)) => {
+                // named here, so that the editor knows its own save again
+                if profile.uuid.is_empty() {
+                    profile.uuid = crate::services::network::profiles::new_uuid();
+                }
+                let uuid = profile.uuid.clone();
                 net().send(network::Command::SaveProfile {
                     profile: Box::new(profile),
                     secrets: Box::new(secrets),
@@ -1440,6 +1599,8 @@ impl Ley {
                 // a new profile closes when the service says it saved it; an edit closes now
                 if existing {
                     self.close_editor();
+                } else if let Some(e) = &mut self.editor {
+                    e.sent = Some(uuid);
                 }
             }
             Err(err) => self.say(err, Ink::Love),
@@ -1579,8 +1740,10 @@ impl Ley {
 
     fn ask_view<'a>(&'a self, a: &'a Ask) -> Element<'a, LeyMsg> {
         let (label, words) = match &a.what {
-            AskWhat::Password { ssid, again: false } => ("password", format!("for {ssid}")),
-            AskWhat::Password { ssid, again: true } => ("password", format!("{ssid} needs a password")),
+            AskWhat::Password { ssid, again: false } => ("password", format!("for {}", clean(ssid))),
+            AskWhat::Password { ssid, again: true } => {
+                ("password", format!("{} needs a password", clean(ssid)))
+            }
             AskWhat::Import => ("import", "a .conf or .ovpn file".to_owned()),
             AskWhat::Rename(_) => ("name", "enter renames".to_owned()),
         };
@@ -1588,7 +1751,7 @@ impl Ley {
             .id(FIELD_ID)
             .boxed()
             .show_focus(self.typing == Some(Typing::Ask))
-            .on_input(LeyMsg::Input)
+            .on_input(|s| LeyMsg::Input(s.into()))
             .on_submit(LeyMsg::Submit)
             .width(Length::Fill);
         if a.secret && !a.shown {
@@ -1642,7 +1805,7 @@ impl Ley {
                 .into()
         };
         haiiro_iced::Frame::new()
-            .label(format!("share: {}", s.ssid))
+            .label(format!("share: {}", clean(&s.ssid)))
             .foam()
             .width(Length::Fill)
             .push(container(code).center_x(Length::Fill))
@@ -1682,7 +1845,7 @@ impl Ley {
             };
             let title = row![
                 text(Role::Body, "ᯤ").ink(Ink::Foam),
-                text(Role::Body, ap.ssid.clone())
+                text(Role::Body, clean(&ap.ssid))
             ]
             .spacing(CH)
             .into();
@@ -1732,10 +1895,10 @@ impl Ley {
             ]);
             details = details.push(
                 row![
-                    btn("edit e".into(), Ink::Pine, 'e'),
-                    btn("share as a code s".into(), Ink::HighlightHigh, 's'),
-                    btn("disconnect d".into(), Ink::HighlightHigh, 'd'),
-                    btn("forget D".into(), Ink::Love, 'D'),
+                    on_network(&ap.ssid, "edit e", Ink::Pine, 'e'),
+                    on_network(&ap.ssid, "share as a code s", Ink::HighlightHigh, 's'),
+                    on_network(&ap.ssid, "disconnect d", Ink::HighlightHigh, 'd'),
+                    on_network(&ap.ssid, "forget D", Ink::Love, 'D'),
                 ]
                 .spacing(8.),
             );
@@ -1748,7 +1911,7 @@ impl Ley {
                 heading("nearby", scan),
                 Space::new().width(Length::Fill),
                 text(Role::Body, "wi-fi").ink(Ink::Text),
-                onoff(n.wifi_enabled, 'w'),
+                onoff(n.wifi_enabled, LeyMsg::SetWifi),
             ]
             .spacing(CH)
             .align_y(Alignment::Center),
@@ -1790,7 +1953,7 @@ impl Ley {
             let sec = security_words(&ap.security);
             let cells = row![
                 cell(bars(ap.strength), 32.),
-                container(text(Role::Body, ap.ssid.clone()).ink(Ink::Text).truncate()).width(Length::Fill),
+                container(text(Role::Body, clean(&ap.ssid)).ink(Ink::Text).truncate()).width(Length::Fill),
                 cell(
                     text(Role::Body, sec).ink(if sec == "open" { Ink::Love } else { Ink::Subtle }),
                     160.
@@ -1883,14 +2046,14 @@ impl Ley {
             let mut lines = Column::new().spacing(2.);
             lines = lines.push(
                 row![
-                    segmented(["down", "up"], usize::from(t.want_running), |_| LeyMsg::Act('u')),
+                    switch(["down", "up"], t.want_running, LeyMsg::SetTailscale),
                     kv("this pc", me_ip, Ink::Foam),
                     row![kv("exit node", exit, Ink::Text), haiiro_iced::keycap("x")]
                         .spacing(CH)
                         .align_y(Alignment::Center),
                     row![
                         text(Role::Body, "lan access").ink(Ink::Subtle),
-                        onoff(t.allow_lan, 'l')
+                        onoff(t.allow_lan, LeyMsg::SetLanAccess)
                     ]
                     .spacing(CH)
                     .align_y(Alignment::Center),
@@ -1918,7 +2081,7 @@ impl Ley {
                 let is_exit = t.exit_node.as_deref() == Some(p.id.as_str());
                 let mut name = Row::new()
                     .spacing(CH)
-                    .push(text(Role::Body, p.name.clone()).ink(Ink::Text));
+                    .push(text(Role::Body, clean(&p.name)).ink(Ink::Text));
                 if me {
                     name = name.push(text(Role::Body, "this pc").ink(Ink::Subtle));
                 }
@@ -1945,12 +2108,12 @@ impl Ley {
                     container(text(Role::Body, p.ips.first().cloned().unwrap_or_default()).ink(Ink::Foam))
                         .width(Length::FillPortion(2)),
                     container(
-                        text(Role::Body, p.dns_name.trim_end_matches('.').to_owned())
+                        text(Role::Body, clean(p.dns_name.trim_end_matches('.')))
                             .ink(Ink::Subtle)
                             .truncate()
                     )
                     .width(Length::FillPortion(4)),
-                    cell(text(Role::Body, p.os.clone()).ink(Ink::Subtle), 90.),
+                    cell(text(Role::Body, clean(&p.os)).ink(Ink::Subtle), 90.),
                     cell(
                         text(Role::Body, seen.0).ink(seen.1).right().width(Length::Fill),
                         100.
@@ -2023,10 +2186,13 @@ impl Ley {
             };
             let cells = row![
                 cell(text(Role::Body, "🔒").ink(Ink::Subtle), 24.),
-                container(text(Role::Body, p.id.clone()).ink(Ink::Text)).width(Length::FillPortion(2)),
+                container(text(Role::Body, clean(&p.id)).ink(Ink::Text)).width(Length::FillPortion(2)),
                 container(text(Role::Body, kind).ink(Ink::Subtle)).width(Length::FillPortion(1)),
                 container(text(Role::Body, detail).ink(Ink::Subtle).truncate()).width(Length::FillPortion(4)),
-                onoff(p.active, '\n'),
+                {
+                    let uuid = p.uuid.clone();
+                    onoff(p.active, move |on| LeyMsg::SetProfile(uuid.clone(), on))
+                },
             ];
             lines = lines.push(line(index == sel, index, &p.uuid, cells));
             index += 1;
@@ -2095,6 +2261,14 @@ impl Ley {
     }
 }
 
+/// A button of the card of the network in use: it names the network, whatever the cursor is on.
+fn on_network<'a>(ssid: &str, words: &str, ink: Ink, key: char) -> Element<'a, LeyMsg> {
+    InkButton::new(words.to_owned())
+        .ink(ink)
+        .on_press(LeyMsg::OnNetwork(ssid.to_owned(), key))
+        .into()
+}
+
 /// A saved connection as a row: name, kind, how it comes up, whether it is on.
 fn profile_cells<'a>(p: &Profile) -> Row<'a, LeyMsg> {
     let kind = match &p.kind {
@@ -2114,7 +2288,7 @@ fn profile_cells<'a>(p: &Profile) -> Row<'a, LeyMsg> {
         "by hand"
     };
     row![
-        container(text(Role::Body, p.id.clone()).ink(Ink::Text).truncate()).width(Length::FillPortion(3)),
+        container(text(Role::Body, clean(&p.id)).ink(Ink::Text).truncate()).width(Length::FillPortion(3)),
         container(text(Role::Body, kind.to_owned()).ink(Ink::Subtle)).width(Length::FillPortion(2)),
         container(text(Role::Body, how).ink(Ink::Subtle)).width(Length::FillPortion(2)),
         cell(
@@ -2266,6 +2440,8 @@ pub struct Editor {
     texts: std::collections::BTreeMap<F, (String, usize)>,
     /// (column, row).
     pub focus: (u8, usize),
+    /// The uuid of the new profile this editor sent and waits to see saved.
+    sent: Option<String>,
 }
 
 impl Drop for Editor {
@@ -2309,6 +2485,7 @@ impl Editor {
             texts: Default::default(),
             focus: (0, 0),
             p,
+            sent: None,
         };
         e.load();
         e
@@ -2434,6 +2611,10 @@ impl Editor {
 
     /// The name in the window's label.
     pub fn title(&self) -> String {
+        clean(&self.raw_title())
+    }
+
+    fn raw_title(&self) -> String {
         if self.p.uuid.is_empty() {
             match &self.p.kind {
                 PKind::Wifi { hidden: true, .. } => "a hidden network".into(),
@@ -2898,7 +3079,8 @@ impl Editor {
         let new = p.uuid.is_empty();
         match &mut p.kind {
             PKind::Wifi { ssid, security, .. } => {
-                if new || !t(F::Ssid).is_empty() {
+                // unchanged, it stays as it is: trimming would name another network
+                if new || (!t(F::Ssid).is_empty() && t(F::Ssid) != ssid.trim()) {
                     *ssid = t(F::Ssid);
                 }
                 if ssid.is_empty() {
@@ -3041,7 +3223,10 @@ impl Editor {
         let selected = self.focus == (c, i);
         let (name, mut desc) = Editor::name(f);
         let mut desc_ink = Ink::Subtle;
-        if f == F::Ca && self.text(F::Ca).trim().is_empty() {
+        let embedded = self.eap().is_some_and(|e| e.ca_embedded);
+        if f == F::Ca && embedded && self.text(F::Ca).is_empty() {
+            desc = "one is stored with the connection and stays";
+        } else if f == F::Ca && self.text(F::Ca).trim().is_empty() {
             desc = "without one, anyone can pretend to be this network";
             desc_ink = Ink::Gold;
         }
@@ -3056,7 +3241,7 @@ impl Editor {
                     .boxed()
                     .placeholder(placeholder)
                     .show_focus(typing)
-                    .on_input(LeyMsg::Input)
+                    .on_input(|s| LeyMsg::Input(s.into()))
                     .on_submit(LeyMsg::Submit)
                     .width(Length::Fixed(CH * 34.));
                 if typing {
@@ -3140,6 +3325,7 @@ mod tests {
         assert_eq!(band(2412), ("2.4 GHz", 1));
         assert_eq!(band(5220), ("5 GHz", 44));
         assert_eq!(band(5975), ("6 GHz", 5));
+        assert_eq!(band(5935), ("6 GHz", 0));
         assert_eq!(band(0), ("", 0));
     }
 
@@ -3248,6 +3434,174 @@ mod tests {
         later(&mut l);
         assert!(l.arm("u2", "work"));
         assert!(!l.arm("u2", "work"));
+    }
+
+    fn said(page: LeyPage, ley: &Ley) -> Vec<String> {
+        let size = iced::Size::new(1400., 900.);
+        haiiro_iced::testing::held(
+            size,
+            || ley.view(page, false, PadKind::default()),
+            || ley.view(page, false, PadKind::default()),
+        )
+        .into_iter()
+        .flat_map(|(was, _)| was)
+        .map(|m| format!("{m:?}"))
+        .collect()
+    }
+
+    fn tunnel(uuid: &str, name: &str, active: bool) -> Profile {
+        Profile {
+            uuid: uuid.into(),
+            id: name.into(),
+            kind: PKind::Vpn {
+                service: "org.freedesktop.NetworkManager.openvpn".into(),
+                remote: String::new(),
+            },
+            active,
+            ..Profile::default()
+        }
+    }
+
+    fn ap(ssid: &str, strength: u8, active: bool) -> network::AccessPoint {
+        network::AccessPoint {
+            ssid: ssid.into(),
+            strength,
+            active,
+            ..Default::default()
+        }
+    }
+
+    fn nearby(aps: Vec<network::AccessPoint>) -> Arc<network::State> {
+        Arc::new(network::State {
+            wifi_enabled: true,
+            wifi_status: WifiStatus::Connected,
+            access_points: aps,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_switch_of_a_row_names_its_row() {
+        let ley = Ley {
+            net: Arc::new(network::State {
+                profiles: vec![tunnel("u-work", "work", false), tunnel("u-lab", "lab", true)],
+                ..Default::default()
+            }),
+            ts: Arc::new(tailscale::State {
+                status: Status::Ready,
+                me: Some(tailscale::Peer {
+                    id: "n1".into(),
+                    name: "laptop".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Ley::default()
+        };
+        let said = said(LeyPage::Vpn, &ley);
+        for uuid in ["u-work", "u-lab"] {
+            assert!(
+                said.iter().any(|m| !m.starts_with("Click") && m.contains(uuid)),
+                "{uuid} has no switch of its own: {said:?}"
+            );
+        }
+        for key in ["Act('\\n')", "Act('u')", "Act('l')"] {
+            assert!(
+                !said.iter().any(|m| m == key),
+                "{key} goes to the cursor's row: {said:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_buttons_of_the_network_in_use_name_it() {
+        let ley = Ley {
+            net: nearby(vec![ap("Home", 80, true), ap("Cafe", 40, false)]),
+            rows: [1, 0, 0, 0, 0],
+            ..Ley::default()
+        };
+        let said = said(LeyPage::Wifi, &ley);
+        for key in ["Act('e')", "Act('s')", "Act('d')", "Act('D')", "Act('w')"] {
+            assert!(
+                !said.iter().any(|m| m == key),
+                "{key} goes to the cursor's row: {said:?}"
+            );
+        }
+        assert!(
+            said.iter().any(|m| m.contains("Home") && m.contains("'D'")),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn the_cursor_stays_with_its_network_when_the_list_is_sorted_again() {
+        let mut l = Ley {
+            net: nearby(vec![ap("Home", 80, false), ap("Cafe", 40, false)]),
+            rows: [1, 0, 0, 0, 0],
+            ..Ley::default()
+        };
+        let sorted = nearby(vec![ap("Cafe", 90, false), ap("Home", 80, false)]);
+        let _ = l.update(Some(LeyPage::Wifi), LeyMsg::Net(sorted));
+        assert_eq!(l.row(LeyPage::Wifi), 0, "still on Cafe");
+    }
+
+    #[test]
+    fn an_armed_forget_ends_with_its_words_and_with_time() {
+        let mut l = Ley::default();
+        let age = |l: &mut Ley, by: Duration| l.confirm_at = l.confirm_at.map(|t| t - by);
+        let read = crate::core::arm::DELAY + Duration::from_millis(100);
+        assert!(!l.arm("u1", "home"));
+        l.say("something else", Ink::Love);
+        age(&mut l, read);
+        assert!(!l.arm("u1", "home"), "its question was replaced");
+        age(&mut l, Duration::from_secs(60));
+        assert!(!l.arm("u1", "home"), "a minute later");
+        age(&mut l, read);
+        assert!(l.arm("u1", "home"));
+    }
+
+    #[test]
+    fn another_save_leaves_a_new_editor_open() {
+        let mut l = Ley {
+            editor: Some(Editor::new_wireguard()),
+            ..Ley::default()
+        };
+        let imported = network::State {
+            saved: Some("u-imported".into()),
+            ..Default::default()
+        };
+        let _ = l.update(Some(LeyPage::Vpn), LeyMsg::Net(Arc::new(imported)));
+        assert!(l.editor.is_some());
+        // its own save does close it
+        l.editor.as_mut().unwrap().sent = Some("u-new".into());
+        let own = network::State {
+            saved: Some("u-new".into()),
+            ..Default::default()
+        };
+        let _ = l.update(Some(LeyPage::Vpn), LeyMsg::Net(Arc::new(own)));
+        assert!(l.editor.is_none() && l.typing.is_none());
+    }
+
+    #[test]
+    fn only_a_web_address_is_a_login_link() {
+        assert!(login_link("https://login.tailscale.com/a/1").is_some());
+        for bad in [
+            "file:///etc/passwd",
+            "-a",
+            "http://x",
+            "https://",
+            "javascript:alert(1)",
+        ] {
+            assert!(login_link(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn hidden_characters_of_a_name_are_shown_as_marks() {
+        assert_eq!(clean("Home"), "Home");
+        assert_eq!(clean("Home\u{200b}"), "Home·");
+        assert_eq!(clean("a\u{202e}b\nc"), "a·b·c");
+        assert!(clean(&"x".repeat(500)).chars().count() <= 65);
     }
 
     #[test]
