@@ -7,6 +7,9 @@
 //! status_line = "needed"       # in a mode of Seance's own and for a question; or "always"
 //! new_tab = "same"             # it opens in the same folder; or "home"
 //! command_marks = true         # the margin marks, set up for nu
+//! suggestions = "typing"       # a list while a nu command is typed; or "asked", or "never"
+//! suggestion_details = true    # the details beside the list are open at first
+//! suggestion_enter = "chosen"  # takes a row once you moved in the list; or "run" the line always
 //! scrollback = 10000           # lines kept for each tab
 //! toast = true                 # when a command ends that ran for longer than `toast_after`
 //! toast_after = 10             # seconds
@@ -24,10 +27,14 @@
 //!
 //! A file that doesn't parse, or a key with a bad value, leaves the default and a warning. Open tabs
 //! follow the file while they are open, `one_process` aside.
+//!
+//! `suggestions = "never"` is for new tabs, which leave nushell its own menu. A tab that is already open
+//! has given that menu up, so it acts as with `"asked"` and Tab still has a list.
 
 use std::path::PathBuf;
 
 use hecate_seance::input::{Lines, Read, Settings, Write};
+use hecate_seance::suggest::{self, Enter, When};
 use hecate_seance::widget::{CursorShape, Limits, Zoom};
 
 /// The most lines kept for a tab. Their bytes have a limit of their own ([`Limits::scrollback_bytes`]).
@@ -56,6 +63,8 @@ pub struct Config {
     pub status_always: bool,
     pub same_folder: bool,
     pub command_marks: bool,
+    /// The list of suggestions while a command is typed.
+    pub suggestions: suggest::Settings,
     pub scrollback: usize,
     /// The end of a command that ran for longer than `toast_after` seconds is worth a toast.
     pub toast: bool,
@@ -79,6 +88,7 @@ impl Default for Config {
             status_always: false,
             same_folder: true,
             command_marks: true,
+            suggestions: suggest::Settings::default(),
             scrollback: 10_000,
             toast: true,
             toast_after: 10,
@@ -214,6 +224,15 @@ impl Config {
             .one("new_tab", &[("same", true), ("home", false)])
             .unwrap_or(c.same_folder);
         c.command_marks = f.yes("command_marks").unwrap_or(c.command_marks);
+        let when = [
+            ("typing", When::Typing),
+            ("asked", When::Asked),
+            ("never", When::Never),
+        ];
+        c.suggestions.when = f.one("suggestions", &when).unwrap_or(c.suggestions.when);
+        c.suggestions.details = f.yes("suggestion_details").unwrap_or(c.suggestions.details);
+        let enter = [("chosen", Enter::Chosen), ("run", Enter::Run)];
+        c.suggestions.enter = f.one("suggestion_enter", &enter).unwrap_or(c.suggestions.enter);
         c.scrollback = f
             .number("scrollback", 0, MOST_LINES)
             .map_or(c.scrollback, |n| n as usize);
@@ -306,6 +325,24 @@ mod tests {
             .collect();
         assert!(file.contains("text_size"));
         assert_eq!(Config::default().with(&file), (Config::default(), vec![]));
+    }
+
+    #[test]
+    fn the_suggestions_are_set_key_by_key() {
+        let (config, wrong) = Config::default()
+            .with("suggestions = \"asked\"\nsuggestion_details = false\nsuggestion_enter = \"run\"");
+        let expected = suggest::Settings {
+            when: When::Asked,
+            details: false,
+            enter: Enter::Run,
+        };
+        assert_eq!((config.suggestions, wrong), (expected, vec![]));
+        let (config, wrong) = config.with("suggestions = \"never\"\nsuggestion_enter = true");
+        let expected = suggest::Settings {
+            when: When::Never,
+            ..expected
+        };
+        assert_eq!((config.suggestions, wrong.len()), (expected, 1), "{wrong:?}");
     }
 
     #[test]
