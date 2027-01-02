@@ -27,8 +27,8 @@ pub mod view;
 pub mod wire;
 
 use std::ops::{Deref, Range};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::widget::plain;
 
@@ -134,13 +134,38 @@ impl Deref for Typed {
     }
 }
 
+/// When, where and how a line ran, as far as somebody knows. nushell does if its history is SQLite, and
+/// Seance does for what ran in this tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ran {
+    pub when: Option<SystemTime>,
+    pub folder: Option<Words>,
+    pub took: Option<Duration>,
+    /// The exit code.
+    pub status: Option<i32>,
+}
+
+impl Ran {
+    /// `folder` as it is drawn.
+    pub fn folder(folder: &Path) -> Words {
+        Words::new(&folder.to_string_lossy(), Suggestion::LABEL)
+    }
+}
+
+/// A line that ran before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Past {
+    pub line: String,
+    pub ran: Ran,
+}
+
 /// What the shell says once, when it starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hello {
     /// nushell's version.
     pub nushell: String,
     /// Lines that ran before, the newest last, at most [`MOST_HISTORY`].
-    pub history: Vec<String>,
+    pub history: Vec<Past>,
 }
 
 /// The line as it stands in the shell. It is told at every change of the line or the cursor.
@@ -252,6 +277,8 @@ pub struct Suggestion {
     pub space: bool,
     /// Of a command, when there was room to send it.
     pub signature: Option<Box<Signature>>,
+    /// Of a [`Kind::History`]: the last time it ran.
+    pub ran: Option<Box<Ran>>,
 }
 
 impl Suggestion {
@@ -268,6 +295,7 @@ impl Suggestion {
             replaces,
             space: false,
             signature: None,
+            ran: None,
         }
     }
 

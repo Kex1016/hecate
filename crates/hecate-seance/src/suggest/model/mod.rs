@@ -21,6 +21,7 @@ mod words;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use super::{Act, Hello, List, Listener, Place, Popover, Reply, Settings, Told};
 use state::State;
@@ -111,6 +112,11 @@ impl Model {
     /// question came up). It stays closed until the line is changed again.
     pub fn hide(&self) {
         self.with(State::hide);
+    }
+
+    /// The command that ran last is over, by the marks around its output. `status` is its exit code.
+    pub fn ended(&self, took: Duration, status: Option<i32>) {
+        self.lock().ended(took, status);
     }
 
     /// The settings changed.

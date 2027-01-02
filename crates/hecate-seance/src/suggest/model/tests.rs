@@ -3,11 +3,12 @@
 
 use std::ops::Range;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
 
 use super::*;
 use crate::suggest::{
-    Enter, Kind, Look, MOST_ROWS, Parameter, ParameterKind, PlaceKind, Signature, Source, Suggestion,
-    TELL_AGAIN, When, Words,
+    Enter, Kind, Look, MOST_ROWS, Parameter, ParameterKind, Past, PlaceKind, Ran, Signature, Source,
+    Suggestion, TELL_AGAIN, When, Words,
 };
 
 /// A tab whose shell is played by the test.
@@ -23,7 +24,7 @@ impl Tab {
         let model = Model::new(settings, move |event| heard.lock().unwrap().push(event));
         model.hello(Hello {
             nushell: "0.117.0".into(),
-            history: history.iter().map(|l| (*l).to_owned()).collect(),
+            history: history.iter().map(|l| past(l)).collect(),
         });
         Tab { model, events }
     }
@@ -103,6 +104,13 @@ impl Tab {
             _ => None,
         });
         found.collect()
+    }
+}
+
+fn past(line: &str) -> Past {
+    Past {
+        line: line.to_owned(),
+        ran: Ran::default(),
     }
 }
 
@@ -485,6 +493,48 @@ fn a_long_list_is_cut_and_says_so() {
     assert!(!tab.see().more);
     tab.answer(number, Source::Quiet, 0, 1, &[("xyz", Kind::Branch)]);
     assert_eq!((tab.rows().len(), tab.see().more), (MOST_ROWS, true));
+}
+
+#[test]
+fn an_earlier_line_says_when_where_and_how_it_ran() {
+    let tab = Tab::new(&[]);
+    let old = Ran {
+        when: Some(SystemTime::UNIX_EPOCH),
+        status: Some(3),
+        ..Ran::default()
+    };
+    let lines = ["git log -1", "git log -2"].map(|line| Past {
+        ran: old.clone(),
+        ..past(line)
+    });
+    tab.model.hello(Hello {
+        history: lines.to_vec(),
+        ..Hello::default()
+    });
+    let known = |line: &str| {
+        tab.typed("git l", 4, &["ls-files"]);
+        let list = tab.see();
+        let row = list.rows.iter().find(|r| *r.suggestion.text == *line);
+        row.unwrap().suggestion.ran.as_deref().unwrap().clone()
+    };
+    assert_eq!(known("log -1"), old);
+    // the newest time counts, and what isn't over has no end
+    let start = SystemTime::now();
+    tab.told("git log -1", 10);
+    tab.model.ran(Some("git log -1".into()));
+    let now = known("log -1");
+    assert!(now.when.unwrap() >= start);
+    assert_eq!(now.folder.as_deref(), Some("/home"));
+    assert_eq!((now.took, now.status), (None, None));
+    tab.model.ended(Duration::from_secs(2), Some(1));
+    let now = known("log -1");
+    assert_eq!((now.took, now.status), (Some(Duration::from_secs(2)), Some(1)));
+    assert_eq!(known("log -2"), old);
+    // the end of a line that isn't kept is nobody else's
+    tab.model.ran(None);
+    tab.model.ended(Duration::from_secs(9), Some(9));
+    tab.model.ended(Duration::from_secs(9), Some(9));
+    assert_eq!(known("log -1"), now);
 }
 
 // moving
