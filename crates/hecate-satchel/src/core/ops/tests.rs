@@ -547,3 +547,31 @@ fn an_unreadable_file_is_named_and_the_rest_is_copied() {
     assert!(r.is_clean(), "{r:?}");
     assert_eq!(std::fs::read(dst.join("src/b")).unwrap(), b"data");
 }
+
+#[test]
+fn folders_keep_their_extended_attributes() {
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+    for mode in [Mode::Copy, Mode::Move] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        write(&src.join("sub/f"), b"x");
+        std::fs::create_dir(&dst).unwrap();
+        for d in [&src, &src.join("sub")] {
+            if setxattr(d, "user.tag", b"red", XattrFlags::empty()).is_err() {
+                return; // this filesystem has none
+            }
+        }
+        let ctx = Ctx {
+            faults: Some(Arc::new(cross_device(Faults::new()))),
+            ..Ctx::new()
+        };
+        let r = Transfer::new(&ctx, mode, CopyOpts::default(), &mut never)
+            .into_dir(std::slice::from_ref(&src), &dst);
+        assert!(r.is_clean(), "{r:?}");
+        for d in [dst.join("src"), dst.join("src/sub")] {
+            let mut v = [0u8; 8];
+            let n = getxattr(&d, "user.tag", &mut v[..]).unwrap_or(0);
+            assert_eq!(&v[..n], b"red", "{mode:?} {}", d.display());
+        }
+    }
+}

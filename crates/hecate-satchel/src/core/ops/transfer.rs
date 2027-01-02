@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::copy::{copied_mode_of, copy_file, copy_special, copy_symlink};
+use super::copy::{Xattrs, copied_mode_of, copy_file, copy_special, copy_symlink, read_xattrs, write_xattrs};
 use super::fault::Point;
 use super::names::{keep_both_on_disk, normalize};
 use super::{CopyOpts, Ctx, Replace, is_fatal, mkdir, rename_noreplace};
@@ -462,6 +462,11 @@ impl<'a> Transfer<'a> {
                 self.made.insert((m.dev(), m.ino()));
             }
         }
+        // now, because a moved folder is gone by the end
+        let xattrs = match std::fs::File::open(src) {
+            Ok(f) if created => read_xattrs(&f),
+            _ => Xattrs::new(),
+        };
         let mark = self.report.done.len();
         let mut names: Vec<OsString> = match std::fs::read_dir(src).ctx(Op::List, src) {
             Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect(),
@@ -480,7 +485,7 @@ impl<'a> Transfer<'a> {
                 Ok(Outcome::Complete) => {}
                 Ok(Outcome::Partial) => complete = false,
                 Err(fatal) => {
-                    self.finish_dir(src, dst, s, created, false, mark, in_created);
+                    self.finish_dir(src, dst, s, &xattrs, created, false, mark, in_created);
                     return Err(fatal);
                 }
             }
@@ -496,7 +501,7 @@ impl<'a> Transfer<'a> {
                 let _ = self.fail(e);
             }
         }
-        self.finish_dir(src, dst, s, created, complete, mark, in_created);
+        self.finish_dir(src, dst, s, &xattrs, created, complete, mark, in_created);
         Ok(if complete {
             Outcome::Complete
         } else {
@@ -504,14 +509,15 @@ impl<'a> Transfer<'a> {
         })
     }
 
-    /// Gives a created folder the source's mode and times, and rewrites the report's records
-    /// for it (one record for the folder when that says it all).
+    /// Gives a created folder the source's attributes, mode and times, and rewrites the
+    /// report's records for it (one record for the folder when that says it all).
     #[allow(clippy::too_many_arguments)]
     fn finish_dir(
         &mut self,
         src: &Path,
         dst: &Path,
         s: &Entry,
+        xattrs: &Xattrs,
         created: bool,
         complete: bool,
         mark: usize,
@@ -520,6 +526,12 @@ impl<'a> Transfer<'a> {
         if created {
             // from the entry read before the walk: a moved source folder is gone by now
             use std::os::unix::fs::PermissionsExt;
+            if !xattrs.is_empty()
+                && let Ok(f) = std::fs::File::open(dst)
+            {
+                // while it is still ours to write
+                write_xattrs(&f, xattrs);
+            }
             let mode = copied_mode_of(s.mode, s.uid, self.opts.owner);
             let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode));
             if let (Some(mtime), Some(atime)) = (s.mtime, s.atime)

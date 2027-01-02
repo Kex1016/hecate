@@ -279,31 +279,45 @@ fn extents(src: &File, size: u64, sparse: bool) -> Vec<(u64, u64)> {
     out
 }
 
-/// Copies extended attributes (user, security, trusted as far as we may). Attributes the
-/// destination filesystem can't hold (vfat, some FUSE) are dropped quietly: the file itself is
-/// what matters.
-fn copy_xattrs(src: &File, out: &File) {
+/// Extended attributes: names and values.
+pub(crate) type Xattrs = Vec<(CString, Vec<u8>)>;
+
+/// The extended attributes of an open file or folder (user, security, trusted as far as we may).
+pub(crate) fn read_xattrs(src: &File) -> Xattrs {
     let mut names = vec![0u8; 4096];
     let len = loop {
         match rfs::flistxattr(src, &mut names[..]) {
             Ok(n) => break n,
             Err(Errno::RANGE) => names.resize(names.len() * 4, 0),
-            Err(_) => return,
+            Err(_) => return vec![],
         }
     };
+    let mut out = vec![];
     for name in names[..len].split(|&b| b == 0).filter(|n| !n.is_empty()) {
-        let Ok(cname) = CString::new(name) else { continue };
+        let Ok(name) = CString::new(name) else { continue };
         let mut value = vec![0u8; 256];
         let n = loop {
-            match rfs::fgetxattr(src, cname.as_c_str(), &mut value[..]) {
+            match rfs::fgetxattr(src, name.as_c_str(), &mut value[..]) {
                 Ok(n) => break Some(n),
                 Err(Errno::RANGE) => value.resize(value.len() * 4, 0),
                 Err(_) => break None,
             }
         };
         if let Some(n) = n {
-            let _ = rfs::fsetxattr(out, cname.as_c_str(), &value[..n], rfs::XattrFlags::empty());
+            value.truncate(n);
+            out.push((name, value));
         }
+    }
+    out
+}
+
+/// Sets them. Those the destination filesystem can't hold (vfat, some FUSE) are dropped
+/// quietly: the file itself is what matters.
+pub(crate) fn write_xattrs(out: &File, xattrs: &Xattrs) {
+    for (name, value) in xattrs {
+        let _ = rfs::fsetxattr(out, name.as_c_str(), value, rfs::XattrFlags::empty());
+    }
+}
 
 /// A mode or time the destination doesn't keep (a phone, a network share, a drive mounted for
 /// another user) is dropped like an attribute it can't hold; anything else is an error.
@@ -411,7 +425,7 @@ pub fn copy_file(ctx: &Ctx, src: &Path, dst: &Path, opts: &CopyOpts, replace: Re
     }
 
     ctx.fault(Point::Attrs, dst)?;
-    copy_xattrs(&input, &out);
+    write_xattrs(&out, &read_xattrs(&input));
     if opts.owner && (out_meta.uid(), out_meta.gid()) != (meta.uid(), meta.gid()) {
         let _ = rfs::fchown(
             &out,
