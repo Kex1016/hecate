@@ -485,8 +485,16 @@ impl<'a> Transfer<'a> {
             _ => Xattrs::new(),
         };
         let mark = self.report.done.len();
+        let mut complete = true;
         let mut names: Vec<OsString> = match std::fs::read_dir(src).ctx(Op::List, src) {
-            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect(),
+            Ok(rd) => {
+                let (names, failed): (Vec<_>, Vec<_>) = rd.partition(|e| e.is_ok());
+                for e in failed.into_iter().filter_map(|e| e.err()) {
+                    complete = false;
+                    self.report.failed.push(Error::io(Op::List, src, e));
+                }
+                names.into_iter().flatten().map(|e| e.file_name()).collect()
+            }
             Err(e) => {
                 if created {
                     let _ = std::fs::remove_dir(dst);
@@ -495,7 +503,6 @@ impl<'a> Transfer<'a> {
             }
         };
         names.sort();
-        let mut complete = true;
         let child_created = in_created || (created && self.mode == Mode::Copy);
         for name in names {
             match self.item(&src.join(&name), &dst.join(&name), child_created) {
