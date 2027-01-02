@@ -255,6 +255,9 @@ struct Run<'a> {
     ahead: Vec<(Vec<Change>, Allowed)>,
     /// What the last password was for.
     now: Allowed,
+    /// How many of the task's things are done, and whether something of the next one is.
+    done: usize,
+    begun: bool,
 }
 
 /// Puts together what one prompt can say together.
@@ -439,6 +442,7 @@ impl<'a> Run<'a> {
                 ) {
                     return self.fail(err(e, &dst));
                 }
+                self.begun = true;
                 if let Ok(m) = dst.symlink_metadata() {
                     self.made.insert((m.dev(), m.ino()));
                 }
@@ -484,6 +488,7 @@ impl<'a> Run<'a> {
             .copy(b(dir), n(&name), Fd::from(file.as_fd()), replace)
         {
             Ok(bytes) => {
+                self.begun = true;
                 self.task.progress().add_bytes(bytes);
                 self.task.progress().add_file();
                 if let Some(copied) = &mut self.copied {
@@ -544,6 +549,102 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Does one of the task's things, and counts it when nothing of it failed or was skipped.
+    fn each(&mut self, one: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
+        let before = self.failed.len() + self.skipped;
+        self.begun = false;
+        one(self)?;
+        self.done += usize::from(self.failed.len() + self.skipped == before);
+        self.begun = false;
+        Ok(())
+    }
+
+    /// What ended the task early, after what was done until then. A later password may be refused
+    /// when the first one's changes are long made.
+    fn halfway(&self, op: &AdminOp, why: Error) -> Error {
+        let (all, done) = match op {
+            AdminOp::Copy { sources, .. } => (sources.len(), "copied"),
+            AdminOp::Move { sources, .. } => (sources.len(), "moved"),
+            AdminOp::Delete { paths } => (paths.len(), "deleted"),
+            AdminOp::Chmod { paths, .. } | AdminOp::Chown { paths, .. } => (paths.len(), "changed"),
+            AdminOp::Mkdir { .. } | AdminOp::CreateFile { .. } | AdminOp::Rename { .. } => return why,
+        };
+        if why.is_cancelled() || (self.done == 0 && !self.begun) {
+            return why;
+        }
+        let part = if self.begun { " and one in part" } else { "" };
+        Error::Other(format!(
+            "{} of {all} {done}{part}, then it stopped: {why}",
+            self.done
+        ))
+    }
+
+    /// Moves `s` into `dest`: by its name on one disk, or copied and then taken away.
+    fn move_one(&mut self, s: &Path, dest: &Path) -> Result<(), Error> {
+        self.task.ctx.checkpoint()?;
+        let Some(name) = s.file_name() else { return Ok(()) };
+        let (sdir, sname) = split(s)?;
+        let to = dest.join(name);
+        if same(s, &to) {
+            // onto itself: nothing to do
+            self.task.progress().add_file();
+            return Ok(());
+        }
+        if lands_inside(s, &to) {
+            self.fail((Error::unsupported(s, INSIDE_ITSELF), false))?;
+            return Ok(());
+        }
+        if to.symlink_metadata().is_err() {
+            match self
+                .helper(Change::Rename {
+                    from: sdir.join(&sname),
+                    to: to.clone(),
+                })?
+                .rename(b(&sdir), n(&sname), b(dest), n(name), false)
+            {
+                Ok(()) => {
+                    self.task.progress().add_file();
+                    return Ok(());
+                }
+                Err(e) if kind(&e) == Kind::CrossDevice => {}
+                Err(e) => {
+                    self.fail(err(e, &to))?;
+                    return Ok(());
+                }
+            }
+        }
+        // across disks, or the name is taken: copy (asking), then take the source
+        let before = self.failed.len() + self.skipped;
+        self.copied = Some(HashMap::new());
+        self.copy(s, dest, name)?;
+        if self.failed.len() + self.skipped == before {
+            if let Err(e) = self.all_copied(s) {
+                self.fail((e, false))?;
+                return Ok(());
+            }
+            self.task.ctx.checkpoint()?;
+            let gone = if writable(&sdir) {
+                if s.is_dir() && !s.is_symlink() {
+                    std::fs::remove_dir_all(s)
+                } else {
+                    std::fs::remove_file(s)
+                }
+                .map_err(|e| (Error::io(hecate_satchel::core::vfs::Op::Remove, s, e), false))
+            } else {
+                self.helper(Change::Delete {
+                    at: sdir.join(&sname),
+                })?
+                .remove(b(&sdir), n(&sname))
+                .map(|_| ())
+                .map_err(|e| err(e, s))
+            };
+            if let Err(e) = gone {
+                self.fail(e)?;
+            }
+        }
+        Ok(())
+    }
+
     fn run(&mut self, op: &AdminOp) -> Result<(), Error> {
         match op {
             AdminOp::Copy { sources, dest } => {
@@ -557,7 +658,7 @@ impl<'a> Run<'a> {
                         self.fail((Error::unsupported(s, INSIDE_ITSELF), false))?;
                         continue;
                     }
-                    self.copy(s, &dest, name)?;
+                    self.each(|r| r.copy(s, &dest, name))?;
                 }
             }
             AdminOp::Move { sources, dest } => {
@@ -566,67 +667,7 @@ impl<'a> Run<'a> {
                     .map_err(|e| Error::io(hecate_satchel::core::vfs::Op::Stat, dest, e))?;
                 self.measure(sources);
                 for s in sources {
-                    self.task.ctx.checkpoint()?;
-                    let Some(name) = s.file_name() else { continue };
-                    let (sdir, sname) = split(s)?;
-                    let to = dest.join(name);
-                    if same(s, &to) {
-                        // onto itself: nothing to do
-                        self.task.progress().add_file();
-                        continue;
-                    }
-                    if lands_inside(s, &to) {
-                        self.fail((Error::unsupported(s, INSIDE_ITSELF), false))?;
-                        continue;
-                    }
-                    if to.symlink_metadata().is_err() {
-                        match self
-                            .helper(Change::Rename {
-                                from: sdir.join(&sname),
-                                to: to.clone(),
-                            })?
-                            .rename(b(&sdir), n(&sname), b(&dest), n(name), false)
-                        {
-                            Ok(()) => {
-                                self.task.progress().add_file();
-                                continue;
-                            }
-                            Err(e) if kind(&e) == Kind::CrossDevice => {}
-                            Err(e) => {
-                                self.fail(err(e, &to))?;
-                                continue;
-                            }
-                        }
-                    }
-                    // across disks, or the name is taken: copy (asking), then take the source
-                    let before = self.failed.len() + self.skipped;
-                    self.copied = Some(HashMap::new());
-                    self.copy(s, &dest, name)?;
-                    if self.failed.len() + self.skipped == before {
-                        if let Err(e) = self.all_copied(s) {
-                            self.fail((e, false))?;
-                            continue;
-                        }
-                        self.task.ctx.checkpoint()?;
-                        let gone = if writable(&sdir) {
-                            if s.is_dir() && !s.is_symlink() {
-                                std::fs::remove_dir_all(s)
-                            } else {
-                                std::fs::remove_file(s)
-                            }
-                            .map_err(|e| (Error::io(hecate_satchel::core::vfs::Op::Remove, s, e), false))
-                        } else {
-                            self.helper(Change::Delete {
-                                at: sdir.join(&sname),
-                            })?
-                            .remove(b(&sdir), n(&sname))
-                            .map(|_| ())
-                            .map_err(|e| err(e, s))
-                        };
-                        if let Err(e) = gone {
-                            self.fail(e)?;
-                        }
-                    }
+                    self.each(|r| r.move_one(s, &dest))?;
                 }
             }
             AdminOp::Mkdir { path } => {
@@ -675,40 +716,48 @@ impl<'a> Run<'a> {
                     .files_total
                     .store(paths.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 for p in paths {
-                    self.remove(p)?;
+                    self.each(|r| r.remove(p))?;
                 }
             }
             AdminOp::Chmod { paths, spec } => {
                 for p in paths {
-                    self.task.ctx.checkpoint()?;
-                    let Ok(m) = p.symlink_metadata() else { continue };
-                    let (dir, name) = split(p)?;
-                    let mode = spec.apply(m.mode(), m.is_dir());
-                    if let Err(e) = self
-                        .helper(Change::Chmod {
-                            at: dir.join(&name),
-                            mode,
-                        })?
-                        .chmod(b(&dir), n(&name), mode)
-                    {
-                        self.fail(err(e, p))?;
-                    }
+                    self.each(|r| {
+                        r.task.ctx.checkpoint()?;
+                        let Ok(m) = p.symlink_metadata() else {
+                            return Ok(());
+                        };
+                        let (dir, name) = split(p)?;
+                        let mode = spec.apply(m.mode(), m.is_dir());
+                        if let Err(e) = r
+                            .helper(Change::Chmod {
+                                at: dir.join(&name),
+                                mode,
+                            })?
+                            .chmod(b(&dir), n(&name), mode)
+                        {
+                            r.fail(err(e, p))?;
+                        }
+                        Ok(())
+                    })?;
                 }
             }
             AdminOp::Chown { paths, uid, gid } => {
                 for p in paths {
-                    self.task.ctx.checkpoint()?;
-                    let (dir, name) = split(p)?;
-                    if let Err(e) = self
-                        .helper(Change::Chown {
-                            at: dir.join(&name),
-                            uid: uid.unwrap_or(KEEP),
-                            gid: gid.unwrap_or(KEEP),
-                        })?
-                        .chown(b(&dir), n(&name), uid.unwrap_or(KEEP), gid.unwrap_or(KEEP))
-                    {
-                        self.fail(err(e, p))?;
-                    }
+                    self.each(|r| {
+                        r.task.ctx.checkpoint()?;
+                        let (dir, name) = split(p)?;
+                        if let Err(e) = r
+                            .helper(Change::Chown {
+                                at: dir.join(&name),
+                                uid: uid.unwrap_or(KEEP),
+                                gid: gid.unwrap_or(KEEP),
+                            })?
+                            .chown(b(&dir), n(&name), uid.unwrap_or(KEEP), gid.unwrap_or(KEEP))
+                        {
+                            r.fail(err(e, p))?;
+                        }
+                        Ok(())
+                    })?;
                 }
             }
         }
@@ -778,13 +827,16 @@ impl CustomJob for AdminJob {
                 .map(|p| (p.to_vec(), Allowed::new(p)))
                 .collect(),
             now: Allowed::default(),
+            done: 0,
+            begun: false,
         };
         let end = r.run(&self.op);
+        let fatal = end.err().map(|e| r.halfway(&self.op, e));
         Outcome {
             // root's changes are not undoable
             record: None,
             failed: r.failed,
-            fatal: end.err(),
+            fatal,
             skipped: r.skipped,
         }
     }
@@ -859,9 +911,31 @@ mod tests {
         op: AdminOp,
         answer: impl Fn(&Conflict) -> Choice + Send + Sync + 'static,
     ) -> Option<(Ran, Vec<String>)> {
+        run_rigged(op, answer, |_| {})
+    }
+
+    /// Says no to prompt number `n` and every later one.
+    fn refuse_from(rig: &hecate_satchel_helper::testing::Rig, n: usize) {
+        let (deny, mut asked) = (rig.deny.clone(), 0);
+        *rig.during.lock().unwrap() = Some(Box::new(move || {
+            asked += 1;
+            if asked >= n {
+                let all = hecate_satchel_helper::names::ACTIONS.map(String::from);
+                deny.lock().unwrap().extend(all);
+            }
+        }));
+    }
+
+    /// The same, on a bus that `rigged` changed first.
+    fn run_rigged(
+        op: AdminOp,
+        answer: impl Fn(&Conflict) -> Choice + Send + Sync + 'static,
+        rigged: impl FnOnce(&hecate_satchel_helper::testing::Rig),
+    ) -> Option<(Ran, Vec<String>)> {
         use hecate_satchel::core::tasks::{Scheduler, TaskEvent};
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let rig = zbus::block_on(hecate_satchel_helper::testing::rig())?;
+        rigged(&rig);
         // SAFETY: only these tests read the system bus address, and they run one at a time
         unsafe { std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &rig.bus.address) };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1086,12 +1160,126 @@ mod tests {
             return;
         };
         assert_eq!((failed, fatal), (vec![], None));
-        assert!((2..=5).contains(&said.len()), "{said:#?}");
+        assert!((2..=3).contains(&said.len()), "{said:#?}");
         for n in &names {
             let named = said.iter().filter(|s| s.contains(&format!("“{n}”"))).count();
             assert_eq!(named, 1, "{n}: {said:#?}");
             assert!(to.join(n).exists());
         }
+    }
+
+    /// The second password is refused: what the first was for is done, and the task says so.
+    #[test]
+    fn a_task_refused_halfway_says_what_was_done() {
+        let (_t, base) = base();
+        let names: Vec<_> = (0..40).map(|n| format!("{n}-{}", "n".repeat(90))).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let to = base.join("to");
+        for what in ["copied", "moved", "deleted", "changed"] {
+            let sources = files(&base.join(what), &names);
+            let _ = std::fs::remove_dir_all(&to);
+            std::fs::create_dir(&to).unwrap();
+            let op = match what {
+                "copied" => AdminOp::Copy {
+                    sources: sources.clone(),
+                    dest: to.clone(),
+                },
+                "moved" => AdminOp::Move {
+                    sources: sources.clone(),
+                    dest: to.clone(),
+                },
+                "deleted" => AdminOp::Delete {
+                    paths: sources.clone(),
+                },
+                _ => AdminOp::Chmod {
+                    paths: sources.clone(),
+                    spec: ModeSpec::Set(0o600),
+                },
+            };
+            let Some(((_, failed, fatal), said)) =
+                run_rigged(op, |_| panic!("no question expected"), |rig| refuse_from(rig, 2))
+            else {
+                return;
+            };
+            assert_eq!((said.len(), failed), (2, vec![]), "{what}");
+            let done = match what {
+                "copied" | "moved" => tree(&to).len(),
+                "deleted" => 40 - tree(&base.join(what)).len(),
+                _ => {
+                    let set = |p: &&PathBuf| p.metadata().unwrap().mode() & 0o777 == 0o600;
+                    sources.iter().filter(set).count()
+                }
+            };
+            assert!((1..40).contains(&done), "{what}: {done}");
+            assert_eq!(
+                fatal.unwrap(),
+                format!("{done} of 40 {what}, then it stopped: not allowed: the password wasn't given")
+            );
+        }
+        // refused at once: nothing was done, and nothing else is said
+        let paths = files(&base.join("x"), &["a", "b"]);
+        let ((_, _, fatal), _) = run_rigged(
+            AdminOp::Delete { paths },
+            |_| Choice::Skip,
+            |rig| refuse_from(rig, 1),
+        )
+        .unwrap();
+        assert_eq!(fatal.unwrap(), "not allowed: the password wasn't given");
+    }
+
+    /// Two folders, picked in turns: each is one prompt.
+    #[test]
+    fn a_long_task_asks_by_folder() {
+        let (_t, base) = base();
+        let names: Vec<_> = (0..20).map(|n| format!("{n}-{}", "n".repeat(40))).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let [a, b] = ["a", "b"].map(|d| files(&base.join(format!("{d}-{}", "d".repeat(90))), &names));
+        let paths = a.into_iter().zip(b).flat_map(|(a, b)| [a, b]).collect();
+        let Some(((_, failed, fatal), said)) = run_asking(AdminOp::Delete { paths }, |_| Choice::Skip) else {
+            return;
+        };
+        assert_eq!((failed, fatal), (vec![], None));
+        assert_eq!(said.len(), 2, "{said:#?}");
+    }
+
+    /// Cancelled when all is copied and nothing is taken away yet.
+    #[test]
+    fn a_move_cancelled_before_it_takes_the_source_away_keeps_it() {
+        use hecate_satchel::core::tasks::{Scheduler, TaskEvent};
+        let (_t, base) = base();
+        let (from, to) = (base.join("from/d"), base.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(to.join("d")).unwrap();
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(rig) = zbus::block_on(hecate_satchel_helper::testing::rig()) else {
+            return;
+        };
+        // SAFETY: as in `run_rigged`
+        unsafe { std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &rig.bus.address) };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::OnceLock::<std::sync::Arc<Scheduler>>::new());
+        let all = cancel.clone();
+        let sched = std::sync::Arc::new(Scheduler::new(1, move |ev| match ev {
+            TaskEvent::Finished(f) => {
+                let _ = tx.send(*f);
+            }
+            // an empty folder onto an empty one: after this question only the removal is left
+            TaskEvent::Ask { reply, .. } => {
+                all.wait().cancel_all();
+                reply.send(Resolution {
+                    choice: Choice::Merge,
+                    apply_to_rest: false,
+                });
+            }
+            _ => {}
+        }));
+        let _ = cancel.set(sched.clone());
+        sched.submit(Job::Custom(Box::new(AdminJob {
+            op: moving(from.clone(), to),
+        })));
+        let f = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert!(matches!(f.fatal, Some(Error::Cancelled)), "{:?}", f.fatal);
+        assert!(from.exists());
     }
 
     /// Two sources of one name: the second meets the first.
