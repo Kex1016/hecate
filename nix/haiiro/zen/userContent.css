@@ -21,8 +21,8 @@
     --color-highlight-low: #21202e;
     --color-highlight-med: #403d52;
     --color-highlight-high: #524f67;
-    --font-mono: "IBM VGA 8x16", Unifont, "Unifont Upper", monospace;
-    --font-display: "Jacquard 24", "IBM VGA 8x16", Unifont, serif;
+    --font-mono: "Cantrip", Unifont, "Unifont Upper", monospace;
+    --font-display: "Jacquard 24", "Cantrip", Unifont, serif;
     --space-1: 4px;
     --space-2: 8px;
     --space-4: 16px;
@@ -141,7 +141,7 @@
     font-size: 32px !important;
   }
 
-  /* The bold face is the double width one, so only real emphasis gets it */
+  /* Only real emphasis gets the bold cut */
   b,
   strong {
     font-weight: 700 !important;
@@ -190,7 +190,7 @@
   --color-highlight-low: #21202e;
   --color-highlight-med: #403d52;
   --color-highlight-high: #524f67;
-  --font-mono: "IBM VGA 8x16", Unifont, "Unifont Upper", monospace;
+  --font-mono: "Cantrip", Unifont, "Unifont Upper", monospace;
 
   --theme-body-background: var(--color-base) !important;
   --theme-body-color: var(--color-text) !important;

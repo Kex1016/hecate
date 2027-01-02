@@ -474,6 +474,9 @@ in
             }/' ${./haiiro/kdeglobals} > "$kdeglobals"
             chmod u+w "$kdeglobals"
           fi
+          # A kdeglobals seeded before Cantrip still names the old face: switched once.
+          ${builtins.readFile ./haiiro/cantrip-switch.sh}
+          cantrip_kdeglobals "${config.xdg.stateHome}/hecate/cantrip-kdeglobals" "$kdeglobals"
         '';
       })
 
@@ -481,7 +484,7 @@ in
         let
           dconf = lib.getExe pkgs.dconf;
           dbusRun = "${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon";
-          font = "IBM VGA 8x16 12";
+          font = "Cantrip 12";
           # Set once while unset, so a choice made in the shell's settings later stays.
           gsettings = {
             "/org/gnome/desktop/interface/gtk-theme" = "'adw-gtk3-dark'";
@@ -538,6 +541,12 @@ in
                 fi
               '') gsettings
             )
+            + ''
+              ${builtins.readFile ./haiiro/cantrip-switch.sh}
+              dconf_read() { ${dconf} read "$1"; }
+              cantrip_dconf "${config.xdg.stateHome}/hecate/cantrip-dconf" \
+                /org/gnome/desktop/interface/{font-name,document-font-name,monospace-font-name}
+            ''
           );
         }
       ))

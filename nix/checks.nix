@@ -26,6 +26,23 @@
 
   fmt = craneLib.cargoFmt { inherit (common) src; };
 
+  # The committed Cantrip files are what the drawings in resources/fonts/haiiro/src build.
+  cantrip =
+    runCommand "cantrip-check"
+      {
+        nativeBuildInputs = [
+          (python3.withPackages (ps: [
+            ps.fonttools
+            ps.brotli
+          ]))
+        ];
+      }
+      ''
+        export PYTHONDONTWRITEBYTECODE=1
+        python3 ${../resources/fonts/haiiro}/src/check.py
+        touch $out
+      '';
+
   test = craneLib.cargoTest (
     common.workspaceArgs
     // {

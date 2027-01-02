@@ -17,7 +17,7 @@ event-stream connection. Nothing parses `hecate msg -j` output.
   The lock is ext-session-lock, through the same crate: the shell asks for the lock and gets a
   lock surface on every output, including outputs plugged in while locked.
 - **Look.** Everything is drawn with the haiiro kit ([`crates/haiiro-iced`](../crates/haiiro-iced/README.md)).
-  The colours are fixed (Rosé Pine tokens), the faces are IBM VGA, Jacquard and Unifont from
+  The colours are fixed (Rosé Pine tokens), the faces are Cantrip, Jacquard and Unifont from
   `haiiro-fonts`, and the background is the blob layer unless a wallpaper is set.
 - **Idle.** A panel that is closed draws nothing. The kit's gallery pages draw zero frames
   while idle, which the harness checks.

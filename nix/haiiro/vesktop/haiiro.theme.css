@@ -1,24 +1,9 @@
 /**
  * @name haiiro
  * @author Kex1016
- * @description haiiro for Vesktop: Rosé Pine, IBM VGA 8x16, square corners, no easing.
+ * @description haiiro for Vesktop: Rosé Pine, Cantrip, square corners, no easing.
  * @version 0.2.0
  */
-
-/* The VGA faces, named by file. On CakeOS fontconfig answers every weight of "IBM VGA 8x16" with
-   the regular face (terminals need that); local() still reaches the double width 2x cut that
-   the design system uses as bold. */
-@font-face {
-  font-family: "haiiro VGA";
-  font-weight: 400;
-  src: local("IBM VGA 8x16"), local("IBMVGA8x16-Regular");
-}
-
-@font-face {
-  font-family: "haiiro VGA";
-  font-weight: 700;
-  src: local("IBM VGA 8x16 Bold"), local("IBMVGA8x16-Bold");
-}
 
 /* haiiro tokens, from the design system's tokens.json. Prefixed because Discord owns --space-*, --color-* and --radius-*. */
 :root {
@@ -42,8 +27,8 @@
   --haiiro-ink-track: rgba(224, 222, 244, 0.14);
   --haiiro-veil-heavy: rgba(25, 23, 36, 0.55);
 
-  --haiiro-font-mono: "haiiro VGA", "IBM VGA 8x16", Unifont, "Unifont Upper", ui-monospace, monospace;
-  --haiiro-font-display: "Jacquard 24", "haiiro VGA", "IBM VGA 8x16", Unifont, "Unifont Upper", serif;
+  --haiiro-font-mono: "Cantrip", Unifont, "Unifont Upper", ui-monospace, monospace;
+  --haiiro-font-display: "Jacquard 24", "Cantrip", Unifont, "Unifont Upper", serif;
 
   --haiiro-space-1: 4px;
   --haiiro-space-2: 8px;
@@ -716,7 +701,7 @@
 }
 
 /* Type: weight 400 everywhere, emphasis is colour. Message markdown bold is the one exception
-   and takes the double width 2x face. Never let Chromium fake a bold. */
+   and takes the bold cut. Never let Chromium fake a bold or an italic. */
 html, body {
   font-synthesis: none;
 }
