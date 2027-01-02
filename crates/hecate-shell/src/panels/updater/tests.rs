@@ -135,17 +135,59 @@ fn a_wrong_password_sends_you_back_to_the_prompt() {
     let mut u = updater();
     u.open = true;
     u.applying = true;
-    u.log.push("Sorry, try again.".into());
     assert_eq!(u.page(), Page::Progress);
-    let _ = u.exited(1);
+    let _ = u.handle(Message::Refused(1, vec!["Sorry, try again.".into()]), &ctx());
     assert_eq!((u.outcome, u.page()), (Outcome::WrongPassword, Page::Password));
+    assert!(!u.applying);
+    // anything else that kept it from starting says so
+    let mut busy = updater();
+    busy.applying = true;
+    let why = vec!["!!! an update is running already".into()];
+    let _ = busy.handle(Message::Refused(75, why), &ctx());
+    assert_eq!(busy.outcome, Outcome::Failed);
+    assert_eq!(busy.result_line, "an update is running already");
+}
+
+/// Once it runs, the password was right, whatever a build prints.
+#[test]
+fn a_failed_build_is_not_a_wrong_password() {
+    let mut u = updater();
+    u.open = true;
+    u.applying = true;
+    let said = vec![
+        "connection reset, will try again".into(),
+        "!!! the build broke".into(),
+    ];
+    let _ = u.handle(Message::Lines(said), &ctx());
+    let _ = u.handle(Message::Exit(1), &ctx());
+    assert_eq!((u.outcome, u.page()), (Outcome::Failed, Page::Progress));
+    assert_eq!(u.result_line, "the build broke");
+}
+
+/// The shell that comes up during an update shows it, and how it ended.
+#[test]
+fn a_new_shell_takes_the_running_update_over() {
+    let mut u = updater();
+    let looks = u.event(&Event::Enabled(true), &ctx());
+    assert_eq!(looks.units(), 1, "it looks for one as it starts");
+    let _ = u.handle(Message::Left(None), &ctx());
+    assert!(!u.applying);
+    let run = Run::new(Mode::Switch);
+    let _ = u.handle(Message::Left(Some(run.clone())), &ctx());
+    assert!(u.applying && u.busy() && u.apply_mode == Mode::Switch);
+    let _ = u.handle(Message::Lines(vec!["==> Rebuilding the system".into()]), &ctx());
+    assert_eq!(u.result_line, "Rebuilding the system");
+    let _ = u.exited(0);
+    assert_eq!(u.result_line, "CakeOS is up to date");
+    let _ = u.set_open(true);
+    assert_eq!(u.page(), Page::Progress, "the end is shown at the next opening");
 }
 
 #[test]
 fn a_failure_names_what_went_wrong() {
     let mut u = updater();
     u.applying = true;
-    u.log.push("!!! the build broke".into());
+    u.log.push("!!! the build broke");
     let _ = u.exited(1);
     assert_eq!(u.outcome, Outcome::Failed);
     assert_eq!(u.result_line, "the build broke");
@@ -724,4 +766,13 @@ fn a_remote_that_did_not_answer_is_named() {
         logic::silent_note(&names(&["a", "b", "c"])).unwrap(),
         "couldn't ask a, b and c: what waits there isn't listed"
     );
+}
+
+/// fwupd passes on what the device and its vendor wrote.
+#[test]
+fn what_fwupd_says_is_made_safe_to_draw() {
+    let mut job = FwJob::new(device());
+    job.line("the drive said \u{202e}no\u{200b}".into());
+    job.exit(1);
+    assert_eq!(job.result, Some(Err("the drive said no".into())));
 }

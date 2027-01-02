@@ -16,6 +16,9 @@ in
   # The lock screen is the wallpaper layer (with the clock) showing through the transparent lock
   # surface.
   (rule "background" { show_when_locked = true; })
+  # The administrator's password goes to the dialog alone. The launcher and the other panels
+  # keep the input method.
+  (rule "polkit" { no_input_method = true; })
   # The share picker previews live screens and the region picker is up while one is chosen:
   # neither belongs in the picture.
   (rule "share" { no_capture = true; })

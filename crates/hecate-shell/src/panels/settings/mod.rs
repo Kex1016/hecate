@@ -91,6 +91,12 @@ fn scroll_page(y: f32) -> Task<Message> {
 }
 pub const RAIL_SCROLL: &str = "settings-rail";
 
+/// What [`Settings::stroke`] says of a key that no keyboard sent.
+const NO_STROKE: (keyboard::key::Physical, bool) = (
+    keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+    false,
+);
+
 /// Where the keys go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Zone {
@@ -150,7 +156,7 @@ pub enum Message {
     OpenPanel(&'static str),
     /// A page of the settings, from a tile.
     Open(&'static str),
-    FlipTodo(usize),
+    FlipTodo(usize, home::TodoItem),
     Tick,
     /// The home's weather, fetched as the widgets fetch theirs.
     Weather(Option<crate::panels::widgets::sources::Weather>),
@@ -208,6 +214,9 @@ pub struct Settings {
     pub cal_status: BTreeMap<String, Value>,
     pub form: Option<Form>,
     pub info: about::SystemInfo,
+    /// The facts, and CakeOS's update check, are being asked for.
+    info_out: bool,
+    cakeos_out: bool,
     pub cakeos: Option<Value>,
     pub cakeos_installed: bool,
     pub race: String,
@@ -227,6 +236,8 @@ pub struct Settings {
     pub ley: network::Ley,
     /// The keys that are down, for D twice.
     held: Held,
+    /// The key being handled and whether it was held already. A pad's or a test's is unidentified.
+    stroke: (keyboard::key::Physical, bool),
     /// `y` and Enter on rows only the Nix config can change.
     pub options: source::Options,
     /// Settings › displays.
@@ -267,6 +278,31 @@ fn say_unsaved(why: String) -> Task<Message> {
     .discard()
 }
 
+/// Puts the profile in the widgets' state, and leaves the rest of it as it is.
+fn write_profile(path: &std::path::Path, race: &str, klass: &str) -> Result<(), String> {
+    let words = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let mut st: serde_json::Map<String, Value> = match std::fs::read(path) {
+        Ok(text) => serde_json::from_slice(&text).map_err(|e| words(&e))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(words(&e)),
+    };
+    st.insert("profile".into(), json!({ "race": race, "klass": klass }));
+    let text = serde_json::to_string_pretty(&st).map_err(|e| words(&e))?;
+    crate::config::replace(path, text.as_bytes()).map_err(|e| words(&e))
+}
+
+/// Whether two values say the same: a row writes 80 where the config reads 80.0.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x == y || x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
 impl Settings {
     pub fn new(config: Arc<Config>) -> Settings {
         let cfg = serde_json::to_value(&*config).unwrap_or(Value::Null);
@@ -293,6 +329,8 @@ impl Settings {
             cal_status: BTreeMap::new(),
             form: None,
             info: about::SystemInfo::default(),
+            info_out: false,
+            cakeos_out: false,
             cakeos: None,
             cakeos_installed: false,
             race: "human".into(),
@@ -307,6 +345,7 @@ impl Settings {
             clients: shortcuts::Clients::default(),
             ley: network::Ley::default(),
             held: Held::default(),
+            stroke: NO_STROKE,
             options: source::Options::default(),
             orrery: orrery::Orrery::default(),
             slots: Slots::default(),
@@ -330,7 +369,8 @@ impl Settings {
             self.cfg_arc = ctx.config.clone();
             self.cfg = serde_json::to_value(&*self.cfg_arc).unwrap_or(Value::Null);
             let cfg = &self.cfg;
-            self.shadow.retain(|k, v| hecate::lookup(cfg, k) != Some(&*v));
+            self.shadow
+                .retain(|k, v| !hecate::lookup(cfg, k).is_some_and(|now| same(now, v)));
         }
         self.outputs = ctx.outputs.iter().cloned().collect();
         self.is_hecate = crate::ipc::compositor::socket().is_some();
@@ -340,8 +380,8 @@ impl Settings {
     /// Writes one key of the config file. The row shows the value only once the file took it;
     /// else it stays as it was and a notification says why.
     fn write_cfg(&mut self, key: &str, value: Value) {
-        let written =
-            crate::config::Store::load(&self.config_path).and_then(|mut store| store.set(key, value.clone()));
+        let written = crate::config::Store::load(&self.config_path)
+            .and_then(|mut store| store.set_exact(key, value.clone()));
         match written {
             Ok(()) => {
                 self.shadow.insert(key.to_owned(), value);
@@ -408,21 +448,13 @@ impl Settings {
 
     /// `DesktopWidgets.setProfile`, into the file the widgets keep their state in.
     fn save_profile(&mut self, race: &str, klass: &str) {
-        let path = Self::widgets_state_path();
-        let mut st: Value = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_else(|| json!({}));
-        if !st.is_object() {
-            st = json!({});
+        match write_profile(&Self::widgets_state_path(), race, klass) {
+            Ok(()) => {
+                self.race = race.to_owned();
+                self.klass = klass.to_owned();
+            }
+            Err(e) => self.pending.push(say_unsaved(e)),
         }
-        st["profile"] = json!({ "race": race, "klass": klass });
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&path, serde_json::to_string_pretty(&st).unwrap_or_default());
-        self.race = race.to_owned();
-        self.klass = klass.to_owned();
     }
 
     // ── what is open ─────────────────────────────────────────────────────────────────
@@ -552,7 +584,10 @@ impl Settings {
         }
     }
 
-    fn fetch_info(&self) -> Task<Message> {
+    fn fetch_info(&mut self) -> Task<Message> {
+        if std::mem::replace(&mut self.info_out, true) {
+            return Task::none();
+        }
         Task::perform(
             async {
                 crate::services::hub::runtime()
@@ -564,7 +599,10 @@ impl Settings {
         )
     }
 
-    fn fetch_cakeos(&self) -> Task<Message> {
+    fn fetch_cakeos(&mut self) -> Task<Message> {
+        if std::mem::replace(&mut self.cakeos_out, true) {
+            return Task::none();
+        }
         Task::perform(
             async {
                 crate::services::hub::runtime()
@@ -720,6 +758,11 @@ impl Settings {
         {
             self.slot_hidden(was, ctx);
         }
+        // what waits for a press ends with its page, however the page was left
+        self.pad_holders();
+        if !(self.open && !self.home && self.zone == Zone::Page && self.page == "shortcuts") {
+            self.clients.listen = None;
+        }
         let pins = self.open && !self.home && self.page == "bar";
         let task = self.pins.sync(ctx, pins).map(Message::Pins);
         self.pending.push(task);
@@ -768,6 +811,8 @@ impl Settings {
                 tasks.push(self.ley.pad_cmd(page, cmd).map(Message::Ley));
                 continue;
             }
+            self.stroke = NO_STROKE;
+            self.options.held = false;
             let key = match cmd {
                 Cmd::Move(Dir::Up) => Named::ArrowUp,
                 Cmd::Move(Dir::Down) => Named::ArrowDown,
@@ -996,6 +1041,9 @@ impl Settings {
     }
 
     fn with_pending(&mut self, task: Task<Message>) -> Task<Message> {
+        if let Some(why) = self.hecate.unsaved.take() {
+            self.pending.push(say_unsaved(why));
+        }
         if self.pending.is_empty() {
             return task;
         }
@@ -1338,12 +1386,24 @@ impl Settings {
                 }
             }
         }
-        calendars::save(&self.accounts);
+        let _ = self.save_accounts();
+    }
+
+    /// Writes the accounts. Where that fails they are what the file says again, and the person is
+    /// told.
+    fn save_accounts(&mut self) -> Result<(), String> {
+        calendars::save(&self.accounts).inspect_err(|e| {
+            tracing::warn!("calendars: {e}");
+            self.accounts = calendars::load();
+            self.pending.push(say_unsaved(e.clone()));
+        })
     }
 
     fn remove_account(&mut self, id: &str) {
         self.accounts.retain(|a| a.id != id);
-        calendars::save(&self.accounts);
+        if self.save_accounts().is_err() {
+            return;
+        }
         calendars::drop_status(&mut self.cal_status, id);
         let id = id.to_owned();
         crate::services::hub::runtime().spawn(async move { calendars::clear_secret(&id).await });
@@ -1397,6 +1457,11 @@ impl Settings {
         if f.busy {
             return Task::none();
         }
+        // before the password goes to the keyring
+        if let Err(e) = calendars::can_save() {
+            f.error = e;
+            return Task::none();
+        }
         f.busy = true;
         f.error.clear();
         let f = f.clone();
@@ -1424,18 +1489,19 @@ impl Settings {
         }
     }
 
-    fn put_account(&mut self, acc: calendars::Account) {
+    fn put_account(&mut self, acc: calendars::Account) -> Result<(), String> {
         let at = self.accounts.iter().position(|a| a.id == acc.id);
         match at {
             Some(i) => self.accounts[i] = acc.clone(),
             None => self.accounts.push(acc.clone()),
         }
-        calendars::save(&self.accounts);
+        self.save_accounts()?;
         calendars::set_status(
             &mut self.cal_status,
             &acc.id,
             json!({ "state": "ok", "message": "", "checked": calendars::now_iso() }),
         );
+        Ok(())
     }
 
     fn request_sync(&mut self) -> Task<Message> {
@@ -1479,8 +1545,8 @@ impl Settings {
         }
     }
 
-    /// Whether a key that went down counts. D twice forgets a network, a VPN or a device: holding
-    /// it isn't pressing it twice. A page on screen names such keys of its own ([`Slot::once`]).
+    /// Whether a key that went down counts. On a page a held key is one press, unless it only moves:
+    /// the page never hears of the repeats. D twice forgets a network, a VPN or a device anywhere.
     fn new_press(
         &mut self,
         key: &Key,
@@ -1490,9 +1556,11 @@ impl Settings {
     ) -> bool {
         let new = self.held.press(physical, repeat);
         self.options.held = !new;
+        self.stroke = (*physical, !new);
         let once = matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("d"))
-            || (self.zone == Zone::Page && self.slot_shown_now().is_some_and(|id| self.slots.once(id, key)));
-        new || captured || !once
+            || (self.zone == Zone::Page && !self.home && !moves(key));
+        // "keep these settings?" hears every key, to know who is typing
+        new || captured || !once || self.orrery.pending.is_some()
     }
 
     fn key(&mut self, key: Key, mods: keyboard::Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
@@ -1503,8 +1571,9 @@ impl Settings {
         self.options.forget();
         // "keep these settings?" has every key until it is answered
         if self.orrery.pending.is_some() {
+            let yes = self.orrery.may_keep_by(&key, self.stroke);
             return match key.as_ref() {
-                Key::Named(Named::Enter) => self.orrery.keep().map(Message::Orrery),
+                Key::Named(Named::Enter) if yes => self.orrery.keep().map(Message::Orrery),
                 Key::Named(Named::Escape) => self.orrery.back().map(Message::Orrery),
                 _ => Task::none(),
             };
@@ -1822,6 +1891,26 @@ impl Settings {
     }
 }
 
+/// A key that only moves along a page or turns a value: held, it goes on.
+fn moves(key: &Key) -> bool {
+    match key.as_ref() {
+        Key::Named(n) => matches!(
+            n,
+            Named::ArrowUp
+                | Named::ArrowDown
+                | Named::ArrowLeft
+                | Named::ArrowRight
+                | Named::PageUp
+                | Named::PageDown
+                | Named::Home
+                | Named::End
+                | Named::Tab
+        ),
+        Key::Character(c) => matches!(c, "h" | "j" | "k" | "l" | "H" | "J" | "K" | "L" | "+" | "=" | "-"),
+        Key::Unidentified => false,
+    }
+}
+
 /// Esc is the dashboard's even where a field has the keys, but a field that took it (an open
 /// choice) says so with `captured`.
 fn captured_esc_is_ours(zone: Zone, captured: bool) -> bool {
@@ -1925,12 +2014,15 @@ impl Panel for Settings {
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
         if ctx.locking {
             self.pad_locked();
+            self.slots.privacy.locked();
         }
         match event {
             Event::Enabled(true) => self.start(ctx),
             Event::Enabled(false) => {
                 self.open = false;
                 self.mapped = false;
+                // the answers won't reach a panel that is off
+                (self.info_out, self.cakeos_out) = (false, false);
                 self.slot_follow(ctx);
                 Task::none()
             }
@@ -2083,10 +2175,9 @@ impl Panel for Settings {
 impl Settings {
     fn route(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         self.sync(ctx);
-        // the tester's holders and a remap in progress follow the page being shown
-        self.pad_holders();
         if ctx.locking {
             self.pad_locked();
+            self.slots.privacy.locked();
         }
         match message {
             Message::Pins(m) => self.pins.update(m, ctx).map(Message::Pins),
@@ -2111,6 +2202,8 @@ impl Settings {
                 Task::none()
             }
             Message::ShortcutSet(r) => self.shortcut_set(r),
+            // the button, focused, with Enter held
+            Message::Orrery(orrery::Msg::Keep) if self.held.presses_buttons() => Task::none(),
             Message::Orrery(msg) => {
                 if matches!(msg, orrery::Msg::Press | orrery::Msg::Select(_)) {
                     self.zone = Zone::Page;
@@ -2123,7 +2216,11 @@ impl Settings {
                 }
                 t
             }
-            Message::Key(key, mods, captured) => self.key(key, mods, captured, ctx),
+            Message::Key(key, mods, captured) => {
+                self.stroke = NO_STROKE;
+                self.options.held = false;
+                self.key(key, mods, captured, ctx)
+            }
             Message::KeyDown(key, mods, captured, physical, repeat) => {
                 if !self.new_press(&key, captured, &physical, repeat) {
                     return Task::none();
@@ -2256,8 +2353,10 @@ impl Settings {
                 self.zone = Zone::Rail;
                 self.select(page, ctx)
             }
-            Message::FlipTodo(i) => {
-                self.home_data.flip_todo(i);
+            Message::FlipTodo(i, item) => {
+                if let Err(e) = self.home_data.flip_todo(i, &item) {
+                    self.pending.push(say_unsaved(e));
+                }
                 Task::none()
             }
             Message::Tick => {
@@ -2298,20 +2397,19 @@ impl Settings {
                 Task::perform(hecate::reload_in_runtime(), |(c, d)| Message::Loaded(c, d))
             }
             Message::SystemInfo(i) => {
+                self.info_out = false;
                 self.info = i;
                 Task::none()
             }
             Message::Cakeos(c) => {
+                self.cakeos_out = false;
                 self.cakeos = c;
                 Task::none()
             }
             Message::Account(..) | Message::Nothing => Task::none(),
             Message::Form(result) => {
-                match result {
-                    Ok(acc) => {
-                        self.put_account(acc);
-                        self.cancel_form();
-                    }
+                match result.and_then(|acc| self.put_account(acc)) {
+                    Ok(()) => self.cancel_form(),
                     Err(e) => {
                         if let Some(f) = self.form.as_mut() {
                             f.busy = false;
@@ -2324,7 +2422,9 @@ impl Settings {
             }
             Message::Rechecked(id, result) => {
                 match result {
-                    Ok(Some(acc)) => self.put_account(acc),
+                    Ok(Some(acc)) => {
+                        let _ = self.put_account(acc);
+                    }
                     Ok(None) => calendars::set_status(
                         &mut self.cal_status,
                         &id,

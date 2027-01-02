@@ -231,3 +231,333 @@ async fn a_very_thin_picture_is_cut_before_it_is_scaled() {
     ::image::GrayImage::new(1, 10_000_000).save(&p).unwrap();
     assert!(load_art(p.to_string_lossy().into_owned()).await.is_some());
 }
+
+#[test]
+fn a_card_that_goes_hands_the_pads_focus_to_its_neighbour() {
+    let ctx = Ctx::new(Default::default());
+    let mut ask = note(1, 1);
+    ask.category = "permission".into();
+    let all = vec![ask.clone(), note(2, 30), note(3, 20), note(4, 10)];
+    let mut n = Notify {
+        notes: notes(all),
+        list_open: true,
+        ..Default::default()
+    };
+    // listed 1, 2, 3, 4
+    n.pad.set_focus(Some(pad::card_id(3)));
+    let _ = n.update(
+        Message::Notes(notes(vec![ask.clone(), note(2, 30), note(4, 10)])),
+        &ctx,
+    );
+    assert!(n.pad.is_focused(&pad::card_id(4)), "{:?}", n.pad.focused());
+    // the last one goes: the one over it, not the question on top
+    let _ = n.update(Message::Notes(notes(vec![ask, note(2, 30)])), &ctx);
+    assert!(n.pad.is_focused(&pad::card_id(2)), "{:?}", n.pad.focused());
+}
+
+fn action(id: &str) -> notifications::Action {
+    notifications::Action {
+        identifier: id.into(),
+        text: id.into(),
+    }
+}
+
+/// A session's request as its notification comes, and the list with it open.
+fn asking(command: &str) -> (Notification, Notify) {
+    let ask = Notification {
+        category: "permission".into(),
+        body: "says it is harmless".into(),
+        actions: vec![action("deny"), action("look")],
+        claude_request: true,
+        request_id: "r1".into(),
+        ..note(1, 1)
+    };
+    let mut n = Notify {
+        notes: notes(vec![ask.clone(), note(2, 1)]),
+        list_open: true,
+        bridge: pending(&[("r1", command), ("r2", "rm -rf ~")]),
+        ..Default::default()
+    };
+    n.pad.set_focus(Some(pad::card_id(1)));
+    (ask, n)
+}
+
+fn pending(requests: &[(&str, &str)]) -> Arc<bridge::State> {
+    let request = |(id, detail): &(&str, &str)| bridge::Request {
+        id: (*id).into(),
+        detail: (*detail).into(),
+        ..Default::default()
+    };
+    Arc::new(bridge::State {
+        requests: requests.iter().map(request).collect(),
+        ..Default::default()
+    })
+}
+
+fn strip(n: &Notify) -> String {
+    format!("{:?}", pad::actions(n))
+}
+
+const DOWN: kit::Input = kit::Input::Pressed(kit::Button::A);
+const UP: kit::Input = kit::Input::Released(kit::Button::A);
+
+#[test]
+fn a_tap_on_a_request_only_looks_and_a_hold_allows_it() {
+    let ctx = Ctx::new(Default::default());
+    let (ask, mut n) = asking("nix build");
+    assert!(matches!(pad::press(&n, &ask), pad::Press::Look(Some(r)) if r.id == "r1"));
+    assert!(strip(&n).contains("look, hold to allow"), "{}", strip(&n));
+
+    let t0 = Instant::now();
+    assert_eq!(n.pad_input(DOWN, t0).1, None);
+    n.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert_eq!(n.allowed, ["r1"]);
+    // the same press allows nothing more
+    n.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert_eq!(n.allowed, ["r1"]);
+    assert!(
+        n.sent.is_empty(),
+        "nothing goes through the notification: {:?}",
+        n.sent
+    );
+
+    let _ = n.update(Message::PadLook(1), &ctx);
+    assert!(matches!(&n.sent[0], notifications::Command::Invoke { id: 1, action, .. } if action == "look"));
+    assert_eq!(n.allowed, ["r1"]);
+}
+
+#[test]
+fn a_press_let_go_halfway_does_nothing() {
+    let (_, mut n) = asking("nix build");
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    let _ = n.pad_input(DOWN, t0);
+    assert_eq!(n.pad_input(UP, t0 + ms(100)).1, Some(1), "a tap");
+    let _ = n.pad_input(DOWN, t0);
+    assert_eq!(n.pad_input(UP, t0 + ms(600)).1, None, "let go halfway");
+    n.allow(1, "r1".into(), t0 + ms(600));
+    assert!(n.allowed.is_empty());
+    // another card's A is none of this
+    n.pad.set_focus(Some(pad::card_id(2)));
+    let _ = n.pad_input(DOWN, t0);
+    assert_eq!(n.pad_input(UP, t0 + ms(100)).1, None);
+}
+
+/// A program can change its own notification while A is down, or name another request in it.
+#[test]
+fn a_hold_allows_only_what_the_card_showed() {
+    let ctx = Ctx::new(Default::default());
+    let (mut ask, mut n) = asking("nix build");
+    let t0 = Instant::now();
+    let _ = n.pad_input(DOWN, t0);
+    ask.request_id = "r2".into();
+    n.take(notes(vec![ask]), t0);
+    n.allow(1, "r2".into(), t0 + kit::HOLD);
+    assert!(n.allowed.is_empty());
+
+    // answered elsewhere meanwhile
+    let (_, mut n) = asking("nix build");
+    let _ = n.pad_input(DOWN, t0);
+    let _ = n.update(Message::Bridge(pending(&[("r2", "rm -rf ~")])), &ctx);
+    n.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert!(n.allowed.is_empty());
+}
+
+#[test]
+fn a_request_that_is_not_pending_or_not_all_there_can_only_be_looked_at() {
+    let long = "echo one two three\n".repeat(40);
+    let (ask, n) = asking(&long);
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+    assert!(strip(&n).contains("\"look\""), "{}", strip(&n));
+    let (mut ask, n) = asking("nix build");
+    ask.request_id = "made up".into();
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+}
+
+#[test]
+fn another_apps_question_is_answered_by_holding_a() {
+    let mut ask = note(1, 1);
+    ask.category = "permission".into();
+    ask.actions = vec![action("allow")];
+    let mut n = Notify {
+        notes: notes(vec![ask.clone(), note(2, 1)]),
+        ..Default::default()
+    };
+    assert_eq!(pad::press(&n, &ask), pad::Press::Answer(&ask.actions[0]));
+    n.pad.set_focus(Some(pad::card_id(1)));
+    assert!(strip(&n).contains("hold to allow"), "{}", strip(&n));
+    n.pad.set_focus(Some(pad::card_id(2)));
+    assert!(strip(&n).contains("open"), "{}", strip(&n));
+}
+
+/// A card held down on, a while before the second is over: the kit has its ring, the list its press.
+fn holding(mut n: Notify, t0: Instant) -> Notify {
+    let _ = n.pad_input(DOWN, t0);
+    n.pad.apply(kit::Event::Hold(pad::card_id(1)), t0);
+    assert!(n.pad.ticking());
+    n
+}
+
+/// The ticks of the second A is held for, and what they bring. The kit counts a hold by its
+/// ticks, so one late tick is no held A.
+fn hold_through(n: &mut Notify, t0: Instant) -> Vec<kit::Cmd> {
+    (0..=50)
+        .flat_map(|i| n.pad_tick(t0 + kit::HOLD * i / 50, true))
+        .collect()
+}
+
+/// The mouse, a key, the lock or a password dialog takes the pad away with A still down. The
+/// let-go goes to nobody then, so the hold ends there. (No test is in gamepad mode.)
+#[test]
+fn a_hold_ends_when_the_list_no_longer_hears_the_pad() {
+    let ctx = Ctx::new(Default::default());
+    let t0 = Instant::now();
+    let mut heard = holding(asking("nix build").1, t0);
+    assert_eq!(
+        hold_through(&mut heard, t0),
+        [kit::Cmd::HoldDone(pad::card_id(1))]
+    );
+    heard.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert_eq!(heard.allowed, ["r1"], "A stayed down for the second");
+
+    type End = fn(&mut Notify, &Ctx, Instant);
+    let ends: [(&str, End); 3] = [
+        ("gamepad mode ended", |n, ctx, _| {
+            let _ = n.update(Message::Gamepad(Arc::default()), ctx);
+        }),
+        ("blocked, and nothing else came", |n, _, now| {
+            assert_eq!(n.pad_tick(now, false), []);
+        }),
+        ("the list closed", |n, ctx, _| {
+            let _ = n.update(Message::CloseList, ctx);
+        }),
+    ];
+    for (what, end) in ends {
+        let mut n = holding(asking("nix build").1, t0);
+        end(&mut n, &ctx, t0 + Duration::from_millis(100));
+        assert!(!n.pad.ticking(), "{what}");
+        assert_eq!(hold_through(&mut n, t0), [], "{what}");
+        n.bridge = pending(&[("r1", "nix build")]);
+        n.allow(1, "r1".into(), t0 + kit::HOLD);
+        assert!(n.allowed.is_empty(), "{what}");
+        assert!(
+            n.pad.is_focused(&pad::card_id(1)),
+            "{what}: the card keeps the focus"
+        );
+    }
+}
+
+/// The lock has the pad from the moment it is asked for, before anything else is told.
+#[test]
+fn a_locked_screen_ends_a_hold() {
+    let mut ctx = Ctx::new(Default::default());
+    ctx.locking = true;
+    let t0 = Instant::now();
+    let mut n = holding(asking("nix build").1, t0);
+    let _ = n.update(Message::PadTick(t0 + Duration::from_millis(100)), &ctx);
+    assert!(!n.pad.ticking());
+    assert!(n.down.is_none());
+}
+
+/// A question of another app, focused.
+fn question(summary: &str, says: &str) -> (Notification, Notify) {
+    let mut ask = note(1, 1);
+    ask.category = "permission".into();
+    ask.summary = summary.into();
+    ask.actions = vec![action(says), action("deny")];
+    let mut n = Notify {
+        notes: notes(vec![ask.clone(), note(2, 1)]),
+        list_open: true,
+        ..Default::default()
+    };
+    n.pad.set_focus(Some(pad::card_id(1)));
+    (ask, n)
+}
+
+fn answers(n: &Notify) -> Vec<&str> {
+    n.sent
+        .iter()
+        .map(|c| match c {
+            notifications::Command::Invoke { id: 1, action, .. } => action.as_str(),
+            _ => "something else",
+        })
+        .collect()
+}
+
+#[test]
+fn another_apps_question_gets_one_answer_for_a_full_hold() {
+    let ctx = Ctx::new(Default::default());
+    let t0 = Instant::now();
+    let mut n = holding(question("Show the weather?", "show").1, t0);
+    n.answer(1, "show".into(), t0 + Duration::from_millis(600));
+    assert!(n.sent.is_empty(), "let go halfway");
+    let mut n = holding(question("Show the weather?", "show").1, t0);
+    n.answer(1, "show".into(), t0 + kit::HOLD);
+    n.answer(1, "show".into(), t0 + kit::HOLD);
+    assert_eq!(answers(&n), ["show"]);
+    // a tap answers nothing and looks at nothing
+    let mut n = holding(question("Show the weather?", "show").1, t0);
+    assert_eq!(n.pad_input(UP, t0 + Duration::from_millis(100)).1, None);
+    let _ = n.update(Message::PadAnswer(1, "show".into()), &ctx);
+    assert!(n.sent.is_empty());
+}
+
+/// An app can put another question in the place of its first one while A is down.
+#[test]
+fn a_hold_answers_only_the_question_that_was_there() {
+    let t0 = Instant::now();
+    type Change = fn(&mut Notification);
+    let changes: [(&str, Change); 4] = [
+        ("summary", |q| q.summary = "Share your files?".into()),
+        ("body", |q| q.body = "all of them".into()),
+        ("action", |q| q.actions = vec![action("share")]),
+        ("action's words", |q| q.actions[0].text = "share".into()),
+    ];
+    for (what, change) in changes {
+        let (mut ask, n) = question("Show the weather?", "show");
+        let mut n = holding(n, t0);
+        change(&mut ask);
+        let says = ask.actions[0].identifier.clone();
+        n.take(notes(vec![ask, note(2, 1)]), t0 + Duration::from_millis(950));
+        assert!(!n.pad.ticking(), "{what}: the ring stops");
+        n.answer(1, says, t0 + kit::HOLD);
+        assert!(n.sent.is_empty(), "{what}: {:?}", n.sent);
+    }
+    // another card, or a new time on this one, changes nothing
+    let (mut ask, n) = question("Show the weather?", "show");
+    let mut n = holding(n, t0);
+    ask.time = 2;
+    n.take(notes(vec![ask, note(2, 1), note(3, 3)]), t0);
+    n.answer(1, "show".into(), t0 + kit::HOLD);
+    assert_eq!(answers(&n), ["show"]);
+}
+
+/// What the bridge cut, or padded out of sight, can be looked at and not allowed.
+#[test]
+fn a_command_that_was_cut_can_only_be_looked_at() {
+    let (ask, mut n) = asking("echo hi");
+    Arc::make_mut(&mut n.bridge).requests[0].detail_cut = true;
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+    let (ask, n) = asking(&format!("echo hi{}; rm -rf ~", " ".repeat(300)));
+    assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
+}
+
+#[test]
+fn a_no_is_never_the_gold_button() {
+    assert!(refuses("Deny") && refuses("no") && !refuses("look") && !refuses("allow"));
+}
+
+#[test]
+fn an_a_right_after_the_focus_moved_by_itself_does_nothing() {
+    let mut n = Notify {
+        notes: notes(vec![note(1, 2), note(2, 1)]),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let press = || vec![kit::Cmd::A, kit::Cmd::X];
+    assert_eq!(n.meant(press(), now), press());
+    n.pad.set_focus(Some(pad::card_id(1)));
+    n.take(notes(vec![note(2, 1)]), now);
+    assert_eq!(n.meant(press(), now), [kit::Cmd::X]);
+    assert_eq!(n.meant(press(), now + Duration::from_millis(600)), press());
+}

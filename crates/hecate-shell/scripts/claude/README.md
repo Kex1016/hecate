@@ -126,6 +126,7 @@ One message per connection, sent first:
              "tool_input": { "command": "nix build .#nixosConfigurations.cakeos.config.system.build.toplevel" },
              "permission_suggestions": [ { "type": "addRules", "rules": [ { "toolName": "Bash", "ruleContent": "nix build:*" } ],
                                            "behavior": "allow", "destination": "localSettings" } ] },
+  "cut": false,
   "client": { "pid": 5120, "claude_pid": 5100, "time": 1795161073678, "tty": "/dev/pts/3",
               "ancestors": [ [5100, "claude"], [5001, "nu"], [4242, ".kitty-wrapped"] ],
               "headless": false, "input_hash": "0f3c9a51d2e84b7a6c5d4e3f2a1b0c9d" }
@@ -137,6 +138,7 @@ One message per connection, sent first:
   is `false` and the hook closes the connection right after the line.
 - `input`: Claude Code's hook input as it arrived on stdin, without `tool_response` and with
   strings over 4096 characters cut.
+- `cut`: whether the tool call in `input` lost anything to that, or to the limit of 200 entries a list.
 - `client`: who is asking. `claude_pid` is the Claude Code process, `tty` its terminal,
   `ancestors` its parents as `[pid, name]` (the bridge finds the terminal emulator among them),
   `time` when the hook started in ms, `headless` whether it runs with `-p`, and `input_hash`
@@ -231,7 +233,12 @@ bridge.py to the shell:
 
 `state` is the whole list, sent after every change and before the events that came with it,
 so a handler of `permissionRequested` already finds the request in the list. The session and
-request objects are described field by field in `src/services/claude/parse/`. `outcome` is `allow`,
+request objects are described field by field in `src/services/claude/parse/`. A request that
+can be allowed for good has the whole rule in `alwaysLabel` and where it is written down in `alwaysWhere` (`session`,
+`localSettings`, `projectSettings` or `userSettings`); the button says which. An offer whose rules take more than 300
+characters is passed over, because nobody could read what they agree to. `detailCut` says that there was more to the
+call than `detail` has; whoever shows it has to say so, and must not take it for all of it. In everything that is shown beside an answer, characters that
+don't draw as themselves (controls, direction marks, zero-width ones) are spelled out, like `\u{202e}`. `outcome` is `allow`,
 `allowAlways` or `deny` (answered from the shell), `terminal` (answered there, or the hook went
 away), `handedBack` or `expired`.
 
@@ -258,11 +265,12 @@ The shell to bridge.py:
 
 Each permission request is also sent with `notify-send`: app name `claude`, category
 `permission`, no expiry, summary `~/src/cakeos wants to run nix build`, the command, path or
-URL as the body, the actions `allow`, `deny` and `look`, and the string hints
+URL as the body, the actions `deny` and `look`, and the string hints
 `x-hecate-claude-request` (the request id) and `x-hecate-claude-session`. The shell's toast
-shows it in the gold frame and it lands in the notification history. `allow` and `deny` answer
-the request, `look` focuses the session's terminal, and dismissing the toast leaves the request
-for the panel or the terminal. The notification is withdrawn when the request is answered
+shows it in the gold frame and it lands in the notification history. `deny` answers the request,
+`look` focuses the session's terminal, and dismissing the toast leaves the request for the panel
+or the terminal. There is no `allow`: a notification may cut the request and has no wait before
+its buttons, so that answer is given in the shell's own views or the terminal. The notification is withdrawn when the request is answered
 somewhere else.
 
 The bridge keeps one `notify-send --wait --print-id` running per request. It reads the action

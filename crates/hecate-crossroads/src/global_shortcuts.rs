@@ -22,6 +22,7 @@
 //! ([`Control`]) at [`crate::control::PATH`].
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -116,13 +117,16 @@ pub struct Kept {
 /// app id -> shortcut id -> what the person chose.
 pub type Store = BTreeMap<String, BTreeMap<String, Kept>>;
 
-pub fn store_path() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
+pub fn store_path() -> Option<PathBuf> {
+    store_path_in(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+}
+
+fn store_path_in(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    state
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("hecate-crossroads/shortcuts.json")
+        .or_else(|| home.map(|h| PathBuf::from(h).join(".local/state")))
+        .map(|d| d.join("hecate-crossroads/shortcuts.json"))
 }
 
 pub fn load(path: &std::path::Path) -> Store {
@@ -133,12 +137,7 @@ pub fn load(path: &std::path::Path) -> Store {
 }
 
 pub fn save(path: &std::path::Path, store: &Store) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension(format!("json.{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(store)?)?;
-    std::fs::rename(&tmp, path)
+    crate::restore::write_private(path, &serde_json::to_vec_pretty(store)?)
 }
 
 /// The remembered triggers, when every wanted id was answered before.
@@ -402,7 +401,8 @@ struct Live {
 
 pub struct Shortcuts {
     conn: Connection,
-    path: PathBuf,
+    /// `None` where there is no state folder: nothing is remembered then.
+    path: Option<PathBuf>,
     live: Mutex<HashMap<OwnedObjectPath, Live>>,
 }
 
@@ -431,7 +431,11 @@ impl Shortcuts {
     }
 
     fn store(&self) -> Store {
-        load(&self.path)
+        self.path.as_deref().map(load).unwrap_or_default()
+    }
+
+    fn write(&self, store: &Store) -> std::io::Result<()> {
+        self.path.as_deref().map_or(Ok(()), |p| save(p, store))
     }
 
     fn keep(&self, app_id: &str, bound: &[Bound]) {
@@ -449,8 +453,8 @@ impl Shortcuts {
                 },
             );
         }
-        if let Err(e) = save(&self.path, &store) {
-            tracing::warn!("shortcuts: {}: {e}", self.path.display());
+        if let Err(e) = self.write(&store) {
+            tracing::warn!("shortcuts: {e}");
         }
     }
 
@@ -906,7 +910,7 @@ impl Shortcuts {
             && let Some(k) = kept.get_mut(id)
         {
             k.key = new_key;
-            if let Err(e) = save(&self.path, &store) {
+            if let Err(e) = self.write(&store) {
                 return e.to_string();
             }
         }
@@ -920,7 +924,7 @@ impl Shortcuts {
     pub async fn forget(&self, app_id: &str) {
         let mut store = self.store();
         if store.remove(app_id).is_some()
-            && let Err(e) = save(&self.path, &store)
+            && let Err(e) = self.write(&store)
         {
             tracing::warn!("shortcuts: {e}");
         }
@@ -1136,6 +1140,22 @@ mod tests {
                 ("preferred_trigger".to_owned(), ov(trig)),
             ]),
         )
+    }
+
+    #[test]
+    fn the_file_is_private_and_never_in_tmp() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("hecate-crossroads/shortcuts.json");
+        save(&path, &Store::new()).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&path), mode(path.parent().unwrap())), (0o600, 0o700));
+        assert_eq!(load(&path), Store::new());
+        assert_eq!(store_path_in(None, None), None);
+        assert_eq!(
+            store_path_in(Some("relative".into()), Some("/home/d".into())),
+            Some("/home/d/.local/state/hecate-crossroads/shortcuts.json".into())
+        );
     }
 
     #[test]

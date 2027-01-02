@@ -97,3 +97,70 @@ fn notify_activity_wakes_outputs_turned_off() {
     f.hecate().do_action(Action::NotifyActivity, None);
     assert!(!f.hecate().hecate.output_state[&output].powered_off);
 }
+
+fn lit(f: &mut Fixture) -> Vec<String> {
+    let mut names: Vec<String> = f.hecate().hecate.wm.outputs().map(|o| o.name()).collect();
+    names.sort();
+    names
+}
+
+fn enable(f: &mut Fixture, name: &str, on: bool) {
+    f.hecate()
+        .set_override(&format!("outputs.{name}.enable"), serde_json::json!(on))
+        .unwrap();
+    f.dispatch();
+}
+
+/// A laptop whose panel is off in the config, undocked: the config never leaves no output (CA2).
+#[test]
+fn the_last_connected_output_stays_on_whatever_the_config_says() {
+    let mut f = Fixture::with_toml("[outputs.headless-1]\nenable = false\n");
+    f.add_output("headless-1", (1920, 1080));
+    assert_eq!(lit(&mut f), ["headless-1"], "started without the dock");
+
+    // docked: what the config says goes
+    f.add_output("headless-2", (1920, 1080));
+    f.dispatch();
+    assert_eq!(lit(&mut f), ["headless-2"]);
+
+    // undocked, and docked again
+    let unplug = |f: &mut Fixture, name: &str| {
+        let s = f.hecate();
+        s.backend.headless().unplug(&mut s.hecate, name);
+        f.dispatch();
+    };
+    unplug(&mut f, "headless-2");
+    assert_eq!(lit(&mut f), ["headless-1"]);
+    f.add_output("headless-2", (1920, 1080));
+    f.dispatch();
+    assert_eq!(lit(&mut f), ["headless-2"]);
+}
+
+#[test]
+fn switching_every_output_off_keeps_the_one_that_was_on() {
+    let mut f = Fixture::new();
+    f.add_output("headless-1", (1920, 1080));
+    f.add_output("headless-2", (1920, 1080));
+    enable(&mut f, "headless-1", false);
+    assert_eq!(lit(&mut f), ["headless-2"]);
+    enable(&mut f, "headless-2", false);
+    assert_eq!(lit(&mut f), ["headless-2"]);
+    enable(&mut f, "headless-1", true);
+    assert_eq!(lit(&mut f), ["headless-1"]);
+}
+
+/// A stream's output counts as one that is on, until it goes.
+#[test]
+fn a_virtual_output_lets_the_monitor_be_switched_off_while_it_lasts() {
+    let mut f = Fixture::new();
+    f.hecate().hecate.virtual_outputs.manual_clock = true;
+    f.add_output("headless-1", (1920, 1080));
+    f.hecate()
+        .virtual_output_add("stream", 1280, 720, 60_000)
+        .unwrap();
+    enable(&mut f, "headless-1", false);
+    assert_eq!(lit(&mut f), ["stream"]);
+    assert!(f.hecate().virtual_output_remove("stream"));
+    f.dispatch();
+    assert_eq!(lit(&mut f), ["headless-1"]);
+}

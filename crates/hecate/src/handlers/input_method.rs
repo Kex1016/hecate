@@ -5,8 +5,10 @@ use smithay::desktop::{
     layer_map_for_output, utils::bbox_from_surface_tree,
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, Size};
-use smithay::wayland::input_method::{InputMethodHandler, PopupSurface};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
+use smithay::wayland::input_method::{
+    InputMethodHandler, InputMethodKeyboardGrab, InputMethodSeat as _, PopupSurface,
+};
 
 use crate::state::State;
 use crate::wm::Wm;
@@ -48,6 +50,55 @@ impl InputMethodHandler for State {
 }
 
 impl State {
+    /// Who gets the next key: nothing but the lock screen while the session is locked, and not
+    /// the input method in a `no_input_method` layer. What is typed there is a password. smithay
+    /// grants an input method its keyboard grab without asking hecate, so `handle_key` calls
+    /// this before each key.
+    pub(crate) fn check_keyboard_grab(&mut self) {
+        if self.hecate.wm.is_locked() {
+            self.pause_input_method();
+            if self.hecate.seat.get_keyboard().unwrap().is_grabbed() {
+                self.end_grabs(None);
+            }
+        } else if self.input_method_has_keys() && self.keyboard_on_no_input_method_layer() {
+            self.pause_input_method();
+        } else if self.hecate.paused_input_method.is_some() && !self.keyboard_on_no_input_method_layer() {
+            self.resume_input_method();
+        }
+    }
+
+    /// The input method's keyboard grab, if that is the one active.
+    fn input_method_grab(&self) -> Option<InputMethodKeyboardGrab> {
+        let keyboard = self.hecate.seat.get_keyboard()?;
+        keyboard.with_grab(|_, g| g.downcast_ref::<InputMethodKeyboardGrab>().cloned())?
+    }
+
+    pub(super) fn input_method_has_keys(&self) -> bool {
+        self.input_method_grab().is_some()
+    }
+
+    /// Take the keyboard grab off the input method until
+    /// [`resume_input_method`](Self::resume_input_method).
+    pub(super) fn pause_input_method(&mut self) {
+        if let Some(grab) = self.input_method_grab() {
+            self.hecate.paused_input_method = Some(grab);
+            self.hecate.seat.get_keyboard().unwrap().unset_grab(self);
+        }
+    }
+
+    /// An input method that still has its grab gets the keys again. Not over a menu's grab: then
+    /// it stays paused until that ends.
+    fn resume_input_method(&mut self) {
+        let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        if !self.hecate.seat.input_method().keyboard_grabbed() {
+            self.hecate.paused_input_method = None;
+        } else if !keyboard.is_grabbed()
+            && let Some(grab) = self.hecate.paused_input_method.take()
+        {
+            keyboard.set_grab(self, grab, SERIAL_COUNTER.next_serial());
+        }
+    }
+
     /// Put an input method's popup at the text cursor of the surface being typed into. Runs
     /// when the cursor moves and when the popup commits, which is when its size is known.
     pub(super) fn place_input_method_popup(&self, popup: &PopupSurface) {

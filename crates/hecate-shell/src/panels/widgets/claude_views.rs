@@ -7,13 +7,16 @@ use haiiro_iced::pixel;
 use haiiro_iced::shell::code_block;
 use haiiro_iced::text::{Seg, seg};
 use haiiro_iced::{FreeWidget, Ink, InkButton, Role, TextInput, display, frame};
-use iced::widget::{Space, mouse_area, row};
+use iced::widget::{Column, Space, mouse_area, row};
 use iced::{Alignment, Element, Length};
 
 use super::claude::{self, CLIP_ACTIONS, Msg, Source, Which};
 use super::desk::tap;
 use super::views::V;
 use super::{Field, Message, sources};
+use crate::panels::claude::format;
+use crate::panels::claude::sessions::code_lines;
+use crate::panels::common;
 
 type El<'a> = Element<'a, Message>;
 
@@ -25,6 +28,9 @@ fn ln(free: bool, role: Role, s: impl Into<String>) -> haiiro_iced::text::Line {
         haiiro_iced::text(role, s)
     }
 }
+
+/// Cells of code across the narrowest of these widgets.
+const CELLS: usize = 40;
 
 fn m(msg: Msg) -> Message {
     Message::Claude(msg)
@@ -274,16 +280,30 @@ fn sessions<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
         );
     }
     // the first waiting session's request: answered from here, never by itself
-    if let Some(b) = &v.w.claude.bridge
-        && let Some(first) = b
-            .sessions
-            .iter()
-            .find(|s| s.state == "waiting" && s.error.is_empty())
-        && let Some(r) = b.requests.iter().find(|r| r.session_id == first.id)
-    {
+    if let Some(r) = v.w.claude.bridge.as_deref().and_then(claude::waiting_request) {
         let (s, id) = (r.session_id.clone(), r.id.clone());
-        kids.push(Space::new().height(4).into());
-        kids.push(buttons(vec![
+        let asked = v.w.claude.request_wait.asked;
+        let mut ask: Vec<El<'a>> = vec![Space::new().height(4).into()];
+        // the words under the buttons are the short form: what runs is all of this
+        let whole = if r.detail.is_empty() {
+            &r.subject
+        } else {
+            &r.detail
+        };
+        let (shown, rest) = format::shown(whole, r.detail_cut, 400, CELLS);
+        if !shown.is_empty() {
+            ask.push(code_block(code_lines(shown)));
+        }
+        if let Some(rest) = rest.in_the_terminal() {
+            ask.push(
+                ln(free, Role::Caption, rest)
+                    .ink(Ink::Gold)
+                    .width(Length::Fill)
+                    .wrap()
+                    .into(),
+            );
+        }
+        ask.push(buttons(vec![
             InkButton::new("allow")
                 .gold()
                 .on_press(m(Msg::Answer(s.clone(), id.clone(), true)))
@@ -300,6 +320,11 @@ fn sessions<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
             .ink(Ink::Muted)
             .into(),
         ]));
+        kids.push(common::drawn(
+            Column::with_children(ask).spacing(8),
+            asked,
+            m(Msg::RequestDrawn(asked)),
+        ));
     }
     shell(
         free,
@@ -489,12 +514,14 @@ fn notes<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
 fn digest<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
     let c = &v.w.claude;
     let missed = v.w.missed();
-    let picks = if c.digest.answered() {
-        claude::parse_picks(&c.digest.result, missed.len())
-    } else {
-        vec![]
-    };
+    let picks: Vec<_> = c
+        .picks
+        .iter()
+        .filter_map(|(id, why)| Some((*missed.iter().find(|n| n.id == *id)?, why)))
+        .collect();
     let picked = c.digest.answered();
+    // what came in since the question was not looked at: it is neither picked nor cleared
+    let fresh = missed.iter().any(|n| !c.digest_ids.contains(&n.id));
     let input = claude::digest_input(&missed);
     let mut title = vec![
         ln(
@@ -530,8 +557,7 @@ fn digest<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
         ln(false, Role::Nav, missed.len().to_string()).into()
     };
     let mut kids: Vec<El<'a>> = vec![row![big, row(title)].spacing(16).align_y(Alignment::End).into()];
-    for (n, why) in &picks {
-        let note = missed[n - 1];
+    for (note, why) in &picks {
         let name = if note.summary.is_empty() {
             note.app_name.clone()
         } else {
@@ -585,12 +611,11 @@ fn digest<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
     if !missed.is_empty() {
         let rest: Vec<u32> = missed
             .iter()
-            .enumerate()
-            .filter(|(i, _)| !picks.iter().any(|(n, _)| n - 1 == *i))
-            .map(|(_, n)| n.id)
+            .map(|n| n.id)
+            .filter(|id| c.digest_ids.contains(id) && !c.picks.iter().any(|(p, _)| p == id))
             .collect();
         let mut bs: Vec<El<'a>> = Vec::new();
-        if !picked {
+        if !picked || fresh {
             bs.push(
                 InkButton::new(if c.digest.running {
                     "reading…"
@@ -602,7 +627,8 @@ fn digest<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
                 .on_press(m(Msg::Write(Source::Digest)))
                 .into(),
             );
-        } else if !rest.is_empty() {
+        }
+        if picked && !rest.is_empty() {
             bs.push(
                 InkButton::new(format!("clear the other {}", rest.len()))
                     .love()
@@ -651,16 +677,17 @@ fn settings<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
     if let Some(p) = &c.proposal {
         let old = c.flat.get(&p.key).map(ToString::to_string).unwrap_or_default();
         kids.push(ln(free, Role::Code, name).ink(Ink::Subtle).into());
-        kids.push(
-            ln(free, Role::Code, format!("- {} = {old}", p.key))
-                .ink(Ink::Love)
-                .into(),
-        );
-        kids.push(
-            ln(free, Role::Code, format!("+ {} = {}", p.key, p.value))
-                .ink(Ink::Foam)
-                .into(),
-        );
+        // all of both lines: this is what "apply" agrees to
+        let line = |text: String, ink| {
+            let text = format::wrap_lines(&text, CELLS).join("\n");
+            ln(free, Role::Code, text).ink(ink).width(Length::Fill).wrap()
+        };
+        let change = Column::new()
+            .spacing(4)
+            .push(line(format!("- {} = {old}", p.key), Ink::Love))
+            .push(line(format!("+ {} = {}", p.key, p.value), Ink::Foam));
+        let asked = c.proposal_wait.asked;
+        kids.push(common::drawn(change, asked, m(Msg::ProposalDrawn(asked))));
     } else if c.settings.running || !c.problem.is_empty() || !c.applied.is_empty() {
         kids.push(
             ln(
@@ -796,11 +823,15 @@ fn clipboard<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
         );
     }
     if shows_sent(v, Which::Clip) && has {
-        kids.push(comment_block(
-            body.lines()
-                .take(8)
-                .map(|l| l.chars().take(80).collect::<String>()),
-        ));
+        let (lines, more) = format::shown_lines(&body, usize::MAX, 8, CELLS - 2);
+        kids.push(comment_block(lines));
+        if more > 0 {
+            kids.push(
+                ln(free, Role::Caption, format!("{} sent", format::more_lines(more)))
+                    .ink(Ink::Muted)
+                    .into(),
+            );
+        }
     }
     let actions: Vec<El<'a>> = CLIP_ACTIONS
         .iter()

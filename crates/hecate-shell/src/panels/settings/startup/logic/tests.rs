@@ -280,3 +280,25 @@ fn an_added_app_can_be_turned_off_and_removed() {
     remove(&env, "notes.desktop").unwrap();
     assert_eq!(list(&env), []);
 }
+
+/// A link to an app under another name isn't one the page made: off goes beside the app, not in it.
+#[test]
+fn turning_off_your_own_link_leaves_the_app_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let env = pretend(t.path());
+    let app = env.xdg.data_home.join("applications/org.notes.desktop");
+    let text = "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes\n";
+    write(&app, text);
+    let path = mine(&env, "notes.desktop");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&app, &path).unwrap();
+    assert!(one(&env).on);
+
+    set_on(&env, "notes.desktop", false).unwrap();
+    assert!(!one(&env).on);
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), text, "the app's own file");
+
+    set_on(&env, "notes.desktop", true).unwrap();
+    assert!(one(&env).on);
+    assert_eq!(std::fs::read_link(&path).unwrap(), app, "the link is back");
+}

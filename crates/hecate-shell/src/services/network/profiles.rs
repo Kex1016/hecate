@@ -112,8 +112,10 @@ pub struct Eap {
     pub identity: String,
     /// What the network sees before the tunnel is up.
     pub anonymous_identity: String,
-    /// A file path; empty: no CA check (the page warns).
+    /// A file path; empty: no CA check (the page warns), unless `ca_embedded`.
     pub ca_cert: String,
+    /// A CA certificate is stored that is no file (a blob, a `pkcs11:` URI): an edit keeps it.
+    pub ca_embedded: bool,
     /// The RADIUS server's name (`domain-suffix-match`).
     pub server_name: String,
     /// TLS only: the client certificate and its key, as file paths.
@@ -407,8 +409,6 @@ fn ip(s: &Settings, name: &str) -> Ip {
             .collect(),
         None => vec![],
     };
-    // With an automatic method, DNS servers of our own count only if they replace the
-    // network's; NM keeps both lists otherwise, and Ley shows one field.
     Ip {
         method,
         addresses,
@@ -429,6 +429,7 @@ fn eap(s: &Settings) -> Eap {
     };
     let path = |k: &str| p.get(k).map(|v| blob_path(v)).unwrap_or_default();
     Eap {
+        ca_embedded: p.get("ca-cert").is_some() && path("ca-cert").is_empty(),
         method,
         inner: p.str("phase2-auth").unwrap_or_default(),
         identity: p.str("identity").unwrap_or_default(),
@@ -620,7 +621,9 @@ fn check_ip(addr: &str, v6: bool) -> Result<IpAddr, String> {
     Ok(ip)
 }
 
-fn write_ip(s: &mut Settings, name: &str, ip: &Ip) -> Result<(), String> {
+/// Writes what differs from `old`, what [`ip`] read: the rest stays as it is stored, with
+/// what Ley reads in a narrower form (`ignore`, `dhcp`, a route's table).
+fn write_ip(s: &mut Settings, name: &str, ip: &Ip, old: Option<&Ip>) -> Result<(), String> {
     let v6 = name == "ipv6";
     let max = if v6 { 128 } else { 32 };
     let p = s.entry(name.to_owned()).or_default();
@@ -686,23 +689,43 @@ fn write_ip(s: &mut Settings, name: &str, ip: &Ip) -> Result<(), String> {
             IpAddr::V6(a) => dns6.push(a.octets().to_vec()),
         }
     }
-    p.insert("method".into(), ov(method));
-    p.insert("address-data".into(), dicts(addrs));
-    p.insert("route-data".into(), dicts(routes));
-    match gateway {
-        Some(g) => p.insert("gateway".into(), ov(g)),
-        None => p.remove("gateway"),
-    };
-    if v6 {
-        p.insert("dns".into(), ov(dns6));
-    } else {
-        p.insert("dns".into(), ov(dns4));
+    let method_new = old.is_none_or(|o| o.method != ip.method);
+    if method_new {
+        p.insert("method".into(), ov(method));
+    }
+    if old.is_none_or(|o| o.addresses != ip.addresses) {
+        p.insert("address-data".into(), dicts(addrs));
+    }
+    if old.is_none_or(|o| o.routes != ip.routes) {
+        p.insert("route-data".into(), dicts(routes));
+    }
+    if old.is_none_or(|o| o.gateway != ip.gateway) {
+        match gateway {
+            Some(g) => p.insert("gateway".into(), ov(g)),
+            None => p.remove("gateway"),
+        };
+    }
+    let dns_new = old.is_none_or(|o| o.dns != ip.dns);
+    if dns_new {
+        if p.contains_key("dns-data") {
+            let stored = p.strs("dns-data");
+            p.insert("dns-data".into(), ov(dns_data(&stored, &ip.dns)));
+        } else if v6 {
+            p.insert("dns".into(), ov(dns6));
+        } else {
+            p.insert("dns".into(), ov(dns4));
+        }
+    }
+    if p.contains_key("dns-data") {
+        p.remove("dns");
     }
     // Servers of your own with an automatic address replace the network's.
-    p.insert(
-        "ignore-auto-dns".into(),
-        ov(!ip.dns.is_empty() && ip.method == IpMethod::Auto),
-    );
+    if dns_new || method_new {
+        p.insert(
+            "ignore-auto-dns".into(),
+            ov(!ip.dns.is_empty() && ip.method == IpMethod::Auto),
+        );
+    }
     Ok(())
 }
 
@@ -712,12 +735,17 @@ fn file_blob(path: &str) -> Value<'static> {
     Value::from(b)
 }
 
-fn write_eap(s: &mut Settings, e: &Eap, secrets: &Secrets) -> Result<(), String> {
+fn write_eap(s: &mut Settings, e: &Eap, old: Option<&Eap>, secrets: &Secrets) -> Result<(), String> {
     if e.identity.trim().is_empty() {
         return Err("802.1X needs an identity".into());
     }
     let p = s.entry("802-1x".into()).or_default();
-    p.insert("eap".into(), ov(vec![e.method.nm()]));
+    // Only what differs from what was read is written: an EAP method Ley doesn't know reads
+    // as PEAP, and a certificate that is no file reads as no path.
+    let method_new = old.is_none_or(|o| o.method != e.method);
+    if method_new {
+        p.insert("eap".into(), ov(vec![e.method.nm()]));
+    }
     p.insert("identity".into(), ov(e.identity.trim()));
     let opt = |p: &mut HashMap<String, OwnedValue>, k: &str, v: &str| {
         if v.trim().is_empty() {
@@ -726,43 +754,63 @@ fn write_eap(s: &mut Settings, e: &Eap, secrets: &Secrets) -> Result<(), String>
             p.insert(k.into(), ov(v.trim()));
         }
     };
-    opt(p, "anonymous-identity", &e.anonymous_identity);
-    opt(p, "domain-suffix-match", &e.server_name);
-    if e.method == EapMethod::Tls {
-        p.remove("phase2-auth");
-        if e.client_cert.is_empty() || e.private_key.is_empty() {
-            return Err("TLS needs a certificate and a key".into());
-        }
-        p.insert("client-cert".into(), ov(file_blob(&e.client_cert)));
-        p.insert("private-key".into(), ov(file_blob(&e.private_key)));
-        if let Some(pw) = &secrets.private_key_password {
-            p.insert("private-key-password".into(), ov(pw.as_str()));
-            p.insert("private-key-password-flags".into(), ov(0u32));
-        }
-    } else {
-        let inner = if e.inner.is_empty() {
-            "mschapv2"
-        } else {
-            e.inner.as_str()
-        };
-        p.insert("phase2-auth".into(), ov(inner));
-        p.remove("client-cert");
-        p.remove("private-key");
-        if let Some(pw) = &secrets.eap_password {
-            p.insert("password".into(), ov(pw.as_str()));
-            p.insert("password-flags".into(), ov(0u32));
-        }
+    if old.is_none_or(|o| o.anonymous_identity != e.anonymous_identity) {
+        opt(p, "anonymous-identity", &e.anonymous_identity);
+    }
+    if old.is_none_or(|o| o.server_name != e.server_name) {
+        opt(p, "domain-suffix-match", &e.server_name);
     }
     for path in [&e.ca_cert, &e.client_cert, &e.private_key] {
         if path.contains('\0') || (!path.is_empty() && !path.starts_with('/')) {
             return Err(format!("{path} is not an absolute path"));
         }
     }
-    if e.ca_cert.is_empty() {
-        p.remove("ca-cert");
+    let file = |p: &mut HashMap<String, OwnedValue>, k: &str, v: &str, was: Option<&String>| {
+        if was.is_some_and(|was| was == v) {
+            return;
+        }
+        if v.is_empty() {
+            p.remove(k);
+        } else {
+            p.insert(k.into(), ov(file_blob(v)));
+        }
+    };
+    if e.method == EapMethod::Tls {
+        if method_new {
+            p.remove("phase2-auth");
+            p.remove("phase2-autheap");
+        }
+        if !p.contains_key("client-cert") && e.client_cert.is_empty()
+            || !p.contains_key("private-key") && e.private_key.is_empty()
+        {
+            return Err("TLS needs a certificate and a key".into());
+        }
+        file(p, "client-cert", &e.client_cert, old.map(|o| &o.client_cert));
+        file(p, "private-key", &e.private_key, old.map(|o| &o.private_key));
+        if let Some(pw) = &secrets.private_key_password {
+            p.insert("private-key-password".into(), ov(pw.as_str()));
+            p.insert("private-key-password-flags".into(), ov(0u32));
+        }
     } else {
-        p.insert("ca-cert".into(), ov(file_blob(&e.ca_cert)));
+        if method_new || old.is_none_or(|o| o.inner != e.inner) {
+            let inner = if e.inner.is_empty() {
+                "mschapv2"
+            } else {
+                e.inner.as_str()
+            };
+            p.remove("phase2-autheap");
+            p.insert("phase2-auth".into(), ov(inner));
+        }
+        if method_new {
+            p.remove("client-cert");
+            p.remove("private-key");
+        }
+        if let Some(pw) = &secrets.eap_password {
+            p.insert("password".into(), ov(pw.as_str()));
+            p.insert("password-flags".into(), ov(0u32));
+        }
     }
+    file(p, "ca-cert", &e.ca_cert, old.map(|o| &o.ca_cert));
     Ok(())
 }
 
@@ -771,7 +819,20 @@ pub fn valid_psk(psk: &str) -> bool {
     (8..=63).contains(&psk.len()) || (psk.len() == 64 && psk.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn write_kind(s: &mut Settings, p: &Profile, secrets: &Secrets) -> Result<(), String> {
+/// The `key-mgmt` a security is written as.
+fn key_mgmt(security: &WifiSecurity) -> Option<&'static str> {
+    match security {
+        WifiSecurity::Open => None,
+        WifiSecurity::Owe => Some("owe"),
+        WifiSecurity::Wep => Some("none"),
+        WifiSecurity::Personal => Some("wpa-psk"),
+        WifiSecurity::Wpa3 => Some("sae"),
+        WifiSecurity::Enterprise(_) => Some("wpa-eap"),
+    }
+}
+
+fn write_kind(s: &mut Settings, p: &Profile, old: Option<&Profile>, secrets: &Secrets) -> Result<(), String> {
+    let mac_new = old.is_none_or(|o| o.mac != p.mac);
     match &p.kind {
         Kind::Wifi {
             ssid,
@@ -781,27 +842,32 @@ fn write_kind(s: &mut Settings, p: &Profile, secrets: &Secrets) -> Result<(), St
             if ssid.is_empty() || ssid.len() > 32 {
                 return Err("an SSID is 1 to 32 bytes".into());
             }
+            let (old_ssid, old_security) = match old.map(|o| &o.kind) {
+                Some(Kind::Wifi { ssid, security, .. }) => (Some(ssid), Some(security)),
+                _ => (None, None),
+            };
             let w = s.entry("802-11-wireless".into()).or_default();
-            w.insert("ssid".into(), ov(ssid.as_bytes().to_vec()));
+            // the text is a lossy reading of the stored bytes: the same text keeps them
+            if old_ssid != Some(ssid) {
+                w.insert("ssid".into(), ov(ssid.as_bytes().to_vec()));
+            }
             w.insert("hidden".into(), ov(*hidden));
             w.entry("mode".into()).or_insert_with(|| ov("infrastructure"));
-            write_mac(w, p.mac);
-            let key_mgmt = match security {
-                WifiSecurity::Open => None,
-                WifiSecurity::Owe => Some("owe"),
-                WifiSecurity::Wep => Some("none"),
-                WifiSecurity::Personal => Some("wpa-psk"),
-                WifiSecurity::Wpa3 => Some("sae"),
-                WifiSecurity::Enterprise(_) => Some("wpa-eap"),
-            };
-            match key_mgmt {
+            if mac_new {
+                write_mac(w, p.mac);
+            }
+            // the same kind of security keeps its stored `key-mgmt` (`ieee8021x`, suite B)
+            let same = old_security.is_some_and(|o| key_mgmt(o) == key_mgmt(security));
+            match key_mgmt(security) {
                 None => {
                     s.remove("802-11-wireless-security");
                     s.remove("802-1x");
                 }
                 Some(k) => {
                     let sec = s.entry("802-11-wireless-security".into()).or_default();
-                    sec.insert("key-mgmt".into(), ov(k));
+                    if !same {
+                        sec.insert("key-mgmt".into(), ov(k));
+                    }
                     if let Some(psk) = &secrets.psk {
                         match security {
                             WifiSecurity::Wep => {
@@ -819,8 +885,12 @@ fn write_kind(s: &mut Settings, p: &Profile, secrets: &Secrets) -> Result<(), St
                         }
                     }
                     if let WifiSecurity::Enterprise(e) = security {
-                        write_eap(s, e, secrets)?;
-                    } else {
+                        let old = match old_security {
+                            Some(WifiSecurity::Enterprise(o)) => Some(o),
+                            _ => None,
+                        };
+                        write_eap(s, e, old, secrets)?;
+                    } else if !same {
                         s.remove("802-1x");
                     }
                 }
@@ -828,7 +898,9 @@ fn write_kind(s: &mut Settings, p: &Profile, secrets: &Secrets) -> Result<(), St
         }
         Kind::Ethernet => {
             let e = s.entry("802-3-ethernet".into()).or_default();
-            write_mac(e, p.mac);
+            if mac_new {
+                write_mac(e, p.mac);
+            }
         }
         Kind::WireGuard {
             listen_port,
@@ -914,6 +986,9 @@ pub fn apply(s: &mut Settings, p: &Profile, secrets: &Secrets) -> Result<(), Str
     if p.id.trim().is_empty() {
         return Err("a connection needs a name".into());
     }
+    // what the stored settings read as: none for a new connection
+    let old = s.contains_key("connection").then(|| parse("", s));
+    let old = old.as_ref();
     {
         let c = s.entry("connection".into()).or_default();
         c.insert("id".into(), ov(p.id.trim()));
@@ -921,27 +996,38 @@ pub fn apply(s: &mut Settings, p: &Profile, secrets: &Secrets) -> Result<(), Str
         if !p.uuid.is_empty() {
             c.insert("uuid".into(), ov(p.uuid.as_str()));
         }
-        c.insert("autoconnect".into(), ov(p.autoconnect));
-        c.insert("autoconnect-priority".into(), ov(p.priority));
-        c.insert(
-            "metered".into(),
-            ov(match p.metered {
-                Metered::Guess => 0i32,
-                Metered::Yes => 1,
-                Metered::No => 2,
-            }),
-        );
-        c.insert("secondaries".into(), ov(p.secondaries.clone()));
+        if old.is_none_or(|o| o.autoconnect != p.autoconnect) {
+            c.insert("autoconnect".into(), ov(p.autoconnect));
+        }
+        if old.is_none_or(|o| o.priority != p.priority) {
+            c.insert("autoconnect-priority".into(), ov(p.priority));
+        }
+        if old.is_none_or(|o| o.metered != p.metered) {
+            c.insert(
+                "metered".into(),
+                ov(match p.metered {
+                    Metered::Guess => 0i32,
+                    Metered::Yes => 1,
+                    Metered::No => 2,
+                }),
+            );
+        }
+        if old.is_none_or(|o| o.secondaries != p.secondaries) {
+            c.insert("secondaries".into(), ov(p.secondaries.clone()));
+        }
         if p.interface.is_empty() {
             c.remove("interface-name");
         } else {
             c.insert("interface-name".into(), ov(p.interface.as_str()));
         }
     }
-    write_kind(s, p, secrets)?;
+    write_kind(s, p, old, secrets)?;
     if !matches!(p.kind, Kind::Other(_)) {
-        write_ip(s, "ipv4", &p.ipv4)?;
-        write_ip(s, "ipv6", &p.ipv6)?;
+        write_ip(s, "ipv4", &p.ipv4, old.map(|o| &o.ipv4))?;
+        write_ip(s, "ipv6", &p.ipv6, old.map(|o| &o.ipv6))?;
+        if old.is_some_and(|o| o.proxy == p.proxy) {
+            return Ok(());
+        }
         let px = s.entry("proxy".into()).or_default();
         match &p.proxy {
             Proxy::None => {
@@ -975,6 +1061,87 @@ pub fn apply(s: &mut Settings, p: &Profile, secrets: &Secrets) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// The settings of a Wi-Fi profile that hold secrets.
+pub const WIFI_SECRETS: [&str; 2] = ["802-11-wireless-security", "802-1x"];
+
+/// An `Update` replaces the profile: puts the stored secrets (a `GetSecrets` reply) back into
+/// the settings that are still there, where nothing else was written.
+pub fn keep_secrets(s: &mut Settings, stored: Settings) {
+    for (setting, values) in stored {
+        if let Some(p) = s
+            .get_mut(&setting)
+            .filter(|_| WIFI_SECRETS.contains(&setting.as_str()))
+        {
+            for (k, v) in values {
+                p.entry(k).or_insert(v);
+            }
+        }
+    }
+}
+
+/// Writes a password typed into the prompt where the profile's security reads it.
+pub fn set_password(s: &mut Settings, password: &str) {
+    let text = |setting: &str, key: &str| props(s, setting).and_then(|p| p.str(key));
+    let key_mgmt = text("802-11-wireless-security", "key-mgmt");
+    let leap = text("802-11-wireless-security", "auth-alg").as_deref() == Some("leap");
+    let tls = props(s, "802-1x").is_some_and(|p| p.strs("eap").first().is_some_and(|m| m == "tls"));
+    let (setting, key, flags) = match key_mgmt.as_deref() {
+        Some("ieee8021x") if leap => ("802-11-wireless-security", "leap-password", "leap-password-flags"),
+        Some("wpa-eap" | "wpa-eap-suite-b-192" | "ieee8021x") if tls => {
+            ("802-1x", "private-key-password", "private-key-password-flags")
+        }
+        Some("wpa-eap" | "wpa-eap-suite-b-192" | "ieee8021x") => ("802-1x", "password", "password-flags"),
+        Some("none") => {
+            let index = props(s, "802-11-wireless-security").and_then(|p| p.i64("wep-tx-keyidx"));
+            let key = match index {
+                Some(1) => "wep-key1",
+                Some(2) => "wep-key2",
+                Some(3) => "wep-key3",
+                _ => "wep-key0",
+            };
+            ("802-11-wireless-security", key, "wep-key-flags")
+        }
+        _ => ("802-11-wireless-security", "psk", "psk-flags"),
+    };
+    let p = s.entry(setting.to_owned()).or_default();
+    p.insert(key.to_owned(), ov(password));
+    p.insert(flags.to_owned(), ov(0u32));
+    if setting == "802-11-wireless-security" {
+        p.entry("key-mgmt".to_owned()).or_insert_with(|| ov("wpa-psk"));
+    }
+}
+
+/// `GetSettings` gives addresses, routes and DNS servers twice, and NM takes the old form over
+/// the new one: it loses what the new one alone can say (a DNS server's name, a route's table),
+/// and NM refuses some of it. Drop it before an `Update`.
+pub fn drop_old_forms(s: &mut Settings) {
+    for ip in ["ipv4", "ipv6"] {
+        if let Some(ip) = s.get_mut(ip) {
+            ip.remove("addresses");
+            ip.remove("routes");
+            if ip.contains_key("dns-data") {
+                ip.remove("dns");
+            }
+        }
+    }
+}
+
+/// The `dns-data` of an edited server list: a server that stays keeps its stored spelling,
+/// with its name (`1.1.1.1#one.example`).
+fn dns_data(stored: &[String], servers: &[String]) -> Vec<String> {
+    let address = |s: &str| s.split('#').next().unwrap_or(s).trim().parse::<IpAddr>().ok();
+    servers
+        .iter()
+        .map(|new| {
+            let wanted = address(new);
+            let old = stored
+                .iter()
+                .find(|old| wanted.is_some() && address(old) == wanted);
+            old.unwrap_or(new).trim().to_owned()
+        })
+        .collect()
 }
 
 /// A random version 4 UUID.
@@ -1304,5 +1471,144 @@ mod tests {
         );
         assert!(wifi_qr("Uni", &WifiSecurity::Enterprise(Eap::default()), Some("x"), false).is_none());
         assert!(wifi_qr("Home", &WifiSecurity::Personal, None, false).is_none());
+    }
+
+    #[test]
+    fn an_edit_leaves_what_ley_cannot_show() {
+        let text = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
+        let mut s = Settings::new();
+        let mut set = |a: &str, b: &str, v: OwnedValue| {
+            s.entry(a.to_owned()).or_default().insert(b.to_owned(), v);
+        };
+        set("connection", "id", text("corp"));
+        set("connection", "uuid", text("u1"));
+        set("connection", "type", text("802-11-wireless"));
+        // "Kávézó" in ISO 8859-2: not UTF-8
+        set("802-11-wireless", "ssid", ov(b"K\xe1v\xe9z\xf3".to_vec()));
+        set(
+            "802-11-wireless-security",
+            "key-mgmt",
+            text("wpa-eap-suite-b-192"),
+        );
+        set("802-1x", "eap", ov(vec!["fast"]));
+        set("802-1x", "identity", text("me"));
+        set("802-1x", "phase2-autheap", text("gtc"));
+        set("802-1x", "ca-cert", ov(vec![0x30u8, 0x82, 1, 2]));
+        set("ipv4", "method", text("auto"));
+        set("ipv4", "ignore-auto-dns", ov(false));
+        set("ipv4", "dns", ov(vec![u32::from_ne_bytes([1, 1, 1, 1])]));
+        set(
+            "ipv4",
+            "route-data",
+            dicts(vec![HashMap::from([
+                ("dest".to_owned(), Value::from("10.0.0.0")),
+                ("prefix".to_owned(), Value::U32(8)),
+                ("table".to_owned(), Value::U32(100)),
+            ])]),
+        );
+        set("ipv6", "method", text("ignore"));
+        let before: Settings = s
+            .iter()
+            .map(|(k, v)| {
+                let v = v.iter().map(|(k, v)| (k.clone(), v.try_clone().unwrap()));
+                (k.clone(), v.collect())
+            })
+            .collect();
+
+        let mut p = parse("/x", &s);
+        p.metered = Metered::Yes;
+        apply(&mut s, &p, &Secrets::default()).unwrap();
+
+        for (setting, values) in &before {
+            for (key, value) in values {
+                assert_eq!(s[setting].get(key), Some(value), "{setting}.{key}");
+            }
+        }
+        assert_eq!(get(&s, "connection", "metered"), &OwnedValue::from(1i32));
+    }
+
+    #[test]
+    fn a_typed_password_goes_where_the_security_reads_it() {
+        let text = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
+        let profile = |key_mgmt: &str, eap: Option<&str>| {
+            let mut s = Settings::new();
+            s.entry("802-11-wireless-security".into())
+                .or_default()
+                .insert("key-mgmt".into(), text(key_mgmt));
+            if let Some(m) = eap {
+                s.entry("802-1x".into())
+                    .or_default()
+                    .insert("eap".into(), ov(vec![m]));
+            }
+            s
+        };
+        for (key_mgmt, eap, setting, key) in [
+            ("wpa-psk", None, "802-11-wireless-security", "psk"),
+            ("sae", None, "802-11-wireless-security", "psk"),
+            ("none", None, "802-11-wireless-security", "wep-key0"),
+            ("wpa-eap", Some("peap"), "802-1x", "password"),
+            ("wpa-eap", Some("tls"), "802-1x", "private-key-password"),
+        ] {
+            let mut s = profile(key_mgmt, eap);
+            set_password(&mut s, "typed");
+            assert_eq!(get(&s, setting, key), &text("typed"), "{key_mgmt} {eap:?}");
+            // the stored ones come back beside it, never over it
+            let mut stored = Settings::new();
+            let kept = stored.entry(setting.into()).or_default();
+            kept.insert(key.into(), text("old"));
+            kept.insert("pin".into(), text("1234"));
+            keep_secrets(&mut s, stored);
+            assert_eq!(get(&s, setting, key), &text("typed"));
+            assert_eq!(get(&s, setting, "pin"), &text("1234"));
+        }
+    }
+
+    #[test]
+    fn a_dns_server_keeps_its_name() {
+        let stored = || {
+            let mut s = Settings::new();
+            let mut set = |a: &str, b: &str, v: OwnedValue| {
+                s.entry(a.to_owned()).or_default().insert(b.to_owned(), v);
+            };
+            let text = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
+            set("connection", "id", text("wired"));
+            set("connection", "uuid", text("u1"));
+            set("connection", "type", text("802-3-ethernet"));
+            // as NM gives them: twice, and the old form has no name
+            set("ipv4", "dns", ov(vec![u32::from_ne_bytes([1, 1, 1, 1])]));
+            set("ipv4", "dns-data", ov(vec!["1.1.1.1#one.example"]));
+            s
+        };
+        let names = |s: &Settings| {
+            assert!(!s["ipv4"].contains_key("dns"), "NM would take the old form");
+            s["ipv4"]["dns-data"].try_clone().unwrap()
+        };
+
+        let mut s = stored();
+        let mut p = parse("/x", &s);
+        p.priority = 3;
+        apply(&mut s, &p, &Secrets::default()).unwrap();
+        assert_eq!(names(&s), ov(vec!["1.1.1.1#one.example"]));
+
+        let mut s = stored();
+        p.ipv4.dns.push("9.9.9.9".into());
+        apply(&mut s, &p, &Secrets::default()).unwrap();
+        assert_eq!(names(&s), ov(vec!["1.1.1.1#one.example", "9.9.9.9"]));
+
+        let mut s = stored();
+        drop_old_forms(&mut s);
+        assert_eq!(names(&s), ov(vec!["1.1.1.1#one.example"]));
+    }
+
+    #[test]
+    fn a_wep_password_goes_to_the_key_in_use() {
+        let text = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
+        let mut s = Settings::new();
+        let sec = s.entry("802-11-wireless-security".into()).or_default();
+        sec.insert("key-mgmt".into(), text("none"));
+        sec.insert("wep-tx-keyidx".into(), OwnedValue::from(2u32));
+        set_password(&mut s, "typed");
+        assert_eq!(get(&s, "802-11-wireless-security", "wep-key2"), &text("typed"));
+        assert!(!s["802-11-wireless-security"].contains_key("wep-key0"));
     }
 }

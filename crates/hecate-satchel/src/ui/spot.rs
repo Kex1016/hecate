@@ -234,7 +234,7 @@ impl Spot {
         if let Some(t) = &e.link_target {
             let ink = if e.is_broken_link() { Ink::Love } else { Ink::Text };
             let word = if e.is_broken_link() { " (broken)" } else { "" };
-            out.push(("link to", format!("{}{word}", t.display()), ink));
+            out.push(("link to", format!("{}{word}", fmt::name(t.as_os_str())), ink));
         }
         out.push((
             "where",

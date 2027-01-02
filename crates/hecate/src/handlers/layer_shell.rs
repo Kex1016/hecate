@@ -135,6 +135,7 @@ impl State {
                         // Another client's open menu would keep the keyboard through its grab.
                         let client = smithay::reexports::wayland_server::Resource::client(root);
                         self.end_grabs(client.as_ref());
+                        self.end_focus_grab_of_others(client.as_ref());
                     }
                     self.set_keyboard_focus(Some(root.clone()), smithay::utils::SERIAL_COUNTER.next_serial());
                 }
@@ -159,6 +160,21 @@ impl State {
                 .is_some_and(|l| {
                     l.cached_state().keyboard_interactivity == wlr_layer::KeyboardInteractivity::Exclusive
                         && crate::utils::is_mapped(l.wl_surface())
+                })
+        })
+    }
+
+    /// Is the keyboard on a layer surface with the `no_input_method` rule, or on a popup of one?
+    pub(super) fn keyboard_on_no_input_method_layer(&self) -> bool {
+        let Some(focus) = self.hecate.seat.get_keyboard().and_then(|k| k.current_focus()) else {
+            return false;
+        };
+        self.hecate.wm.outputs().any(|o| {
+            layer_map_for_output(o)
+                .layer_for_surface(&focus, WindowSurfaceType::ALL)
+                .is_some_and(|l| {
+                    crate::render::layer_rules_for(&self.hecate.config, l.namespace()).no_input_method
+                        == Some(true)
                 })
         })
     }

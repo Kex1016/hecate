@@ -89,9 +89,16 @@ pub fn bus() -> Option<Bus> {
 
 /// What polkit was asked: `(who, action)`.
 pub type Asked = Arc<Mutex<Vec<(String, String)>>>;
+/// What each prompt said (`polkit.message`), empty when the action's own words were left.
+pub type Said = Arc<Mutex<Vec<String>>>;
+
+/// Runs while a prompt is open, before the answer.
+pub type During = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
 
 pub struct FakePolkit {
+    pub during: During,
     pub asked: Asked,
+    pub said: Said,
     pub deny: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -101,15 +108,20 @@ impl FakePolkit {
         &self,
         subject: (String, HashMap<String, OwnedValue>),
         action_id: String,
-        _details: HashMap<String, String>,
+        mut details: HashMap<String, String>,
         flags: u32,
         _cancellation_id: String,
     ) -> (bool, bool, HashMap<String, String>) {
         assert_eq!(subject.0, "system-bus-name");
         assert_eq!(flags, 1, "the agent may ask for the password");
         let who: String = subject.1["name"].clone().try_into().unwrap();
+        if let Some(during) = &mut *self.during.lock().unwrap() {
+            during();
+        }
         let ok = !self.deny.lock().unwrap().contains(&action_id);
         self.asked.lock().unwrap().push((who, action_id));
+        let said = details.remove("polkit.message").unwrap_or_default();
+        self.said.lock().unwrap().push(said);
         (ok, false, HashMap::new())
     }
 }
@@ -119,13 +131,18 @@ pub struct Rig {
     _helper: Connection,
     _polkit: Connection,
     pub client: Connection,
+    pub idle: Arc<crate::Idle>,
+    pub during: During,
     pub asked: Asked,
+    pub said: Said,
     pub deny: Arc<Mutex<HashSet<String>>>,
 }
 
 pub async fn rig() -> Option<Rig> {
     let bus = bus()?;
     let asked = Asked::default();
+    let said = Said::default();
+    let during = During::default();
     let deny = Arc::new(Mutex::new(HashSet::new()));
     let polkit = Builder::address(bus.address.as_str())
         .unwrap()
@@ -134,7 +151,9 @@ pub async fn rig() -> Option<Rig> {
         .serve_at(
             "/org/freedesktop/PolicyKit1/Authority",
             FakePolkit {
+                during: during.clone(),
                 asked: asked.clone(),
+                said: said.clone(),
                 deny: deny.clone(),
             },
         )
@@ -142,12 +161,10 @@ pub async fn rig() -> Option<Rig> {
         .build()
         .await
         .unwrap();
-    let helper = crate::serve(
-        Builder::address(bus.address.as_str()).unwrap(),
-        Arc::new(crate::Idle::new()),
-    )
-    .await
-    .unwrap();
+    let idle = Arc::new(crate::Idle::new());
+    let helper = crate::serve(Builder::address(bus.address.as_str()).unwrap(), idle.clone())
+        .await
+        .unwrap();
     let client = Builder::address(bus.address.as_str())
         .unwrap()
         .build()
@@ -158,7 +175,10 @@ pub async fn rig() -> Option<Rig> {
         _helper: helper,
         _polkit: polkit,
         client,
+        idle,
+        during,
         asked,
+        said,
         deny,
     })
 }

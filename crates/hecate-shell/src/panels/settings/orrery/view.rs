@@ -9,6 +9,7 @@ use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Size};
 
 use super::layout::{self, Rect, SnapLine};
 use super::{Fit, Msg, Orrery};
+use crate::panels::common;
 use crate::panels::settings::items::Entry;
 use crate::panels::settings::{Message, Settings};
 
@@ -159,7 +160,7 @@ fn keep_bar<'a>(o: &'a Orrery) -> Element<'a, Message> {
         Space::new().width(Length::Fill),
         InkButton::new("keep enter")
             .gold()
-            .disabled(busy)
+            .disabled(busy || !o.may_keep())
             .on_press(m(Msg::Keep)),
         InkButton::new("go back esc")
             .muted()
@@ -169,7 +170,7 @@ fn keep_bar<'a>(o: &'a Orrery) -> Element<'a, Message> {
     .spacing(18.)
     .align_y(Alignment::Center);
     column![
-        accent_bar(r.into()),
+        common::drawn(accent_bar(r.into()), o.generation, m(Msg::Drawn(o.generation))),
         container(
             caption(
                 "Nothing else can be changed until this is answered. No answer means it goes back, \

@@ -2,9 +2,13 @@
 
 use std::sync::Arc;
 
-use zbus::zvariant::Value;
+use crate::services::value::{Lean, LeanProps, PropsExt, Scaled};
 
-use crate::services::value::{Props, PropsExt};
+/// The longest text kept, in characters.
+pub(super) const TEXT: usize = 1000;
+/// Sizes of one icon that are kept, and the longest side of one.
+const SIZES: usize = 16;
+const SIDE: i32 = 1024;
 
 /// One size of an icon, RGBA8 (converted from the item's ARGB32 in network order).
 #[derive(Debug, Clone, PartialEq)]
@@ -100,12 +104,12 @@ impl Item {
         s
     }
 
-    pub fn merge(&mut self, p: &Props) {
+    pub fn merge(&mut self, p: &LeanProps) {
         if let Some(v) = p.str("Id") {
-            self.id = v;
+            self.id = cut(v);
         }
         if let Some(v) = p.str("Title") {
-            self.title = v;
+            self.title = cut(v);
         }
         if let Some(v) = p.str("Category") {
             self.category = v;
@@ -120,25 +124,25 @@ impl Item {
         if let Some(v) = p.str("IconName") {
             self.icon.name = v;
         }
-        if let Some(v) = p.get("IconPixmap") {
+        if let Some(Lean::Icons(v)) = p.get("IconPixmap") {
             self.icon.pixmaps = pixmaps(v);
         }
         if let Some(v) = p.str("OverlayIconName") {
             self.overlay.name = v;
         }
-        if let Some(v) = p.get("OverlayIconPixmap") {
+        if let Some(Lean::Icons(v)) = p.get("OverlayIconPixmap") {
             self.overlay.pixmaps = pixmaps(v);
         }
         if let Some(v) = p.str("AttentionIconName") {
             self.attention.name = v;
         }
-        if let Some(v) = p.get("AttentionIconPixmap") {
+        if let Some(Lean::Icons(v)) = p.get("AttentionIconPixmap") {
             self.attention.pixmaps = pixmaps(v);
         }
         if let Some(v) = p.str("IconThemePath") {
             self.icon_theme_path = v;
         }
-        if let Some(v) = p.get("ToolTip") {
+        if let Some(Lean::Tooltip(v)) = p.get("ToolTip") {
             self.tooltip = tooltip(v);
         }
         if let Some(v) = p.bool("ItemIsMenu") {
@@ -150,42 +154,21 @@ impl Item {
     }
 }
 
-fn unwrap<'a>(v: &'a Value<'a>) -> &'a Value<'a> {
-    match v {
-        Value::Value(b) => unwrap(b),
-        v => v,
+/// At most [`TEXT`] characters.
+pub(super) fn cut(mut s: String) -> String {
+    if let Some((at, _)) = s.char_indices().nth(TEXT) {
+        s.truncate(at);
     }
+    s
 }
 
 /// `a(iiay)`, ARGB32 in network byte order, to RGBA8.
-pub fn pixmaps(v: &Value<'_>) -> Vec<Pixmap> {
-    let Value::Array(a) = unwrap(v) else { return vec![] };
-    a.iter()
-        .filter_map(|e| {
-            let Value::Structure(s) = unwrap(e) else {
-                return None;
-            };
-            let f = s.fields();
-            let (Some(Value::I32(w)), Some(Value::I32(h))) = (f.first(), f.get(1)) else {
-                return None;
-            };
-            let bytes = bytes(f.get(2)?)?;
-            argb_to_rgba(*w, *h, &bytes)
-        })
+pub fn pixmaps(v: &[Scaled]) -> Vec<Pixmap> {
+    v.iter()
+        .filter(|(w, h, _)| *w <= SIDE && *h <= SIDE)
+        .filter_map(|(w, h, data)| argb_to_rgba(*w, *h, data))
+        .take(SIZES)
         .collect()
-}
-
-fn bytes(v: &Value<'_>) -> Option<Vec<u8>> {
-    match unwrap(v) {
-        Value::Array(a) => a
-            .iter()
-            .map(|b| match b {
-                Value::U8(b) => Some(*b),
-                _ => None,
-            })
-            .collect(),
-        _ => None,
-    }
 }
 
 pub fn argb_to_rgba(w: i32, h: i32, data: &[u8]) -> Option<Pixmap> {
@@ -207,18 +190,13 @@ pub fn argb_to_rgba(w: i32, h: i32, data: &[u8]) -> Option<Pixmap> {
 }
 
 /// `(sa(iiay)ss)`: icon name, pixmaps, title, description.
-fn tooltip(v: &Value<'_>) -> Tooltip {
-    let Value::Structure(s) = unwrap(v) else {
-        return Tooltip::default();
-    };
-    let f = s.fields();
-    let str_at = |i: usize| f.get(i).and_then(crate::services::value::str).unwrap_or_default();
+fn tooltip((name, icons, title, description): &(String, Vec<Scaled>, String, String)) -> Tooltip {
     Tooltip {
         icon: Icon {
-            name: str_at(0),
-            pixmaps: f.get(1).map(pixmaps).unwrap_or_default(),
+            name: name.clone(),
+            pixmaps: pixmaps(icons),
         },
-        title: str_at(2),
-        description: str_at(3),
+        title: cut(title.clone()),
+        description: cut(description.clone()),
     }
 }

@@ -1140,21 +1140,39 @@ fn line<'a>(
 
 /// The text with the part that matched in foam.
 fn match_segs(text: &str, matched: &str, ink: Ink) -> Vec<Seg> {
-    if !matched.is_empty() {
-        let lower = text.to_lowercase();
-        let m = matched.to_lowercase();
-        // byte offsets line up only when lower-casing kept every length
-        if lower.len() == text.len()
-            && let Some(at) = lower.find(&m)
-        {
-            return vec![
-                seg(&text[..at], ink),
-                seg(&text[at..at + m.len()], Ink::Foam),
-                seg(&text[at + m.len()..], ink),
-            ];
-        }
+    match found(text, matched) {
+        Some(at) => vec![
+            seg(&text[..at.start], ink),
+            seg(&text[at.clone()], Ink::Foam),
+            seg(&text[at.end..], ink),
+        ],
+        None => vec![seg(text, ink)],
     }
-    vec![seg(text, ink)]
+}
+
+/// Where `matched` is in `text`, in any case. Lower-casing can change how long a character is, so
+/// the place is counted in the characters of `text` itself.
+fn found(text: &str, matched: &str) -> Option<std::ops::Range<usize>> {
+    let want = matched.to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    text.char_indices().find_map(|(start, _)| {
+        let mut left = want.as_str();
+        for (i, c) in text[start..].char_indices() {
+            for low in c.to_lowercase() {
+                // a character that is more than what is left counts whole
+                if left.is_empty() {
+                    break;
+                }
+                left = left.strip_prefix(low)?;
+            }
+            if left.is_empty() {
+                return Some(start..start + i + c.len_utf8());
+            }
+        }
+        None
+    })
 }
 
 /// The prefixes, a small card each. The one in use stands up in its colour; pressing it again
@@ -1240,5 +1258,18 @@ mod tests {
         assert_eq!(copied(125.), "copied 2m ago");
         assert_eq!(copied(90_000.), "copied yesterday");
         assert_eq!(copied(200_000.), "copied 2 days ago");
+    }
+
+    #[test]
+    fn a_match_is_cut_at_the_texts_own_characters() {
+        // as long in bytes lower-cased, with every place in between moved
+        let name = "\u{130}é\u{1e9e}.txt";
+        assert_eq!(name.len(), name.to_lowercase().len());
+        assert_eq!(found(name, "é").map(|at| &name[at]), Some("é"));
+        assert_eq!(found(name, "ß").map(|at| &name[at]), Some("\u{1e9e}"));
+        assert_eq!(found("My Report", "REP").map(|at| &"My Report"[at]), Some("Rep"));
+        assert_eq!(found("aab", "ab"), Some(1..3));
+        assert_eq!(found("x", "xy"), None);
+        assert_eq!(found("x", ""), None);
     }
 }

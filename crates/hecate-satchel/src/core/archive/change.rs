@@ -67,11 +67,7 @@ impl Change {
 
 impl CustomJob for Change {
     fn title(&self) -> String {
-        let name = self
-            .archive
-            .name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = self.archive.name().map(names::shown).unwrap_or_default();
         match &self.edit {
             Edit::Add { sources, .. } => format!("add {} items to {name}", sources.len()),
             Edit::Delete { paths } => format!("delete {} items from {name}", paths.len()),

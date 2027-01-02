@@ -33,12 +33,22 @@ pub(crate) struct Index {
     /// Some entry is encrypted.
     pub encrypted: bool,
     pub headers: u64,
+    /// Folders made only because a path goes through them: one entry can make many.
+    pub implied: u64,
     /// Bytes of every file's data, as the headers say.
     pub total_size: u64,
     pub files: u64,
 }
 
 pub(crate) const ROOT: NodeId = 0;
+
+/// Most folders and names in one entry's path. Linux opens paths of up to 4096 bytes, so none
+/// that could be extracted whole has more; a few hundred bytes of archive can claim any number.
+const MAX_DEPTH: usize = 2048;
+
+/// An entry's path has more parts than [`MAX_DEPTH`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooDeep;
 
 fn time(t: Option<(i64, i64)>) -> Option<SystemTime> {
     let (s, ns) = t?;
@@ -141,6 +151,7 @@ impl Index {
             filters: vec![],
             encrypted: false,
             headers: 0,
+            implied: 0,
             total_size: 0,
             files: 0,
         }
@@ -188,21 +199,22 @@ impl Index {
         (id, true)
     }
 
-    /// Adds the header at position `ordinal`. Returns the browse path and the nodes it created
-    /// (folders it implied first, then its own when new), each with its path.
-    pub fn insert(&mut self, h: &Header, ordinal: u64) -> (PathBuf, Vec<(PathBuf, NodeId)>) {
+    /// Adds the header at position `ordinal`. Returns the nodes it created (folders it implied
+    /// first, then its own when new), each after the folder it is in.
+    pub fn insert(&mut self, h: &Header, ordinal: u64) -> Result<Vec<(NodeId, NodeId)>, TooDeep> {
         self.headers = self.headers.max(ordinal + 1);
         let path = browse_path(&h.path);
         let mut created = Vec::new();
         let comps: Vec<&std::ffi::OsStr> = path.iter().collect();
+        if comps.len() > MAX_DEPTH {
+            return Err(TooDeep);
+        }
         let Some((last, dirs)) = comps.split_last() else {
             // the archive's own root (`./`): nothing to show
-            return (path, created);
+            return Ok(created);
         };
         let mut id = ROOT;
-        let mut at = PathBuf::new();
         for d in dirs {
-            at.push(d);
             let (next, new) = self.child(id, d, || Node {
                 entry: implied_dir(d.to_os_string()),
                 children: Some(HashMap::new()),
@@ -216,7 +228,8 @@ impl Index {
                 n.entry.kind = Kind::Dir;
             }
             if new {
-                created.push((at.clone(), next));
+                self.implied += 1;
+                created.push((id, next));
             }
             id = next;
         }
@@ -236,7 +249,7 @@ impl Index {
         };
         let (me, new) = self.child(id, last, || node.clone());
         if new {
-            created.push((path.clone(), me));
+            created.push((id, me));
         } else {
             // a later header with the same path wins, but a folder keeps what's in it
             let old = &mut self.nodes[me as usize];
@@ -247,54 +260,64 @@ impl Index {
             };
             *old = Node { children, ..node };
         }
-        (path, created)
+        Ok(created)
     }
 
     /// Fills in what can only be known at the end: what symlinks point at and the sizes of hard
     /// links.
     pub fn finish(&mut self) {
-        let mut paths = Vec::new();
-        self.walk(ROOT, &mut PathBuf::new(), &mut paths);
-        for (path, id) in paths {
+        let mut kinds = Vec::new();
+        // a walk with one path and its own stack: the tree is as deep as the archive says
+        let mut at = PathBuf::new();
+        let mut open = vec![self.ids(ROOT).into_iter()];
+        while let Some(level) = open.last_mut() {
+            let Some(id) = level.next() else {
+                open.pop();
+                at.pop();
+                continue;
+            };
             let n = &self.nodes[id as usize];
-            if let Some(target) = n.entry.link_target.clone() {
-                let kind = resolve_inside(&path, target.as_os_str())
+            at.push(&n.entry.name);
+            if let Some(target) = &n.entry.link_target {
+                let kind = resolve_inside(&at, target.as_os_str())
                     .and_then(|p| self.lookup(&p))
                     .map(|t| self.nodes[t as usize].entry.kind)
                     // one level only: a link to a link shows as unknown
                     .map(|k| if k == Kind::Symlink { Kind::Unknown } else { k });
-                self.nodes[id as usize].entry.target_kind = kind;
-            } else if let Some(t) = n.hardlink.clone().and_then(|t| self.lookup(&t)) {
-                let size = self.nodes[t as usize].entry.size;
-                self.nodes[id as usize].entry.size = size;
-                self.nodes[id as usize].entry.allocated = size;
+                kinds.push((id, kind));
             }
-        }
-    }
-
-    fn walk(&self, id: NodeId, at: &mut PathBuf, out: &mut Vec<(PathBuf, NodeId)>) {
-        if let Some(c) = &self.nodes[id as usize].children {
-            for (name, &child) in c {
-                at.push(name);
-                out.push((at.clone(), child));
-                self.walk(child, at, out);
+            if n.children.is_some() {
+                open.push(self.ids(id).into_iter());
+            } else {
                 at.pop();
             }
         }
-    }
-
-    /// Every node under `id` (not `id` itself), with paths relative to it.
-    pub fn descendants(&self, id: NodeId) -> Vec<(PathBuf, NodeId)> {
-        let mut out = Vec::new();
-        self.walk(id, &mut PathBuf::new(), &mut out);
-        out
-    }
-
-    /// The symlink's target kind, for a row listed before the index was complete.
-    pub fn resolved(&self, path: &Path, entry: &mut Entry) {
-        if let Some(id) = self.lookup(path) {
-            entry.target_kind = self.nodes[id as usize].entry.target_kind;
+        for (id, kind) in kinds {
+            self.nodes[id as usize].entry.target_kind = kind;
         }
+        for id in 0..self.nodes.len() {
+            let target = self.nodes[id].hardlink.as_ref().and_then(|t| self.lookup(t));
+            if let Some(t) = target {
+                let size = self.nodes[t as usize].entry.size;
+                self.nodes[id].entry.size = size;
+                self.nodes[id].entry.allocated = size;
+            }
+        }
+    }
+
+    fn ids(&self, id: NodeId) -> Vec<NodeId> {
+        self.children(id).into_iter().flatten().collect()
+    }
+
+    /// Every node under `id` (not `id` itself).
+    pub fn descendants(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = self.ids(id);
+        let mut next = 0;
+        while let Some(&n) = out.get(next) {
+            out.extend(self.children(n).into_iter().flatten());
+            next += 1;
+        }
+        out
     }
 }
 
@@ -324,34 +347,37 @@ mod tests {
     #[test]
     fn implied_folders_duplicates_and_links() {
         let mut ix = Index::new(implied_dir("a.tar".into()));
-        let (_, c) = ix.insert(&h("x/y/z.txt", ffi::AE_IFREG, 5), 0);
+        let c = ix.insert(&h("x/y/z.txt", ffi::AE_IFREG, 5), 0).unwrap();
+        let at = |p: &str| ix.lookup(Path::new(p)).unwrap();
         assert_eq!(
-            c.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
-            vec![
-                PathBuf::from("x"),
-                PathBuf::from("x/y"),
-                PathBuf::from("x/y/z.txt")
+            c,
+            [
+                (ROOT, at("x")),
+                (at("x"), at("x/y")),
+                (at("x/y"), at("x/y/z.txt"))
             ]
         );
+        assert_eq!(ix.implied, 2);
+        assert_eq!(ix.descendants(ROOT), [at("x"), at("x/y"), at("x/y/z.txt")]);
         // the explicit folder header comes later and keeps the children
-        let (_, c) = ix.insert(&h("x/", ffi::AE_IFDIR, 0), 1);
+        let c = ix.insert(&h("x/", ffi::AE_IFDIR, 0), 1).unwrap();
         assert!(c.is_empty());
         let x = ix.lookup(Path::new("x")).unwrap();
         assert_eq!(ix.node(x).header, Some(1));
         assert_eq!(ix.children(x).unwrap().count(), 1);
         // a later file with the same name wins
-        ix.insert(&h("x/y/z.txt", ffi::AE_IFREG, 9), 2);
+        ix.insert(&h("x/y/z.txt", ffi::AE_IFREG, 9), 2).unwrap();
         let z = ix.lookup(Path::new("x/y/z.txt")).unwrap();
         assert_eq!((ix.node(z).entry.size, ix.node(z).header), (9, Some(2)));
         let mut l = h("x/l", ffi::AE_IFLNK, 0);
         l.symlink = Some("y".into());
-        ix.insert(&l, 3);
+        ix.insert(&l, 3).unwrap();
         let mut out = h("x/out", ffi::AE_IFLNK, 0);
         out.symlink = Some("../../etc".into());
-        ix.insert(&out, 4);
+        ix.insert(&out, 4).unwrap();
         let mut hl = h("hard", ffi::AE_IFREG, 0);
         hl.hardlink = Some("x/y/z.txt".into());
-        ix.insert(&hl, 5);
+        ix.insert(&hl, 5).unwrap();
         ix.finish();
         let get = |p: &str| ix.node(ix.lookup(Path::new(p)).unwrap()).entry.clone();
         assert_eq!(get("x/l").target_kind, Some(Kind::Dir));

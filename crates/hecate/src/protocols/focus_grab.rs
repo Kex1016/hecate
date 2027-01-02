@@ -122,7 +122,8 @@ impl State {
         self.focus_topmost();
     }
 
-    /// A button was pressed over `surface` (a root surface, or None over nothing).
+    /// A button, a finger or a pen was pressed over `surface` (a root surface, or None over
+    /// nothing).
     pub fn focus_grab_on_press(&mut self, surface: Option<&WlSurface>) {
         let inside = match (self.hecate.focus_grab_state.active_surfaces(), surface) {
             (None, _) => return,
@@ -142,6 +143,27 @@ impl State {
             g.committed.retain(|s| s.is_alive());
         }
         if fg.active_surfaces().is_some_and(|l| l.is_empty()) {
+            self.clear_focus_grab();
+        }
+    }
+
+    /// Whether `resource`'s client may not have a grab now, because the keyboard belongs to
+    /// someone else: to the lock screen, or to an exclusive-keyboard layer surface of another
+    /// client (the polkit dialog). The same rule as `popup_grab_verdict`.
+    fn focus_grab_refused(&self, resource: &HyprlandFocusGrabV1) -> bool {
+        if self.hecate.wm.is_locked() {
+            return true;
+        }
+        let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        let holder = keyboard.current_focus().and_then(|f| f.client());
+        holder != resource.client() && self.keyboard_on_exclusive_layer()
+    }
+
+    /// `client` takes the keyboard for itself (an exclusive-keyboard layer surface): another
+    /// client's grab ends.
+    pub(crate) fn end_focus_grab_of_others(&mut self, client: Option<&Client>) {
+        let owner = self.hecate.focus_grab_state.active.as_ref().map(|a| a.client());
+        if owner.is_some_and(|o| o.as_ref() != client) {
             self.clear_focus_grab();
         }
     }
@@ -170,6 +192,18 @@ impl State {
         g.committed = g.pending.clone();
         let empty = g.committed.is_empty();
         let is_active = fg.active.as_ref() == Some(resource);
+        if !empty && self.focus_grab_refused(resource) {
+            tracing::debug!("refusing a focus grab: the keyboard belongs to someone else");
+            if is_active {
+                self.clear_focus_grab();
+            } else {
+                if let Some(g) = self.hecate.focus_grab_state.grab_mut(resource) {
+                    g.committed.clear();
+                }
+                resource.cleared();
+            }
+            return;
+        }
         match (empty, is_active) {
             (true, true) => self.clear_focus_grab(),
             (true, false) => (),

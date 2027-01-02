@@ -211,23 +211,24 @@ pub fn pick_next<'a>(photos: &'a [String], current: &str, seed: u64) -> Option<&
 }
 
 /// $1 Apple ID, $2 cookies, $3 album, $4 folder. Fetch, convert HEIC, then list what can be
-/// shown, newest first, after a "::photos" line.
+/// shown, newest first, after a "::photos" line. Somebody else can put a picture in a shared
+/// album, so one that wants all the memory, or never ends, is left out.
 const SYNC: &str = r#"set -u
 mkdir -p "$2" "$4" "$4/.converted" || exit 1
-icloudpd --no-progress-bar --log-level info --password-provider keyring --mfa-provider console \
+timeout 7200 icloudpd --no-progress-bar --log-level info --password-provider keyring --mfa-provider console \
     -u "$1" --cookie-directory "$2" -d "$4" -a "$3" --size original --skip-videos --skip-live-photos \
     --folder-structure none </dev/null 2>&1
 status=$?
 for f in "$4"/*.[hH][eE][iI][cC] "$4"/*.[hH][eE][iI][fF]; do
     [ -e "$f" ] || continue
     out="$4/.converted/$(basename "$f").jpg"
-    [ -s "$out" ] || magick "$f[0]" -auto-orient -quality 92 "$out" 2>/dev/null || rm -f "$out"
+    [ -s "$out" ] || timeout 120 magick -limit memory 2GiB -limit map 2GiB -limit disk 0 "$f[0]" -auto-orient -quality 92 "$out" 2>/dev/null || rm -f "$out"
 done
 echo "::status $status"
 echo "::photos"
 ls -1t "$4"/*.[jJ][pP][gG] "$4"/*.[jJ][pP][eE][gG] "$4"/*.[pP][nN][gG] "$4"/*.[wW][eE][bB][pP] "$4"/.converted/*.jpg 2>/dev/null"#;
 
-const LIST: &str = r#"mkdir -p "$2" && exec icloudpd --no-progress-bar --log-level error --password-provider keyring --mfa-provider console -u "$1" --cookie-directory "$2" --list-albums </dev/null 2>&1"#;
+const LIST: &str = r#"mkdir -p "$2" && exec timeout 300 icloudpd --no-progress-bar --log-level error --password-provider keyring --mfa-provider console -u "$1" --cookie-directory "$2" --list-albums </dev/null 2>&1"#;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -266,13 +267,16 @@ impl Service for Photos {
             let mut sync_at = tokio::time::Instant::now() + sync_every(&config);
             let mut marker = marker_time();
             let mut poll = tokio::time::interval(Duration::from_secs(5));
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
+                let watching = polls(&io.state.get());
                 tokio::select! {
                     changed = io.config.changed() => {
                         if changed.is_err() {
                             return;
                         }
                         config = io.config.borrow_and_update().clone();
+                        calendar_id = calendar_apple_id();
                         let moved = io.state.modify(|s| configure(s, &config, &calendar_id));
                         rotate_at = tokio::time::Instant::now() + rotate_every(&config);
                         if moved && io.state.get().active {
@@ -306,7 +310,7 @@ impl Service for Photos {
                             sync(&io).await;
                         }
                     }
-                    _ = poll.tick() => {
+                    _ = poll.tick(), if watching => {
                         // the sign-in terminal is done; the calendars may name an Apple ID now
                         let now = marker_time();
                         if now != marker {
@@ -329,6 +333,12 @@ impl Service for Photos {
             }
         }
     }
+}
+
+/// Whether there is something to look for every few seconds: a sign-in that ends, or the Apple ID
+/// of a calendar account where an album can be the wallpaper. Without either the service sleeps.
+fn polls(s: &State) -> bool {
+    s.sign_in_pending || s.offered
 }
 
 fn rotate_every(config: &Config) -> Duration {

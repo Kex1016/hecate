@@ -469,7 +469,7 @@ impl From<Transform> for smithay::utils::Transform {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutputConfig {
-    /// Set false to disable the output.
+    /// Set false to disable the output. The last connected one stays on all the same.
     pub enable: Option<bool>,
     /// `WxH`, `WxH@Hz` (closest refresh) or exact decimals like `2560x1080@200.007`.
     pub mode: Option<String>,
@@ -1364,6 +1364,8 @@ pub struct LayerRule {
     /// Blur only the background/bottom layers (cheap, the wallpaper).
     pub xray: Option<bool>,
     pub no_keyboard_focus: Option<bool>,
+    /// What is typed here never goes through an input method: for password prompts.
+    pub no_input_method: Option<bool>,
     /// Keep drawing the surface below the lock screen, like Hyprland's `session_lock_xray` but
     /// only for the layers that ask (a shell's wallpaper and clock). It gets no input.
     pub show_when_locked: Option<bool>,

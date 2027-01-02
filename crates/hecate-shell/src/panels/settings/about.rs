@@ -1,11 +1,17 @@
 //! What the about page and the home tiles say about the machine (`SystemInfo.qml`) and about
 //! CakeOS (`Updates.cakeosStatus`), and the few things a row does outside the shell.
 
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::panels::launcher::apps;
+
+/// How long one fact about the machine may take, and the updater's check, which asks GitHub and
+/// may fetch the newest updater first.
+const FACT_FOR: Duration = Duration::from_secs(20);
+const CHECK_FOR: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemInfo {
@@ -21,11 +27,53 @@ pub struct SystemInfo {
     pub install_age: String,
 }
 
+/// What a command says, or nothing.
+/// It and its children are killed when it takes longer than `within`.
+fn output(cmd: &mut Command, within: Duration) -> Option<Output> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        let _ = pipe.read_to_end(&mut stdout);
+        let _ = tx.send(stdout);
+    });
+    let until = std::time::Instant::now() + within;
+    let said = rx.recv_timeout(within).ok();
+    // one that has said all it will can still be running
+    let mut ended = false;
+    while said.is_some() && !ended {
+        ended = child.try_wait().ok()?.is_some();
+        if std::time::Instant::now() >= until {
+            break;
+        }
+        if !ended {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if !ended {
+        tracing::warn!("about: {:?} took too long", cmd.get_program());
+        // SAFETY: the group of our own child, which has not been waited for, so its pid is still its.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    }
+    let status = child.wait().ok().filter(|_| ended)?;
+    Some(Output {
+        status,
+        stdout: said?,
+        stderr: Vec::new(),
+    })
+}
+
 fn out(program: &str, args: &[&str]) -> String {
-    Command::new(program)
-        .args(args)
-        .output()
-        .ok()
+    output(Command::new(program).args(args), FACT_FOR)
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .unwrap_or_default()
@@ -112,14 +160,14 @@ pub fn cakeos_updater() -> Option<String> {
         std::env::var("PATH").unwrap_or_default(),
         std::env::var("USER").unwrap_or_default()
     );
-    let found = Command::new("sh")
+    let mut found = Command::new("sh");
+    found
         .args([
             "-c",
             "command -v update-cakeos || echo \"$HOME/.local/bin/update-cakeos\"",
         ])
-        .env("PATH", &path)
-        .output()
-        .ok()
+        .env("PATH", &path);
+    let found = output(&mut found, FACT_FOR)
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
         .filter(|p| !p.is_empty())?;
     std::path::Path::new(&found).exists().then_some(found)
@@ -128,9 +176,8 @@ pub fn cakeos_updater() -> Option<String> {
 /// `update-cakeos check --json`: `{ branch, installed, behind, commits: [{sha, subject}], error }`.
 pub fn cakeos_status() -> Option<Value> {
     let updater = cakeos_updater()?;
-    let o = Command::new(&updater).args(["check", "--json"]).output().ok()?;
-    serde_json::from_slice(&o.stdout)
-        .ok()
+    let o = output(Command::new(&updater).args(["check", "--json"]), CHECK_FOR);
+    o.and_then(|o| serde_json::from_slice(&o.stdout).ok())
         .or_else(|| Some(serde_json::json!({ "error": "Couldn't read the update check" })))
 }
 
@@ -224,6 +271,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_command_that_says_all_and_lives_on_is_stopped() {
+        let began = std::time::Instant::now();
+        let mut cmd = Command::new("bash");
+        cmd.args(["-c", "echo hi; exec >&-; sleep 20"]);
+        assert!(output(&mut cmd, Duration::from_millis(300)).is_none());
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn distro_and_cpu_names() {
         assert_eq!(
             distro_name("NAME=\"NixOS\"\nPRETTY_NAME=\"NixOS 26.11 (Zorn)\"\n"),
@@ -235,5 +291,32 @@ mod tests {
             cpu_name("processor : 0\nmodel name\t: Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz\n"),
             "Intel® Core™ i7-8700 @3.20GHz"
         );
+    }
+
+    /// Opening the page starts these each time, so one that hangs must not stay.
+    #[test]
+    fn a_command_that_hangs_is_ended_with_its_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late");
+        let started = std::time::Instant::now();
+        let script = format!("(sleep 3; touch {}) | cat; echo done", late.display());
+        let said = output(
+            Command::new("sh").args(["-c", &script]),
+            Duration::from_millis(300),
+        );
+        assert!(said.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(3200));
+        assert!(!late.exists(), "a child went on");
+        let said = output(
+            Command::new("sh").args(["-c", "head -c 300000 /dev/zero; exit 3"]),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        assert_eq!((said.stdout.len(), said.status.code()), (300_000, Some(3)));
     }
 }

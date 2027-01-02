@@ -83,18 +83,23 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
     limits.max_alloc = Some(MOST_MEMORY);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(words)?;
+    // the limits leave out the picture itself
+    if decoder.total_bytes() > MOST_MEMORY {
+        return Err("the picture is too large".into());
+    }
     // photos say which way is up instead of being turned
     let turn = decoder
         .orientation()
         .unwrap_or(::image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(words)?;
-    img.apply_orientation(turn);
     if img.width() == 0 || img.height() == 0 {
         return Err("the picture is empty".into());
     }
+    // small first: turning makes a second copy
     if img.width() > WORK || img.height() > WORK {
         img = img.thumbnail(WORK, WORK);
     }
+    img.apply_orientation(turn);
     Ok(img.into_rgba8())
 }
 
@@ -642,5 +647,20 @@ mod tests {
             .unwrap();
             path
         }
+    }
+
+    /// Each side is allowed and the two together are 2 GiB. The header is all that is read of it.
+    #[test]
+    fn a_picture_that_fills_the_memory_is_refused_by_its_header() {
+        let h = home();
+        let p = h.path().join("deep.png");
+        let mut out = std::fs::File::create(&p).unwrap();
+        let mut e = png::Encoder::new(&mut out, MOST_SIDE, MOST_SIDE);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Sixteen);
+        let mut w = e.write_header().unwrap();
+        w.write_chunk(png::chunk::IDAT, &[0x78, 0x9c]).unwrap();
+        drop(w);
+        assert_eq!(load(&p).unwrap_err(), "the picture is too large");
     }
 }

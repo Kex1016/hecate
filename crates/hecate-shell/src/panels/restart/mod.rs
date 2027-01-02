@@ -62,8 +62,16 @@ pub enum Message {
     /// The end of the words is on screen, or left it.
     Seen(bool),
     /// What keeps the session, for question `asked`.
-    Queried(u64, Vec<Blocker>),
+    Queried(u64, Kept),
     Closed,
+}
+
+/// What [`keeping`] found.
+#[derive(Debug, Clone, Default)]
+pub struct Kept {
+    blocking: Vec<Blocker>,
+    /// Crossroads is there and didn't answer, so nobody knows about the apps.
+    unknown: bool,
 }
 
 #[derive(Default)]
@@ -80,6 +88,8 @@ pub struct Restart {
     queried: bool,
     /// What keeps the session: the question is then whether to restart anyway.
     pub blocking: Vec<Blocker>,
+    /// The apps couldn't be asked: the same question then.
+    unknown: bool,
     /// How long A has been held, counted by the ticks, and the last of them.
     hold: Option<(Duration, Instant)>,
     /// Somebody types: no key answers before this.
@@ -101,6 +111,11 @@ impl Restart {
         self.open && !ctx.locking && !ctx.compositor.session_locked
     }
 
+    /// Something speaks against a restart, or might.
+    fn warns(&self) -> bool {
+        self.unknown || !self.blocking.is_empty()
+    }
+
     /// A fresh question: nothing answers it until it has been read.
     fn question(&mut self) {
         self.asked += 1;
@@ -117,6 +132,7 @@ impl Restart {
         self.open = true;
         self.mapped = true;
         self.blocking.clear();
+        self.unknown = false;
         self.pad = !evdev::nodes().is_empty();
         self.question();
     }
@@ -139,10 +155,10 @@ impl Restart {
         if !self.seen {
             return common::more(MIDDLE);
         }
-        if self.blocking.is_empty() && !self.queried {
+        if !self.warns() && !self.queried {
             self.querying = true;
             let asked = self.asked;
-            return Task::perform(keeping(), move |b| Message::Queried(asked, b));
+            return Task::perform(keeping(), move |kept| Message::Queried(asked, kept));
         }
         self.go(ctx);
         Task::none()
@@ -280,19 +296,21 @@ impl Restart {
 }
 
 /// What keeps the session, and a game in Steam that was started since the question came up.
-async fn keeping() -> Vec<Blocker> {
-    let mut all = blockers::query_end(blockers::LOGOUT).await;
+async fn keeping() -> Kept {
+    let said = blockers::ask_end_if_running(blockers::LOGOUT).await;
+    let unknown = said.is_none();
+    let mut blocking = said.unwrap_or_default();
     let game = crate::services::hub::runtime()
         .spawn_blocking(|| game_runs(std::path::Path::new("/proc")))
         .await;
     if game.unwrap_or(false) {
-        all.push(Blocker {
+        blocking.push(Blocker {
             app_id: "Steam".into(),
             flags: blockers::LOGOUT,
             reason: "a game is running, what it hasn't saved is lost".into(),
         });
     }
-    all
+    Kept { blocking, unknown }
 }
 
 /// Steam runs each game under `reaper SteamLaunch AppId=<n>`.
@@ -381,7 +399,7 @@ impl Panel for Restart {
                 }
                 Task::none()
             }
-            Message::Queried(asked, b) => {
+            Message::Queried(asked, kept) => {
                 if asked != self.asked || !self.querying || !self.up(ctx) {
                     // closed, or locked, while the apps were asked
                     self.querying = false;
@@ -390,9 +408,10 @@ impl Panel for Restart {
                 } else {
                     self.querying = false;
                     self.queried = true;
-                    self.blocking = b;
+                    self.blocking = kept.blocking;
+                    self.unknown = kept.unknown;
                     self.blocking.retain(|b| b.flags & blockers::LOGOUT != 0);
-                    if self.blocking.is_empty() {
+                    if !self.warns() {
                         self.go(ctx);
                     } else {
                         self.question();
@@ -488,7 +507,7 @@ impl Panel for Restart {
 fn dialog(r: &Restart) -> Element<'_, Message> {
     let say = |words: String, ink| haiiro_iced::body(words).ink(ink).wrap().width(Length::Fill);
     let mut body = Column::new().spacing(8.).width(Length::Fill);
-    if r.blocking.is_empty() {
+    if !r.warns() {
         body = body
             .push(say("The update is installed.".into(), Ink::Rose))
             .push(say(
@@ -499,11 +518,14 @@ fn dialog(r: &Restart) -> Element<'_, Message> {
         for b in &r.blocking {
             body = body.push(say(b.words(false), Ink::Rose));
         }
+        if r.unknown {
+            body = body.push(say(blockers::UNHEARD.into(), Ink::Rose));
+        }
     }
     if evdev::leaking() {
         body = body.push(say("Steam still sees the pad.".into(), Ink::Gold));
     }
-    let yes = if r.blocking.is_empty() {
+    let yes = if !r.warns() {
         "restart now"
     } else {
         "restart anyway"

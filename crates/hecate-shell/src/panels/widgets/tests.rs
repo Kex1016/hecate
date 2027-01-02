@@ -101,3 +101,79 @@ fn a_held_check_stays_with_its_line() {
         assert!(!ticks(&got), "pressed {was:?}, did {got:?}");
     }
 }
+
+/// The widget's short form is `rm`; what runs is the whole line, and the widget is taller for it.
+#[test]
+fn the_sessions_widget_shows_the_command_it_allows() {
+    use crate::services::claude::bridge;
+    let with = |detail: &str| {
+        let mut w = Widgets::default();
+        w.claude.bridge = Some(Arc::new(bridge::State {
+            sessions: vec![bridge::Session {
+                id: "s".into(),
+                state: "waiting".into(),
+                ..Default::default()
+            }],
+            requests: vec![bridge::Request {
+                id: "r".into(),
+                session_id: "s".into(),
+                subject: "rm".into(),
+                detail: detail.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        w
+    };
+    let ctx = Ctx::new(Arc::new(Config::default()));
+    let height = |w: &Widgets| {
+        let v = V {
+            w,
+            ctx: &ctx,
+            now: Local::at(0),
+        };
+        let ui = haiiro_iced::testing::Ui::sized(
+            views::view(&v, "claudeSessions", false, false).unwrap(),
+            Size::new(460., 800.),
+        );
+        ui.taken().height
+    };
+    let (one, many) = (with("rm -rf a"), with(&["rm -rf a"; 9].join("\n")));
+    assert!(height(&many) > height(&one) + 100.);
+    let mut cut = with("rm -rf a");
+    Arc::make_mut(cut.claude.bridge.as_mut().unwrap()).requests[0].detail_cut = true;
+    assert!(height(&cut) > height(&one), "it says that there was more");
+}
+
+/// One came in after the question was asked: it was never looked at.
+#[test]
+fn clearing_the_rest_leaves_what_the_digest_never_saw() {
+    let mut w = Widgets::default();
+    w.claude.locked_at = 1;
+    w.claude.digest_ids = vec![1, 2];
+    w.claude.picks = vec![(1, "a person asks".into())];
+    w.claude.digest.finish(Ok("1: a person asks".into()));
+    w.data.notifications = Some(Arc::new(Notifications {
+        list: [3, 1, 2]
+            .map(|id| Notification {
+                id,
+                time: 2,
+                summary: "s".into(),
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
+    }));
+    let cleared: Vec<_> = change("claudeDigest", false, &w, &w)
+        .into_iter()
+        .flat_map(|(_, got)| got)
+        .filter_map(|m| match m {
+            Message::ClearDigest(ids) => Some(ids),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !cleared.is_empty() && cleared.iter().all(|ids| *ids == [2]),
+        "{cleared:?}"
+    );
+}

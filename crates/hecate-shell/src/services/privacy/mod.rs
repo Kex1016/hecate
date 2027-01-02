@@ -56,7 +56,7 @@ pub struct Use {
     pub sources: Vec<String>,
     /// Those of them that are muted now.
     pub silenced: Vec<String>,
-    /// Its streams in PipeWire.
+    /// Its streams in PipeWire, by serial.
     pub streams: Vec<u32>,
     /// Its processes that hold the device themselves. Only the program can let go of it.
     pub holders: Vec<Process>,
@@ -321,7 +321,7 @@ impl Found {
                     } else {
                         vec![]
                     },
-                    streams: vec![s.node],
+                    streams: vec![s.serial],
                     holders: vec![],
                 },
             );

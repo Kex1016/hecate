@@ -164,6 +164,15 @@ class Message(unittest.TestCase):
         self.assertNotIn("tool_response", message["input"])
         self.assertLess(len(json.dumps(message)), 20000)
 
+    def test_a_cut_call_says_so(self):
+        cut = lambda tool_input: hook.build_message(permission_input(tool_input=tool_input), RID, {})["cut"]  # noqa: E731
+        for whole in ({"command": "ls"}, {"x": [1, None, {"y": 1.5}]}, None, {"x": list(range(200))}):
+            self.assertIs(cut(whole), False, whole)
+        for short in ({"x": "y" * 5000}, {"x": list(range(201))}, {"x": [{"k" * 201: 1}]}, {str(i): i for i in range(201)}):
+            self.assertIs(cut(short), True, str(short)[:40])
+        # only the call counts, not the rest of the event
+        self.assertIs(hook.build_message(permission_input(prompt="y" * 5000), RID, {})["cut"], False)
+
     def test_one_call_has_one_hash(self):
         a = hook.input_hash(permission_input(hook_event_name="PreToolUse", tool_use_id="toolu_1"))
         b = hook.input_hash(permission_input())

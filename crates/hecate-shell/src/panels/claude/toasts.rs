@@ -40,11 +40,20 @@ pub struct Entry {
     pub verb: String,
     pub subject: String,
     pub command: String,
+    /// The command was cut before it got here.
+    pub command_cut: bool,
     pub summary: String,
     pub error: String,
     pub can_always: bool,
+    pub always_label: String,
+    pub always_where: String,
     /// Epoch ms, 0 for none.
     pub expire_at: i64,
+}
+
+/// The key of a request's toast.
+pub fn request_key(id: &str) -> String {
+    format!("p:{id}")
 }
 
 #[derive(Debug, Default)]
@@ -59,11 +68,18 @@ impl Toasts {
     pub fn sync(&mut self, sessions: &[Session], requests: &[Request], silent: bool, now: i64) {
         let mut live: HashSet<String> = HashSet::new();
         for r in requests {
-            let key = format!("p:{}", r.id);
+            let key = request_key(&r.id);
             live.insert(key.clone());
             if !self.entries.iter().any(|e| e.key == key) {
+                // above the done notices, under the requests already there: a click on its way
+                // to one of those must not meet this one
+                let at = self
+                    .entries
+                    .iter()
+                    .position(|e| e.kind != Kind::Permission)
+                    .unwrap_or(self.entries.len());
                 self.entries.insert(
-                    0,
+                    at,
                     Entry {
                         key,
                         kind: Kind::Permission,
@@ -82,9 +98,12 @@ impl Toasts {
                             r.subject.clone()
                         },
                         command: r.detail.clone(),
+                        command_cut: r.detail_cut,
                         summary: String::new(),
                         error: String::new(),
                         can_always: r.can_always,
+                        always_label: r.always_label.clone(),
+                        always_where: r.always_where.clone(),
                         expire_at: 0,
                     },
                 );
@@ -112,9 +131,12 @@ impl Toasts {
                 verb: String::new(),
                 subject: String::new(),
                 command: String::new(),
+                command_cut: false,
                 summary: format::first_line(&s.summary, 90),
                 error: s.error.clone(),
                 can_always: false,
+                always_label: String::new(),
+                always_where: String::new(),
                 expire_at: now + DONE_MS,
             });
         }
@@ -123,14 +145,6 @@ impl Toasts {
             if !live.contains(&e.key) {
                 e.shown = false;
             }
-        }
-        // permission first
-        let mut i = 1;
-        while i < self.entries.len() {
-            if self.entries[i].kind == Kind::Permission && self.entries[i - 1].kind != Kind::Permission {
-                self.entries.swap(i, i - 1);
-            }
-            i += 1;
         }
         self.seen.retain(|k| live.contains(k));
     }
@@ -309,5 +323,25 @@ mod tests {
         assert_eq!(t.entries[1].kind, Kind::Permission);
         assert_eq!(t.visible().len(), 3);
         assert_eq!(t.more(), 1);
+    }
+
+    /// A click on its way to a toast meets the same toast when another request comes in.
+    #[test]
+    fn a_new_request_goes_under_the_ones_already_shown() {
+        let mut t = Toasts::default();
+        t.sync(
+            &[done("a", 500), done("b", 500)],
+            &[request("r1", "s")],
+            false,
+            1_000,
+        );
+        t.sync(
+            &[done("a", 500), done("b", 500)],
+            &[request("r1", "s"), request("r2", "s")],
+            false,
+            1_000,
+        );
+        let keys: Vec<&str> = t.entries.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["p:r1", "p:r2", "d:a:500", "d:b:500"]);
     }
 }

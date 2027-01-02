@@ -144,7 +144,10 @@ def text_value(s: str) -> str:
 
 
 def text_escape(s: str) -> str:
-    return s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\n").replace("\n", "\\n")
+    # a lone CR ends a line for many readers too, and no other control character belongs in a value
+    s = re.sub(r"\r\n?", "\n", s)
+    s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", s)
+    return s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
 def fold(line: str) -> str:
@@ -414,7 +417,7 @@ def expand(start, rule: dict, until_limit, from_limit=None) -> list:
     asks."""
     freq = rule.get("FREQ", "").upper()
     interval = max(1, int(rule["INTERVAL"])) if rule.get("INTERVAL", "").isdigit() else 1
-    count = int(rule["COUNT"]) if rule.get("COUNT", "").isdigit() else None
+    count = int(rule["COUNT"]) or None if rule.get("COUNT", "").isdigit() else None
     wkst = WEEKDAYS.get(rule.get("WKST", "MO").upper(), 0)
     is_date = not isinstance(start, dt.datetime)
     until = None
@@ -440,8 +443,12 @@ def expand(start, rule: dict, until_limit, from_limit=None) -> list:
     if freq in ("HOURLY", "MINUTELY", "SECONDLY") and not is_date:
         step = {"HOURLY": dt.timedelta(hours=interval), "MINUTELY": dt.timedelta(minutes=interval), "SECONDLY": dt.timedelta(seconds=max(interval, 60))}[freq]
         t = start
-        if count is None and from_limit is not None and from_limit > start:
-            t = start + step * max(0, (from_limit - start) // step - 1)
+        if from_limit is not None and from_limit > start:
+            # every step is an instance, so what lies before the window is counted, not walked
+            found = max(0, (from_limit - start) // step - 1)
+            if count is not None and found >= count:
+                return out
+            t = start + step * found
         while t <= end and keep(t):
             t = t + step
         return out
@@ -533,7 +540,11 @@ def events_from_ics(text: str, win_start: dt.datetime, win_end: dt.datetime) -> 
             if ev.name == "VEVENT":
                 groups.setdefault(ev.value("UID") or f"anon-{id(ev)}", []).append(ev)
         for uid, comps in groups.items():
-            out += _expand_group(uid, comps, zones, win_start, win_end)
+            # an event with a length, step or year past what a date holds is left out, not the calendar
+            try:
+                out += _expand_group(uid, comps, zones, win_start, win_end)
+            except (ValueError, OverflowError):
+                continue
     return out
 
 

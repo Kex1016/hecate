@@ -1,7 +1,7 @@
 //! The fonts haiiro is set in, and where the kit finds them.
 //!
-//! The files are hecate's `haiiro-fonts` package: IBM VGA 8x16 with its 2x face as bold,
-//! Jacquard 24, GNU Unifont and Unifont Upper. [`load`] takes them from the first of these that
+//! The files are hecate's `haiiro-fonts` package: Cantrip in regular, bold, italic and bold
+//! italic, Jacquard 24, GNU Unifont and Unifont Upper. [`load`] takes them from the first of these that
 //! has them:
 //!
 //! 1. `$HAIIRO_FONTS_DIR` at run time,
@@ -12,8 +12,9 @@
 //!
 //! Call [`load`] before the first frame; [`crate::app`] does. The files are mapped, never read
 //! into memory: Unifont's two are 11 MB, `.font(..)` would keep them twice in every program, and a
-//! mapped file is held once for all of them and can be dropped when memory is short. A glyph the VGA face lacks comes from Unifont, which is
-//! drawn on the same 8x16 grid, so a missing ő or kanji still looks like the VGA font.
+//! mapped file is held once for all of them and can be dropped when memory is short. A glyph
+//! Cantrip lacks comes from Unifont, which is drawn on the same 8x16 grid, so a Greek letter or a
+//! kanji keeps the cell.
 
 use std::{
     fs,
@@ -22,24 +23,37 @@ use std::{
 
 use iced::Font;
 use iced::advanced::graphics::text::font_system;
-use iced::font::{Family, Weight};
+use iced::font::{Family, Style, Weight};
 
 /// The mono face's family name: everything is set in it.
-pub const MONO_FAMILY: &str = "IBM VGA 8x16";
+pub const MONO_FAMILY: &str = "Cantrip";
 /// The display face's family name: one-word titles, never below 28px.
 pub const DISPLAY_FAMILY: &str = "Jacquard 24";
 /// The fallback faces, in order.
 pub const FALLBACK: [&str; 2] = ["Unifont", "Unifont Upper"];
 
-/// IBM VGA 8x16.
+/// Cantrip.
 pub const MONO: Font = Font {
     family: Family::Name(MONO_FAMILY),
     ..Font::DEFAULT
 };
 
-/// The 2x VGA face, registered as weight 700 of the same family. It is twice as wide.
+/// Cantrip bold, in the same cell as the regular face.
 pub const MONO_BOLD: Font = Font {
     weight: Weight::Bold,
+    ..MONO
+};
+
+/// Cantrip italic. Bold and italic are always cuts of their own, never made from another face.
+pub const MONO_ITALIC: Font = Font {
+    style: Style::Italic,
+    ..MONO
+};
+
+/// Cantrip bold italic.
+pub const MONO_BOLD_ITALIC: Font = Font {
+    weight: Weight::Bold,
+    style: Style::Italic,
     ..MONO
 };
 
@@ -50,9 +64,11 @@ pub const DISPLAY: Font = Font {
 };
 
 /// The files the kit needs, by name inside the font directory (searched up to four levels deep).
-pub const NEEDED: [&str; 5] = [
-    "IBMVGA8x16-Regular.ttf",
-    "IBMVGA8x16-Bold.ttf",
+pub const NEEDED: [&str; 7] = [
+    "Cantrip-Regular.ttf",
+    "Cantrip-Bold.ttf",
+    "Cantrip-Italic.ttf",
+    "Cantrip-BoldItalic.ttf",
     "Jacquard24-Regular.ttf",
     "Unifont.otf",
     "UnifontUpper.otf",
@@ -109,7 +125,7 @@ fn find(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
     subdirs.into_iter().find_map(|d| find(&d, name, depth - 1))
 }
 
-/// Finds the font files in the first directory in [`dirs`] that has the VGA face.
+/// Finds the font files in the first directory in [`dirs`] that has the regular mono face.
 pub fn files() -> Found {
     for dir in dirs() {
         if find(&dir, NEEDED[0], 4).is_none() {
@@ -173,6 +189,44 @@ mod tests {
         assert_eq!(found.files.len() + found.missing.len(), NEEDED.len());
         if found.dir.is_some() {
             assert!(found.missing.is_empty(), "{:?}", found.missing);
+        }
+    }
+
+    /// Each of the four mono fonts resolves to its own file, so nothing is left to be faked.
+    #[test]
+    fn every_mono_style_has_its_own_cut() {
+        use iced::advanced::graphics::text::cosmic_text::fontdb::{
+            Family as Db, Query, Source, Style as DbStyle, Weight as DbWeight,
+        };
+        if load().dir.is_none() {
+            return;
+        }
+        let mut system = font_system().write().unwrap();
+        let db = system.raw().db();
+        for (font, file) in [
+            (MONO, NEEDED[0]),
+            (MONO_BOLD, NEEDED[1]),
+            (MONO_ITALIC, NEEDED[2]),
+            (MONO_BOLD_ITALIC, NEEDED[3]),
+        ] {
+            let id = db.query(&Query {
+                families: &[Db::Name(MONO_FAMILY)],
+                weight: match font.weight {
+                    Weight::Bold => DbWeight::BOLD,
+                    _ => DbWeight::NORMAL,
+                },
+                style: match font.style {
+                    Style::Italic => DbStyle::Italic,
+                    _ => DbStyle::Normal,
+                },
+                ..Query::default()
+            });
+            let face = id.and_then(|id| db.face(id)).expect(file);
+            assert!(
+                matches!(&face.source, Source::File(p) | Source::SharedFile(p, _) if p.ends_with(file)),
+                "{file}: {:?}",
+                face.source
+            );
         }
     }
 

@@ -331,7 +331,34 @@ fn transparent_hold_bind_fires_on_release_after_another_bind() {
     assert!(f.hecate().hecate.wm.show_desktop, "Alt+Tab fired");
     key(&mut f, alt, KeyState::Released);
     assert!(!f.hecate().hecate.keybinds_enabled, "the Alt release fired");
-    assert!(f.hecate().hecate.transparent_holds.is_empty());
+    assert!(f.hecate().hecate.bind_holds.is_empty());
+}
+
+/// A key's release runs the release action of the bind its press fired, not that of another bind
+/// on the same key (CA3).
+#[test]
+fn a_release_belongs_to_the_bind_that_fired() {
+    use smithay::backend::input::KeyState;
+    let (mut f, _id) = setup(
+        "[binds]\n\"Alt+space\" = { on_release = \"toggle_keybinds\" }\n\"Mod+space\" = \"toggle_show_desktop\"\n",
+    );
+    let (alt, logo, space) = (56 + 8, 125 + 8, 57 + 8);
+    let key = |f: &mut Fixture, code: u32, state| f.hecate().handle_key(code.into(), state, InputTime::now());
+
+    key(&mut f, logo, KeyState::Pressed);
+    key(&mut f, space, KeyState::Pressed);
+    assert!(f.hecate().hecate.wm.show_desktop, "Mod+space fired");
+    key(&mut f, space, KeyState::Released);
+    key(&mut f, logo, KeyState::Released);
+    assert!(f.hecate().hecate.keybinds_enabled, "Alt+space never was pressed");
+
+    // its own release still runs, with the modifier let go first too
+    key(&mut f, alt, KeyState::Pressed);
+    key(&mut f, space, KeyState::Pressed);
+    key(&mut f, alt, KeyState::Released);
+    assert!(f.hecate().hecate.keybinds_enabled, "not before the key is up");
+    key(&mut f, space, KeyState::Released);
+    assert!(!f.hecate().hecate.keybinds_enabled, "the release fired");
 }
 
 /// The client is told the modifiers a bound modifier key set, with the next key it does get:

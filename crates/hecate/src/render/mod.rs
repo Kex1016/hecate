@@ -230,6 +230,7 @@ pub fn layer_rules_for(config: &Config, namespace: &str) -> LayerRule {
             ignore_alpha,
             xray,
             no_keyboard_focus,
+            no_input_method,
             show_when_locked,
             no_capture,
             opacity,

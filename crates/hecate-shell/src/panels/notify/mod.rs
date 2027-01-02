@@ -35,7 +35,9 @@ use crate::core::surfaces::KeyboardInteractivity;
 use crate::core::surfaces::{Anchor, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
 use crate::ipc::compositor;
 use crate::panels::pad as pp;
+use crate::panels::widgets::art;
 use crate::services::casts::{self, Casts};
+use crate::services::claude::bridge::{self, Bridge};
 use crate::services::notifications::{self, Notification};
 use crate::services::recorder::{self, Recorder};
 use crate::services::schedule::face;
@@ -60,6 +62,10 @@ const REPLY_FIELD: &str = "notify-reply";
 const REPLY_MAX: usize = 2000;
 /// A capture shorter than this is a screenshot, not somebody watching.
 const LASTS: Duration = Duration::from_secs(1);
+/// How long a pad's A does nothing after its focus moved to another card by itself.
+const SETTLE: Duration = Duration::from_millis(500);
+/// A let go sooner than this on a card that wants it held was a tap.
+const TAP: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -90,11 +96,26 @@ pub enum Message {
     ListClosed,
     /// A on a card: its default action, else it goes.
     PadOpen(u32),
+    /// A on a session's request: its terminal, else its panel. Answers nothing.
+    PadLook(u32),
+    /// A was held on a session's request: the card and the request it showed.
+    PadAllow(u32, String),
+    /// A was held on another app's question: the card and the action.
+    PadAnswer(u32, String),
     PadClearAll,
     Pad(kit::Input),
     PadTick(Instant),
     PadEvent(kit::Event),
     Gamepad(Arc<crate::services::gamepad::State>),
+    /// The sessions' requests, while the pad list is open.
+    Bridge(Arc<bridge::State>),
+}
+
+/// A went down on a question.
+struct Down {
+    card: u32,
+    asked: pad::Asked,
+    at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +153,15 @@ pub struct Notify {
     pub list_open: bool,
     list_mapped: bool,
     pub pad: kit::Pad,
+    /// When the pad's focus last moved by itself.
+    moved: Option<Instant>,
+    bridge: Arc<bridge::State>,
+    down: Option<Down>,
+    /// What was sent, for the tests.
+    #[cfg(test)]
+    sent: Vec<notifications::Command>,
+    #[cfg(test)]
+    allowed: Vec<String>,
 }
 
 /// A request that needs an answer: the `permission` category, or Claude asking whether it may
@@ -143,6 +173,14 @@ pub fn is_permission(n: &Notification) -> bool {
     let s = n.summary.to_lowercase();
     n.app_name.to_lowercase().contains("claude")
         && ["permission", "allow", "approve"].iter().any(|w| s.contains(w))
+}
+
+/// Whether a button says no.
+pub fn refuses(label: &str) -> bool {
+    let label = label.to_lowercase();
+    ["deny", "refuse", "reject", "no", "block"]
+        .iter()
+        .any(|w| label.starts_with(w))
 }
 
 pub fn is_critical(n: &Notification) -> bool {
@@ -450,17 +488,151 @@ impl Notify {
         }
         self.list_open = open;
         let t = self.sync(ctx);
+        self.let_go();
         if !open {
+            self.bridge = Arc::default();
             return t;
         }
         self.list_mapped = true;
         self.now_ms = now_ms();
         self.send(notifications::Command::MarkAllRead);
-        self.pad.release_all();
         // the surface has no widget tree yet for a focus operation: start on the top card
         let first = pad::listed(self).first().map(|n| pad::card_id(n.id));
         self.pad.set_focus(first);
         t
+    }
+
+    /// The new state. A card that goes hands the pad's focus to the one that takes its place.
+    fn take(&mut self, s: Arc<notifications::State>, now: Instant) {
+        self.refocus(s, now);
+        self.recheck();
+    }
+
+    fn refocus(&mut self, s: Arc<notifications::State>, now: Instant) {
+        let before: Vec<u32> = pad::listed(self).iter().map(|n| n.id).collect();
+        self.notes = s;
+        let Some(at) = before
+            .iter()
+            .position(|id| self.pad.is_focused(&pad::card_id(*id)))
+        else {
+            return;
+        };
+        let stays = |id: &&u32| self.notes.list.iter().any(|n| n.id == **id);
+        if stays(&&before[at]) {
+            return;
+        }
+        let next = before[at..]
+            .iter()
+            .find(stays)
+            .or_else(|| before[..at].iter().rev().find(stays));
+        if let Some(id) = next {
+            self.pad.set_focus(Some(pad::card_id(*id)));
+            self.moved = Some(now);
+        }
+    }
+
+    /// `cmds` without an A meant for the card that just went.
+    fn meant(&self, mut cmds: Vec<kit::Cmd>, now: Instant) -> Vec<kit::Cmd> {
+        if self.moved.is_some_and(|t| now.duration_since(t) < SETTLE) {
+            cmds.retain(|c| *c != kit::Cmd::A);
+        }
+        cmds
+    }
+
+    /// What `input` asks for, and the card of a session's request it was a tap on. A press that is
+    /// let go halfway is neither a tap nor a hold.
+    fn pad_input(&mut self, input: kit::Input, now: Instant) -> (Vec<kit::Cmd>, Option<u32>) {
+        let cmds = self.pad.input(input, now);
+        let cmds = self.meant(cmds, now);
+        match input {
+            kit::Input::Pressed(kit::Button::A) => {
+                self.down = cmds
+                    .contains(&kit::Cmd::A)
+                    .then(|| pad::asked(self))
+                    .flatten()
+                    .map(|(card, asked)| Down { card, asked, at: now });
+            }
+            kit::Input::Released(kit::Button::A) => {
+                let tap = self.down.take().filter(|d| now.duration_since(d.at) < TAP);
+                let tap = tap
+                    .filter(|d| matches!(d.asked, pad::Asked::Request(_)))
+                    .map(|d| d.card);
+                return (cmds, tap.filter(|c| self.pad.is_focused(&pad::card_id(*c))));
+            }
+            _ => {}
+        }
+        (cmds, None)
+    }
+
+    /// What a held button asks for by `now`.
+    fn pad_tick(&mut self, now: Instant, heard: bool) -> Vec<kit::Cmd> {
+        if !heard {
+            self.let_go();
+        }
+        self.pad.tick(now)
+    }
+
+    /// Nothing is held any more: the let-go can no longer be heard.
+    fn let_go(&mut self) {
+        self.pad.release_all();
+        self.down = None;
+    }
+
+    /// A session's request: its terminal, else the sessions panel.
+    fn look_at(&mut self, id: u32, ctx: &Ctx) -> Task<Message> {
+        self.send(notifications::Command::Invoke {
+            id,
+            action: pad::LOOK.into(),
+            activation_token: None,
+        });
+        self.set_list(false, ctx)
+    }
+
+    /// What A was held on for the whole second, if the card still asks it. Once for each press.
+    fn held(&mut self, card: u32, now: Instant) -> Option<pad::Asked> {
+        let down = self.down.take()?;
+        let full = down.card == card && now.duration_since(down.at) >= kit::HOLD;
+        (full && self.still_asks(&down)).then_some(down.asked)
+    }
+
+    fn still_asks(&self, down: &Down) -> bool {
+        pad::asked(self).is_some_and(|(card, asked)| card == down.card && asked == down.asked)
+    }
+
+    /// Ends a hold whose question went or became another one.
+    fn recheck(&mut self) {
+        if self.down.as_ref().is_some_and(|d| !self.still_asks(d)) {
+            self.let_go();
+        }
+    }
+
+    /// Allows the request A was held on, through the session service: what goes through a
+    /// notification can be answered by whoever serves them. Only the one that was on the card
+    /// when A went down, and only while it waits.
+    fn allow(&mut self, card: u32, request: String, now: Instant) {
+        if !self
+            .held(card, now)
+            .is_some_and(|q| q == pad::Asked::Request(request.clone()))
+        {
+            return;
+        }
+        #[cfg(test)]
+        self.allowed.push(request);
+        #[cfg(not(test))]
+        Handle::<Bridge>::get().send(bridge::Command::Allow(request));
+    }
+
+    /// Gives another app's question the answer A was held for, as it was when A went down.
+    fn answer(&mut self, card: u32, action: String, now: Instant) {
+        if !matches!(self.held(card, now), Some(pad::Asked::Answer { action: a, .. }) if a.identifier == action)
+        {
+            return;
+        }
+        self.send(notifications::Command::Invoke {
+            id: card,
+            action,
+            activation_token: None,
+        });
     }
 
     /// The pad's commands: Y clears the list, B closes it.
@@ -474,9 +646,10 @@ impl Notify {
 
     fn send(&mut self, c: notifications::Command) {
         // a panel's test has no bus to serve
-        if !cfg!(test) {
-            self.handle.get_or_insert_with(Handle::get).send(c);
-        }
+        #[cfg(test)]
+        self.sent.push(c);
+        #[cfg(not(test))]
+        self.handle.get_or_insert_with(Handle::get).send(c);
     }
 
     /// The surface's height: each toast's estimate, the gaps and the "more" line.
@@ -570,13 +743,9 @@ impl Notify {
         let buttons: Vec<&notifications::Action> =
             n.actions.iter().filter(|a| a.identifier != "default").collect();
         for (i, a) in buttons.iter().enumerate() {
-            let lower = a.text.to_lowercase();
             let ink = if let Some(ink) = reminder_ink(&n.app_name, &a.identifier) {
                 ink
-            } else if ["deny", "refuse", "reject", "no", "block"]
-                .iter()
-                .any(|w| lower.starts_with(w))
-            {
+            } else if refuses(&a.text) {
                 Ink::Love
             } else if i == 0 && (permission || critical) {
                 Ink::Gold
@@ -703,24 +872,19 @@ pub fn toast_height(n: &Notification) -> f32 {
 
 /// The app's picture: 48x48, cropped to fill, nearest-neighbour like the QML `smooth: false`.
 async fn load_art(path: String) -> Option<image::Handle> {
-    let path = path.strip_prefix("file://").unwrap_or(&path).to_owned();
-    if !path.starts_with('/') {
+    if !path.starts_with('/') && !path.starts_with("file://") {
         // an icon name: no picture
         return None;
     }
-    services::hub::runtime()
-        .spawn_blocking(move || {
-            let img = ::image::open(&path).ok()?;
-            let img = services::images::fill(&img, 48, 48, ::image::imageops::FilterType::Nearest).to_rgba8();
-            Some(image::Handle::from_rgba(
-                img.width(),
-                img.height(),
-                img.into_raw(),
-            ))
-        })
-        .await
-        .ok()
-        .flatten()
+    let img = art::foreign(&path, |img| {
+        services::images::fill(&img, 48, 48, ::image::imageops::FilterType::Nearest).to_rgba8()
+    })
+    .await?;
+    Some(image::Handle::from_rgba(
+        img.width(),
+        img.height(),
+        img.into_raw(),
+    ))
 }
 
 impl Panel for Notify {
@@ -808,7 +972,7 @@ impl Panel for Notify {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Notes(s) => {
-                self.notes = s;
+                self.take(s, Instant::now());
                 self.now_ms = now_ms();
                 let t = Task::batch([self.look(ctx), self.sync(ctx)]);
                 if self.list_open {
@@ -913,18 +1077,40 @@ impl Panel for Notify {
                 if !self.list_open {
                     return Task::none();
                 }
-                let cmds = self.pad.input(input, Instant::now());
-                return self.pad_cmds(cmds);
+                let (cmds, tap) = self.pad_input(input, Instant::now());
+                let t = self.pad_cmds(cmds);
+                return match tap {
+                    Some(card) => Task::batch([t, self.look_at(card, ctx)]),
+                    None => t,
+                };
             }
             Message::PadTick(now) => {
-                let cmds = self.pad.tick(now);
+                let cmds = self.pad_tick(now, pp::heard(ctx));
                 return self.pad_cmds(cmds);
             }
             Message::PadEvent(e) => self.pad.apply(e, Instant::now()),
+            Message::PadLook(id) => return self.look_at(id, ctx),
+            Message::PadAllow(card, request) => {
+                if !ctx.locking {
+                    self.allow(card, request, Instant::now());
+                }
+            }
+            Message::PadAnswer(card, action) => {
+                if !ctx.locking {
+                    self.answer(card, action, Instant::now());
+                }
+            }
+            Message::Bridge(s) => {
+                self.bridge = s;
+                self.recheck();
+            }
             Message::PadClearAll => self.send(notifications::Command::DiscardAll),
             Message::Gamepad(_) => {
                 // toasts give way to the pad bar in pad mode, and come back after
                 let t = self.sync(ctx);
+                if !pp::heard(ctx) {
+                    self.let_go();
+                }
                 if self.list_open {
                     return Task::batch([t, kit::ensure_focus(&self.pad, Message::PadEvent)]);
                 }
@@ -1016,6 +1202,10 @@ impl Panel for Notify {
         }
         if self.list_open {
             subs.push(self.pad.subscription().map(Message::PadTick));
+            // a request's card needs it; this list doesn't start it
+            if Handle::<Bridge>::is_running() {
+                subs.push(services::watch::<Bridge>(ctx).map(Message::Bridge));
+            }
             subs.push(iced::time::every(Duration::from_secs(15)).map(|_| Message::Tick));
         }
         // the ages only move while toasts show

@@ -11,10 +11,12 @@
 //! removed only once everything in it has moved, so a move that stops halfway leaves every file
 //! whole in exactly one place.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::copy::{copied_mode_of, copy_file, copy_special, copy_symlink};
+use super::copy::{Xattrs, copied_mode_of, copy_file, copy_special, copy_symlink, read_xattrs, write_xattrs};
 use super::fault::Point;
 use super::names::{keep_both_on_disk, normalize};
 use super::{CopyOpts, Ctx, Replace, is_fatal, mkdir, rename_noreplace};
@@ -122,6 +124,45 @@ pub struct Transfer<'a> {
     sticky_file: Option<Choice>,
     sticky_dir: Option<Choice>,
     report: TransferReport,
+    /// The folders made, by device and inode: met again as a source, the walk is inside its own
+    /// copy (a bind mount hides that from the check before it).
+    made: HashSet<(u64, u64)>,
+}
+
+pub const INSIDE_ITSELF: &str = "a folder can't go inside itself";
+
+/// Whether the folder `dst` is to be made in is `src` or below it, by the disk's own account
+/// and not the paths': a symlink may lead there.
+pub fn lands_inside(src: &Path, dst: &Path) -> bool {
+    let Ok(s) = std::fs::symlink_metadata(src) else {
+        return false;
+    };
+    if !s.is_dir() {
+        return false;
+    }
+    let Some(Ok(parent)) = dst.parent().map(Path::canonicalize) else {
+        return false;
+    };
+    parent
+        .ancestors()
+        .filter_map(|p| std::fs::symlink_metadata(p).ok())
+        .any(|m| (m.dev(), m.ino()) == (s.dev(), s.ino()))
+}
+
+/// Whether `src` is still the file it was when `was` was read, asked just before a move takes it
+/// away: another program may have saved it since, and where a drive is reached two ways the copy
+/// that took its place shows up here too. Either way this is the only whole one.
+pub fn still(src: &Path, was: &Entry) -> Result<()> {
+    let now = Entry::from_path(src)?;
+    let same = (now.dev, now.ino, now.kind) == (was.dev, was.ino, was.kind)
+        && (was.kind != Kind::File || (now.size, now.mtime) == (was.size, was.mtime));
+    if same {
+        return Ok(());
+    }
+    Err(Error::Other(format!(
+        "{} changed while it was moved: it was copied, and left where it was",
+        src.display()
+    )))
 }
 
 /// What [`measure`] counted.
@@ -138,7 +179,6 @@ pub struct Measured {
 
 /// Files and bytes under `paths` (symlinks not followed), for progress totals.
 pub fn measure(ctx: &Ctx, paths: &[PathBuf]) -> Result<Measured> {
-    use std::os::unix::fs::MetadataExt;
     fn walk(ctx: &Ctx, p: &Path, acc: &mut Measured) -> Result<()> {
         ctx.cancel.check()?;
         let Ok(meta) = std::fs::symlink_metadata(p) else {
@@ -183,6 +223,7 @@ impl<'a> Transfer<'a> {
             sticky_file: None,
             sticky_dir: None,
             report: TransferReport::default(),
+            made: HashSet::new(),
         }
     }
 
@@ -199,10 +240,8 @@ impl<'a> Transfer<'a> {
     pub fn pairs(mut self, pairs: &[(PathBuf, PathBuf)]) -> TransferReport {
         for (src, dst) in pairs {
             let (ns, nd) = (normalize(src), normalize(dst));
-            if nd != ns && nd.starts_with(&ns) {
-                self.report
-                    .failed
-                    .push(Error::unsupported(src, "a folder can't go inside itself"));
+            if nd != ns && (nd.starts_with(&ns) || lands_inside(src, dst)) {
+                self.report.failed.push(Error::unsupported(src, INSIDE_ITSELF));
                 continue;
             }
             match self.item(src, dst, false) {
@@ -260,6 +299,9 @@ impl<'a> Transfer<'a> {
             Ok(s) => s,
             Err(e) => return self.fail(e),
         };
+        if s.kind == Kind::Dir && self.made.contains(&(s.dev, s.ino)) {
+            return self.fail(Error::unsupported(src, INSIDE_ITSELF));
+        }
         let mut dst = dst.to_path_buf();
         let mut replace = Replace::Never;
         let mut merge = false;
@@ -376,6 +418,7 @@ impl<'a> Transfer<'a> {
             let removed = self
                 .ctx
                 .fault(Point::Unlink, src)
+                .and_then(|()| still(src, s))
                 .and_then(|()| std::fs::remove_file(src).ctx(Op::Remove, src));
             return match removed {
                 Ok(()) => {
@@ -432,10 +475,26 @@ impl<'a> Transfer<'a> {
             if let Err(e) = mkdir(self.ctx, dst, 0o700) {
                 return self.fail(e);
             }
+            if let Ok(m) = std::fs::symlink_metadata(dst) {
+                self.made.insert((m.dev(), m.ino()));
+            }
         }
+        // now, because a moved folder is gone by the end
+        let xattrs = match std::fs::File::open(src) {
+            Ok(f) if created => read_xattrs(&f),
+            _ => Xattrs::new(),
+        };
         let mark = self.report.done.len();
+        let mut complete = true;
         let mut names: Vec<OsString> = match std::fs::read_dir(src).ctx(Op::List, src) {
-            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect(),
+            Ok(rd) => {
+                let (names, failed): (Vec<_>, Vec<_>) = rd.partition(|e| e.is_ok());
+                for e in failed.into_iter().filter_map(|e| e.err()) {
+                    complete = false;
+                    self.report.failed.push(Error::io(Op::List, src, e));
+                }
+                names.into_iter().flatten().map(|e| e.file_name()).collect()
+            }
             Err(e) => {
                 if created {
                     let _ = std::fs::remove_dir(dst);
@@ -444,14 +503,13 @@ impl<'a> Transfer<'a> {
             }
         };
         names.sort();
-        let mut complete = true;
         let child_created = in_created || (created && self.mode == Mode::Copy);
         for name in names {
             match self.item(&src.join(&name), &dst.join(&name), child_created) {
                 Ok(Outcome::Complete) => {}
                 Ok(Outcome::Partial) => complete = false,
                 Err(fatal) => {
-                    self.finish_dir(src, dst, s, created, false, mark, in_created);
+                    self.finish_dir(src, dst, s, &xattrs, created, false, mark, in_created);
                     return Err(fatal);
                 }
             }
@@ -467,7 +525,7 @@ impl<'a> Transfer<'a> {
                 let _ = self.fail(e);
             }
         }
-        self.finish_dir(src, dst, s, created, complete, mark, in_created);
+        self.finish_dir(src, dst, s, &xattrs, created, complete, mark, in_created);
         Ok(if complete {
             Outcome::Complete
         } else {
@@ -475,14 +533,15 @@ impl<'a> Transfer<'a> {
         })
     }
 
-    /// Gives a created folder the source's mode and times, and rewrites the report's records
-    /// for it (one record for the folder when that says it all).
+    /// Gives a created folder the source's attributes, mode and times, and rewrites the
+    /// report's records for it (one record for the folder when that says it all).
     #[allow(clippy::too_many_arguments)]
     fn finish_dir(
         &mut self,
         src: &Path,
         dst: &Path,
         s: &Entry,
+        xattrs: &Xattrs,
         created: bool,
         complete: bool,
         mark: usize,
@@ -491,6 +550,12 @@ impl<'a> Transfer<'a> {
         if created {
             // from the entry read before the walk: a moved source folder is gone by now
             use std::os::unix::fs::PermissionsExt;
+            if !xattrs.is_empty()
+                && let Ok(f) = std::fs::File::open(dst)
+            {
+                // while it is still ours to write
+                write_xattrs(&f, xattrs);
+            }
             let mode = copied_mode_of(s.mode, s.uid, self.opts.owner);
             let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode));
             if let (Some(mtime), Some(atime)) = (s.mtime, s.atime)

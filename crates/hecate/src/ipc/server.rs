@@ -542,10 +542,13 @@ impl State {
             }
             Request::Blobs(request) => self.ipc_blobs(request),
             Request::OutputVirtual(request) => self.ipc_output_virtual(request),
-            Request::LogLevel(level) => {
-                tracing::info!("log level change requested: {level} (restart with HECATE_LOG to persist)");
-                Reply::unit()
-            }
+            Request::LogLevel(level) => match crate::cli::set_log_filter(&level) {
+                Ok(filter) => {
+                    tracing::info!("log level: {filter} (set HECATE_LOG to start with it)");
+                    Reply::unit()
+                }
+                Err(err) => Reply::error(err),
+            },
             Request::EventStream => {
                 if let Some(c) = self.ipc_client(id) {
                     c.event_stream = true;
@@ -785,6 +788,14 @@ impl State {
         for id in ids {
             self.ipc_send(id, &event);
         }
+    }
+
+    /// Whether anyone listens to the keys (`hecate msg keys`).
+    pub fn ipc_has_key_stream(&self) -> bool {
+        self.hecate
+            .ipc
+            .as_ref()
+            .is_some_and(|s| s.clients.iter().any(|c| c.key_stream))
     }
 
     pub fn ipc_broadcast_key(&mut self, event: ipc::KeyEvent) {

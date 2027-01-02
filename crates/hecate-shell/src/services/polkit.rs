@@ -213,9 +213,24 @@ struct Active {
     request: Request,
     helper: Option<Helper>,
     /// Helper runs in a row that broke before PAM said anything (no socket, no helper, it
-    /// crashed): retried with a growing delay, then the request fails.
+    /// crashed) or failed at once without a question ([`Active::refused_at_once`]): retried with
+    /// a growing delay, then the request fails.
     broken: u32,
+    /// The helper asked for something in this run.
+    asked: bool,
+    /// When this run starts.
+    since: std::time::Instant,
 }
+
+impl Active {
+    /// The run that failed never waited for the person: a locked account, a broken PAM stack.
+    /// The next one would end the same way. A finger that didn't match takes longer.
+    fn refused_at_once(&self) -> bool {
+        !self.asked && self.since.elapsed() < AT_ONCE
+    }
+}
+
+const AT_ONCE: Duration = Duration::from_secs(5);
 
 /// Broken helper runs before a request gives up.
 const BROKEN_LIMIT: u32 = 3;
@@ -317,6 +332,8 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                 request,
                 helper: None,
                 broken: 0,
+                asked: false,
+                since: std::time::Instant::now(),
             };
             serial += 1;
             start_helper(&mut a, serial, &lines_tx, Duration::ZERO);
@@ -346,9 +363,17 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                 if a.helper.as_ref().map(|h| h.serial) != Some(from) {
                     continue;
                 }
+                let line = match line {
+                    Line::Done(false) if a.refused_at_once() => {
+                        let said = a.request.error.take().or_else(|| a.request.info.clone());
+                        Line::Broken(said.unwrap_or_else(|| "Authentication failed".into()))
+                    }
+                    line => line,
+                };
                 match line {
                     Line::Prompt(p) => {
                         a.broken = 0;
+                        a.asked = true;
                         a.request.prompt = Some(p);
                     }
                     Line::Error(e) => a.request.error = Some(e),
@@ -366,8 +391,8 @@ async fn serve(io: &mut Io<Polkit>) -> Result<(), String> {
                     Line::Broken(e) => {
                         a.broken += 1;
                         if a.broken >= BROKEN_LIMIT {
-                            tracing::warn!("polkit: giving up on {}: the helper broke {BROKEN_LIMIT} times: {e}", a.request.action_id);
-                            finish(&mut active, Err(AgentError::Failed(format!("the polkit helper can't run: {e}"))));
+                            tracing::warn!("polkit: giving up on {}: the helper ended {BROKEN_LIMIT} times before it asked anything: {e}", a.request.action_id);
+                            finish(&mut active, Err(AgentError::Failed(format!("the polkit helper ended before it asked anything: {e}"))));
                             continue;
                         }
                         a.request.prompt = None;
@@ -421,6 +446,8 @@ fn finish(active: &mut Option<Active>, result: Result<(), AgentError>) {
 
 fn start_helper(a: &mut Active, serial: u64, lines: &mpsc::UnboundedSender<(u64, Line)>, delay: Duration) {
     a.helper = None;
+    a.asked = false;
+    a.since = std::time::Instant::now() + delay;
     let user = a.request.users[a.request.user].name.clone();
     let cookie = a.begin.cookie.clone();
     let (answers, rx) = mpsc::unbounded_channel();

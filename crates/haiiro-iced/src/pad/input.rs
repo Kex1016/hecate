@@ -13,6 +13,9 @@ pub const REPEAT_EVERY: Duration = Duration::from_millis(90);
 pub const DEAD_ZONE: f32 = 0.35;
 /// How long A is held to confirm something that can't be undone.
 pub const HOLD: Duration = Duration::from_millis(1000);
+/// The most one tick adds to a held A: after a stall the release may still be waiting to be
+/// heard. Where every frame is slow the hold takes longer, but it gets there.
+pub const HOLD_STEP: Duration = Duration::from_millis(50);
 /// The held-A ring fills in this many steps (one every ~42 ms).
 pub const HOLD_STEPS: u32 = 24;
 /// Let go early and the ring drains in this many steps.
@@ -172,7 +175,9 @@ pub enum Event {
 #[derive(Clone, Debug)]
 struct Hold {
     id: Id,
-    start: Instant,
+    /// How long A has been held, counted by the ticks, and the last of them.
+    held: Duration,
+    last: Instant,
     /// Let go early: when, and how many steps were filled then.
     drain: Option<(Instant, u32)>,
     done: bool,
@@ -269,7 +274,8 @@ impl Pad {
                 if self.a_down && self.focus.as_ref() == Some(&id) {
                     self.hold = Some(Hold {
                         id,
-                        start: now,
+                        held: Duration::ZERO,
+                        last: now,
                         drain: None,
                         done: false,
                     });
@@ -514,9 +520,13 @@ impl Pad {
         }
         if let Some(hold) = &mut self.hold {
             match hold.drain {
-                None if !hold.done && now.saturating_duration_since(hold.start) >= HOLD => {
-                    hold.done = true;
-                    out.push(Cmd::HoldDone(hold.id.clone()));
+                None if !hold.done => {
+                    hold.held += now.saturating_duration_since(hold.last).min(HOLD_STEP);
+                    hold.last = now;
+                    if hold.held >= HOLD {
+                        hold.done = true;
+                        out.push(Cmd::HoldDone(hold.id.clone()));
+                    }
                 }
                 Some((at, _)) if now.saturating_duration_since(at) >= STEP_TIME * DRAIN_STEPS => {
                     self.hold = None;
@@ -564,7 +574,7 @@ fn hold_steps(hold: &Hold, now: Instant) -> u32 {
     }
     match hold.drain {
         None => {
-            let t = now.saturating_duration_since(hold.start);
+            let t = hold.held;
             ((t.as_millis() * HOLD_STEPS as u128 / HOLD.as_millis()) as u32).min(HOLD_STEPS)
         }
         Some((at, filled)) => {
@@ -735,10 +745,12 @@ mod tests {
         pad.set_focus(Some(id.clone()));
         assert_eq!(pad.input(Input::Pressed(Button::A), t0), vec![Cmd::A]);
         pad.apply(Event::Hold(id.clone()), t0);
-        assert_eq!(pad.hold_progress_at(&id, ms(t0, 500)), Some(0.5));
-        assert_eq!(pad.hold_progress_at(&id, ms(t0, 41)), Some(0.));
-        assert_eq!(pad.hold_progress_at(&id, ms(t0, 42)), Some(1. / 24.));
-        let fired = run(&mut pad, t0, 0, 1200);
+        let mut fired = Vec::new();
+        for (from, at, ring) in [(0, 40, 0.), (45, 45, 1. / 24.), (50, 500, 0.5)] {
+            fired.extend(run(&mut pad, t0, from, at));
+            assert_eq!(pad.hold_progress_at(&id, ms(t0, at)), Some(ring), "{at}");
+        }
+        fired.extend(run(&mut pad, t0, 505, 1200));
         assert_eq!(fired, vec![(1000, Cmd::HoldDone(id.clone()))]);
         assert!(pad.hold_done(&id));
         assert!(
@@ -749,6 +761,20 @@ mod tests {
         assert_eq!(pad.hold_progress(&id), None);
     }
 
+    /// After a stall the release may still be waiting to be heard: a tap is not a held A.
+    #[test]
+    fn a_stall_is_not_a_held_a() {
+        let t0 = Instant::now();
+        let id = Id::from("off");
+        let mut pad = Pad::default();
+        pad.set_focus(Some(id.clone()));
+        pad.input(Input::Pressed(Button::A), t0);
+        pad.apply(Event::Hold(id.clone()), t0);
+        assert!(pad.tick(ms(t0, 5000)).is_empty());
+        assert!(pad.tick(ms(t0, 10_000)).is_empty());
+        assert!(!pad.hold_done(&id));
+    }
+
     #[test]
     fn hold_let_go_early_drains_in_four_steps() {
         let t0 = Instant::now();
@@ -757,6 +783,7 @@ mod tests {
         pad.set_focus(Some(id.clone()));
         pad.input(Input::Pressed(Button::A), t0);
         pad.apply(Event::Hold(id.clone()), t0);
+        assert!(run(&mut pad, t0, 0, 500).is_empty());
         pad.input(Input::Released(Button::A), ms(t0, 500));
         let p: Vec<f32> = [500, 545, 590, 630, 680]
             .iter()

@@ -552,13 +552,14 @@ fn question(ask: &super::Ask) -> El<'_> {
             draw::rect(r, b, Ink::Surface);
             draw::outline(r, b, 2., tone);
         });
-    iced::widget::opaque(
+    let over = iced::widget::opaque(
         container(boxed)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .padding(20.)
             .style(|_| container::Style::default().background(Ink::Base.color().scale_alpha(0.85))),
-    )
+    );
+    crate::panels::common::drawn(over, ask.id, Msg::Drawn)
 }
 
 /// Scrolls the page until the row with the keys is in view.

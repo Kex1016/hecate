@@ -75,3 +75,31 @@ fn the_mount_point_expands_the_home() {
 fn quoting_survives_a_quote() {
     assert_eq!(quote("it's"), r"'it'\''s'");
 }
+
+/// Whoever can write to rclone's socket can run commands as the user.
+#[test]
+fn the_socket_is_only_in_a_private_directory() {
+    assert_eq!(
+        socket_in(Some("/run/user/1000".into())).as_deref(),
+        Some("/run/user/1000/hecate-icloud-drive.sock")
+    );
+    for none in [None, Some(String::new()), Some("run".into())] {
+        assert_eq!(socket_in(none), None);
+    }
+}
+
+#[test]
+fn a_folder_with_odd_characters_makes_a_whole_bookmark() {
+    assert_eq!(uri_path("/home/a/iCloud"), "/home/a/iCloud");
+    assert_eq!(uri_path("/home/a/R&D | x/é"), "/home/a/R%26D%20%7C%20x/%C3%A9");
+}
+
+#[tokio::test]
+async fn a_script_that_hangs_is_given_up() {
+    let mut cmd = Process::new("sh");
+    cmd.args(["-c", "exec sleep 60"]);
+    assert_eq!(output(cmd, Duration::from_millis(200)).await, None);
+    let mut cmd = Process::new("sh");
+    cmd.args(["-c", "echo ok"]);
+    assert_eq!(output(cmd, LIMIT).await.as_deref(), Some("ok\n"));
+}

@@ -10,7 +10,7 @@ use crate::fonts;
 /// An application on the kit. It takes iced's builder calls; [`App::run`] runs it.
 pub struct App<P: iced::Program>(iced::Application<P>);
 
-/// Adds the haiiro fonts, the default face (IBM VGA at 16px), the theme and the accessibility
+/// Adds the haiiro fonts, the default face (Cantrip at 16px), the theme and the accessibility
 /// settings to an iced application.
 pub fn app<P: iced::Program + 'static>(application: iced::Application<P>) -> App<P> {
     fonts::load();

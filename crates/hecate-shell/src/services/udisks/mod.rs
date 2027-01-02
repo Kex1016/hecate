@@ -285,7 +285,8 @@ async fn watch(io: &mut Io<Udisks>) -> zbus::Result<()> {
         busy: HashSet::new(),
         never: never_from_config(&config.borrow()),
         paused: LOCKED.load(Ordering::SeqCst),
-        next_notice: 0,
+        // the panel has seen the notices up to here, whichever daemon they were about
+        next_notice: io.state.get().notices.last().map_or(0, |n| n.id),
     };
     publish(io, &ctx);
     automount(&mut ctx, &conn, &done_tx);
@@ -341,6 +342,9 @@ async fn watch(io: &mut Io<Udisks>) -> zbus::Result<()> {
                                 ctx.attempted.remove(&key);
                                 ctx.unlock_tried.remove(&key);
                                 ctx.busy.remove(&key);
+                            } else if ifaces.iter().any(|i| i == FILESYSTEM) {
+                                // Another disc in the same drive is a new plug as well.
+                                ctx.attempted.remove(&key);
                             }
                             publish(io, &ctx);
                         }

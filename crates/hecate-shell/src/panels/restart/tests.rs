@@ -87,7 +87,7 @@ fn a_held_a_restarts_and_a_short_one_does_not() {
     assert!(r.open && !r.querying, "let go too early");
     hold(&mut r);
     assert!(r.querying, "the apps are asked first");
-    let _ = r.update(Message::Queried(1, vec![]), &ctx());
+    let _ = r.update(Message::Queried(1, Kept::default()), &ctx());
     assert_eq!((r.restarts, r.open), (1, false));
 }
 
@@ -148,12 +148,31 @@ fn later_closes_it() {
     }
 }
 
+fn kept(blocking: Vec<Blocker>, unknown: bool) -> Kept {
+    Kept { blocking, unknown }
+}
+
+/// Crossroads hung: that is no "nothing keeps it".
+#[test]
+fn no_answer_from_the_apps_is_asked_about() {
+    let _pads = menu::test_pads();
+    let mut r = read();
+    hold(&mut r);
+    let _ = r.update(Message::Queried(1, kept(vec![], true)), &ctx());
+    assert!(r.open && r.restarts == 0);
+    let _ = r.update(Message::Drawn(2), &ctx());
+    wait(&mut r);
+    let _ = r.update(Message::Seen(true), &ctx());
+    hold(&mut r);
+    assert_eq!(r.restarts, 1, "asked once, not for ever");
+}
+
 #[test]
 fn an_app_that_keeps_the_session_is_asked_about() {
     let _pads = menu::test_pads();
     let mut r = read();
     hold(&mut r);
-    let _ = r.update(Message::Queried(1, vec![keeps()]), &ctx());
+    let _ = r.update(Message::Queried(1, kept(vec![keeps()], false)), &ctx());
     assert!(r.open && r.restarts == 0);
     // a new question: the yes to the one before says nothing to it
     let _ = r.update(Message::Yes(1), &ctx());
@@ -173,11 +192,11 @@ fn an_answer_after_later_restarts_nothing() {
     let mut r = read();
     hold(&mut r);
     let _ = r.update(Message::Later(1), &ctx());
-    let _ = r.update(Message::Queried(1, vec![]), &ctx());
+    let _ = r.update(Message::Queried(1, Kept::default()), &ctx());
     assert_eq!(r.restarts, 0);
     // nor does it answer a question asked since
     r.ask();
-    let _ = r.update(Message::Queried(1, vec![]), &ctx());
+    let _ = r.update(Message::Queried(1, Kept::default()), &ctx());
     assert!(r.open && r.restarts == 0);
 }
 

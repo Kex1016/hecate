@@ -115,3 +115,25 @@ fn new_grab_replaces_old() {
     let sb = server_surface(&mut f, 1);
     assert_eq!(keyboard_focus(&mut f).as_ref(), Some(&sb));
 }
+
+/// A finger ends a grab the way a click does.
+#[test]
+fn a_tap_outside_clears_and_a_tap_inside_does_not() {
+    use smithay::backend::input::{InputTime, TouchSlot};
+    let (mut f, id) = setup();
+    let popup = f.map_window(id, (300, 200), RED, Some("popup"));
+    let grab = f.client(id).state.focus_grab(&[&popup]);
+    f.double_roundtrip(id);
+    let window = f.windows()[0].clone();
+    let geo = f.hecate().hecate.wm.window_rect(&window);
+    let inside = (f64::from(geo.loc.x + 50), f64::from(geo.loc.y + 50));
+    let slot: TouchSlot = Some(0).into();
+    for (at, cleared) in [(inside, vec![]), ((1900., 1060.), vec![grab])] {
+        f.hecate().touch_down(slot, at.into(), InputTime::now());
+        f.hecate().touch_frame();
+        f.hecate().touch_up(slot, InputTime::now());
+        f.hecate().touch_frame();
+        f.double_roundtrip(id);
+        assert_eq!(f.client(id).state.focus_grabs_cleared, cleared, "a tap at {at:?}");
+    }
+}

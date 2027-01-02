@@ -394,7 +394,33 @@ impl Gallery {
                     seg(" }", Ink::Subtle),
                 ],
             ]));
-        row![column![roles, inks].spacing(24), voice].spacing(24).into()
+        const HUNGARIAN: &str = "Árvíztűrő tükörfúrógép. ŐŰÖÜ őűöü";
+        const POLISH: &str = "Zażółć gęślą jaźń. ĄĆĘŁŃŚŹŻ";
+        let mut styles = Frame::new().gap(8.).label("type: ~/styles").width(560);
+        for (name, bold, italic) in [
+            ("regular", false, false),
+            ("bold", true, false),
+            ("italic", false, true),
+            ("bold italic", true, true),
+        ] {
+            let line = |words: &str| {
+                let mut line = body(words);
+                if bold {
+                    line = line.bold();
+                }
+                if italic {
+                    line = line.italic();
+                }
+                line
+            };
+            styles = styles.push(label(name)).push(line(HUNGARIAN)).push(line(POLISH));
+        }
+        row![
+            column![roles, inks].spacing(24),
+            column![voice, styles].spacing(24)
+        ]
+        .spacing(24)
+        .into()
     }
 
     fn controls(&self) -> Element<'_, Message> {

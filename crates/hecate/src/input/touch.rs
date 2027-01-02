@@ -67,6 +67,8 @@ impl State {
         self.hecate.overview.touches.retain(|s| *s != slot);
         let under = self.contents_under(pos);
         self.popup_grab_on_touch(under.surface.as_ref().map(|(s, _)| s));
+        let root = under.surface.as_ref().map(|(s, _)| crate::utils::root_surface(s));
+        self.focus_grab_on_press(root.as_ref());
         if !touch.is_grabbed() && !self.hecate.wm.is_locked() {
             if let Some(w) = &under.window {
                 if self.focused_window().as_ref() != Some(w) {

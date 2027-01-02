@@ -56,3 +56,34 @@ fn an_empty_system_prompt_is_left_out() {
     assert!(!a.iter().any(|x| x == "--system-prompt"));
     assert_eq!(a.last().map(String::as_str), Some("text"));
 }
+
+#[test]
+fn a_run_that_never_ends_is_given_up_and_killed() {
+    use crate::services::testing::write_script;
+    let _env = crate::services::claude::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, pid) = (dir.path().join("stuck"), dir.path().join("pid"));
+    write_script(
+        &bin,
+        &format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid.display()),
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let r = rt.block_on(limited(Duration::from_secs(2), bin, "s".into(), "x".into()));
+    assert_eq!(r, Err("claude took too long".into()));
+    let pid = std::fs::read_to_string(&pid).unwrap();
+    // killed is not yet gone on a busy machine
+    let gone = || {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+        stat.is_empty() || stat.contains(") Z")
+    };
+    let ends = std::time::Instant::now() + Duration::from_secs(10);
+    while !gone() && std::time::Instant::now() < ends {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gone());
+}

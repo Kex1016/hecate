@@ -24,6 +24,21 @@ fn parses_ddcutil() {
     assert_eq!(raw(0.0, 100), 1, "never fully black");
 }
 
+#[test]
+fn small_steps_add_up_on_a_backlight_with_few_levels() {
+    let at = |brightness: f64| Monitor {
+        output: "eDP-1".into(),
+        kind: Kind::Backlight {
+            device: "acpi_video0".into(),
+        },
+        brightness,
+        max_raw: 15,
+    };
+    // put at 58 %, which is level 8 of 15: nothing else changed it
+    assert!(!moved(&at(0.583), &at(8. / 15.)));
+    assert!(moved(&at(0.583), &at(3. / 15.)));
+}
+
 struct Login;
 
 #[interface(name = "org.freedesktop.login1.Manager")]
@@ -104,6 +119,18 @@ async fn backlight_and_ddc() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(written.trim(), "660", "set through logind");
+
+    // Something else dims it: the next step starts there.
+    std::fs::write(dir.join("intel_backlight/brightness"), "240").unwrap();
+    h.send(Command::Step {
+        output: Some("eDP-1".into()),
+        up: true,
+    });
+    let s = h
+        .wait_for(t, |s| s.monitor("eDP-1").is_some_and(|m| m.brightness != 0.55))
+        .await
+        .unwrap();
+    assert_eq!(s.monitor("eDP-1").unwrap().brightness, 0.25);
 
     // DDC writes are debounced: a burst ends in one write of the last value.
     for v in [0.4, 0.5, 0.6] {

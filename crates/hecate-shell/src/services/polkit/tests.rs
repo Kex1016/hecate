@@ -232,10 +232,33 @@ async fn authenticates_through_the_helper() {
             .is_some()
     );
 
+    // So is one that fails without asking (an account faillock locked): no run after run.
+    let started = std::time::Instant::now();
+    let locked = begin("locked");
+    let s = h
+        .wait_for(Duration::from_secs(5), |s| {
+            s.request.as_ref().is_some_and(|r| r.error.is_some())
+        })
+        .await
+        .expect("PAM's words are shown");
+    let r = s.request.clone().unwrap();
+    assert_eq!(
+        (r.error.as_deref(), r.failures),
+        (Some("The account is locked"), 0)
+    );
+    let e = tokio::time::timeout(Duration::from_secs(20), locked)
+        .await
+        .expect("it gives up")
+        .unwrap()
+        .expect_err("gave up");
+    assert!(e.to_string().contains("The account is locked"), "{e}");
+    assert!(started.elapsed() >= Duration::from_millis(2900));
+
     // The helper got the user and each cookie on stdin (two runs for the first: one retry).
     let log = std::fs::read_to_string(testing::polkit_log()).unwrap();
     let runs: Vec<&str> = log.lines().collect();
     assert_eq!(runs[0], format!("{name} cookie-1"));
     assert_eq!(runs[1], format!("{name} cookie-1"));
     assert_eq!(runs[2], format!("{name} cookie-2"));
+    assert_eq!(runs.iter().filter(|r| r.ends_with(" locked")).count(), 3);
 }

@@ -50,7 +50,7 @@ pub fn parse_pid_stat(text: &str) -> Option<PidStat> {
     let n = |i: usize| -> Option<i64> { f.get(i)?.parse().ok() };
     Some(PidStat {
         pid,
-        name: text[open + 1..close].to_owned(),
+        name: plain(&text[open + 1..close]),
         state: f.first()?.chars().next()?,
         ppid: n(1)? as u32,
         flags: n(6)? as u64,
@@ -81,11 +81,28 @@ pub fn parse_io(text: &str) -> Option<(u64, u64)> {
     Some((get("read_bytes:")?, get("write_bytes:")?))
 }
 
-/// `cmdline`: arguments separated by NULs.
+/// A process's own words, made safe to show in a row: it can call itself anything, line breaks
+/// and direction marks included. Joiners stay, since file names in arguments need them.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}' => '\u{fffd}',
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
+}
+
+/// `cmdline`: arguments separated by NULs, each on one line.
 pub fn parse_cmdline(raw: &[u8]) -> Vec<String> {
     raw.split(|b| *b == 0)
         .filter(|a| !a.is_empty())
-        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .map(|a| plain(&String::from_utf8_lossy(a).replace('\n', " ")))
         .collect()
 }
 
@@ -679,6 +696,19 @@ mod tests {
         assert_eq!(s.start_time, 987654);
         assert_eq!(s.rss, 5000);
         assert_eq!(s.flags, 4194560);
+    }
+
+    #[test]
+    fn a_process_can_not_rewrite_the_row_it_is_shown_in() {
+        let s = parse_pid_stat(&STAT.replace("Web Content (x)", "ab\u{202e}c\nd\u{200b}e")).unwrap();
+        assert_eq!(s.name, "ab\u{fffd}c\u{fffd}d\u{fffd}e");
+        assert_eq!(s.start_time, 987654, "the fields after it still count");
+        assert_eq!(
+            parse_cmdline("sh\0-c\0a\nb\u{202e}c\0".as_bytes()),
+            ["sh", "-c", "a b\u{fffd}c"]
+        );
+        // other scripts stay as they are
+        assert_eq!(parse_cmdline("نام\0日本\0".as_bytes()), ["نام", "日本"]);
     }
 
     #[test]

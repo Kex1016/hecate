@@ -7,6 +7,7 @@
 //! shown. The month and the todo list are the QML services' own files. The weather is the
 //! widgets' fetch, behind the same switch (`bar.weather.enable` and a city).
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use haiiro_iced::iced;
@@ -189,24 +190,11 @@ impl Data {
     /// Reads what only changes now and then: the todo list and the month's events.
     pub fn refresh(&mut self, accounts: &[calendars::Account]) {
         let state = calendars::state_dir();
-        let user = state
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        self.todo = std::fs::read_to_string(user.join("todo.json"))
+        self.todo = std::fs::read_to_string(todo_path())
             .ok()
             .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
-            .unwrap_or_default()
-            .iter()
-            .map(|v| TodoItem {
-                content: v
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                done: v.get("done").and_then(Value::as_bool).unwrap_or(false),
-            })
-            .collect();
+            .map(|all| items(&all))
+            .unwrap_or_default();
         let events: Vec<Value> = std::fs::read_to_string(state.join("events.json"))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -215,34 +203,58 @@ impl Data {
             .iter()
             .filter(|e| shown_event(accounts, e))
             .filter_map(|e| e.get("start").and_then(Value::as_str))
-            .filter(|s| s.len() >= 10)
-            .map(|s| s[..10].to_owned())
+            .filter_map(|s| s.get(..10).map(str::to_owned))
             .collect();
         self.tick();
     }
 
     /// Flips a todo item and writes the file back (`Todo.markDone`/`markUnfinished`).
-    pub fn flip_todo(&mut self, index: usize) {
-        let Some(item) = self.todo.get_mut(index) else {
-            return;
-        };
-        item.done = !item.done;
-        let path = calendars::state_dir()
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default()
-            .join("todo.json");
-        let mut all: Vec<Value> = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        if let Some(v) = all.get_mut(index)
-            && let Some(o) = v.as_object_mut()
-        {
-            o.insert("done".into(), Value::Bool(self.todo[index].done));
-            let _ = std::fs::write(&path, serde_json::to_string(&all).unwrap_or_default());
-        }
+    pub fn flip_todo(&mut self, index: usize, item: &TodoItem) -> Result<(), String> {
+        self.todo = flip(&todo_path(), index, item)?;
+        Ok(())
     }
+}
+
+fn todo_path() -> PathBuf {
+    calendars::state_dir()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+        .join("todo.json")
+}
+
+fn items(all: &[Value]) -> Vec<TodoItem> {
+    all.iter()
+        .map(|v| TodoItem {
+            content: v
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            done: v.get("done").and_then(Value::as_bool).unwrap_or(false),
+        })
+        .collect()
+}
+
+/// Turns over `item`, which was shown at `index`, in the list as it is now, and returns the list.
+fn flip(path: &Path, index: usize, item: &TodoItem) -> Result<Vec<TodoItem>, String> {
+    let words = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let text = std::fs::read(path).map_err(|e| words(&e))?;
+    let mut all: Vec<Value> = serde_json::from_slice(&text).map_err(|e| words(&e))?;
+    let now = items(&all);
+    let at = if now.get(index) == Some(item) {
+        Some(index)
+    } else {
+        now.iter().position(|i| i == item)
+    };
+    let Some(o) = at.and_then(|i| all[i].as_object_mut()) else {
+        // gone, or done by someone else: the list says so
+        return Ok(now);
+    };
+    o.insert("done".into(), Value::Bool(!item.done));
+    let text = serde_json::to_string(&all).map_err(|e| words(&e))?;
+    crate::config::replace(path, text.as_bytes()).map_err(|e| words(&e))?;
+    Ok(items(&all))
 }
 
 /// `CalendarAccounts.shownEvent`: events of a hidden calendar stay out.
@@ -823,7 +835,7 @@ fn todo<'a>(d: &Data) -> Element<'a, Message> {
                 container(text(Role::Caption, (i + 1).to_string()).ink(Ink::HighlightHigh))
                     .width(Length::Fixed(CH * 2.))
                     .align_x(Alignment::End),
-                pixel::todo(t.content.clone(), t.done, Message::FlipTodo(i)),
+                pixel::todo(t.content.clone(), t.done, Message::FlipTodo(i, t.clone())),
             ]
             .spacing(10.)
             .align_y(Alignment::Center),
@@ -911,6 +923,41 @@ mod home_tests {
         assert!(!d.weather_due(true), "a second ask right after waits");
         d.weather_at = Some(Instant::now() - WEATHER_EVERY - Duration::from_secs(1));
         assert!(d.weather_due(true), "after the window it asks again");
+    }
+
+    /// The quick panel and the widgets write the same list while the home is open.
+    #[test]
+    fn a_click_turns_over_the_item_it_was_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("todo.json");
+        let item = |content: &str, done| TodoItem {
+            content: content.into(),
+            done,
+        };
+        std::fs::write(
+            &path,
+            r#"[{"content":"new","done":false},{"content":"tea","done":false,"due":"today"}]"#,
+        )
+        .unwrap();
+        // it was the first when it was drawn
+        let now = flip(&path, 0, &item("tea", false)).unwrap();
+        assert_eq!(now, [item("new", false), item("tea", true)]);
+        let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            file[1],
+            serde_json::json!({"content":"tea","done":true,"due":"today"})
+        );
+        // gone meanwhile: nothing else is turned over
+        assert_eq!(flip(&path, 0, &item("milk", false)).unwrap(), now);
+        // two of the same: the one that was clicked
+        std::fs::write(&path, r#"[{"content":"a"},{"content":"a"}]"#).unwrap();
+        let now = flip(&path, 1, &item("a", false)).unwrap();
+        assert_eq!(now, [item("a", false), item("a", true)]);
+        for broken in ["", "[{", "{}"] {
+            std::fs::write(&path, broken).unwrap();
+            assert!(flip(&path, 0, &item("a", false)).is_err(), "{broken:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
     }
 
     #[test]

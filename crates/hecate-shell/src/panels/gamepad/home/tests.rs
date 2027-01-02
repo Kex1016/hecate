@@ -1,3 +1,5 @@
+use haiiro_iced::iced::keyboard::Key;
+use haiiro_iced::iced::keyboard::key::{Code, Named, Physical};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,6 +10,7 @@ use super::launch::{self, Launches, Owner, Phase, TileState};
 use super::model::{self, Dir, Filter, Model, Page, Sort};
 use super::*;
 use crate::config::Config;
+use crate::core::surfaces::SurfaceKey;
 use crate::services::gamepad;
 use crate::services::games::{ArtFiles, Game, GameId, Launch, Source};
 
@@ -448,26 +451,6 @@ fn an_old_window_doesnt_count_as_the_launch() {
 }
 
 #[test]
-fn launches_get_their_own_scope() {
-    let dir = std::env::temp_dir().join(format!("g5-scope-{}", std::process::id()));
-    let argv = vec!["hecate-steam".to_owned(), "--run".into(), "2410200".into()];
-    // no user manager: started as it is
-    assert_eq!(launch::scoped(&argv, "Saltwind", None), None);
-    assert_eq!(launch::scoped(&argv, "Saltwind", Some(&dir)), None);
-    std::fs::create_dir_all(dir.join("systemd")).unwrap();
-    std::fs::write(dir.join("systemd/private"), "").unwrap();
-    let s = launch::scoped(&argv, "Orbit Café", Some(&dir)).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(
-        &s[..5],
-        ["systemd-run", "--user", "--scope", "--collect", "--quiet"]
-    );
-    assert!(s[5].starts_with("--unit=app-hecate_shell-Orbit_Caf_-"));
-    assert_eq!(s[6], "--");
-    assert_eq!(&s[7..], &argv[..]);
-}
-
-#[test]
 fn descends_walks_the_tree() {
     let parent = tree(&[(3, 2), (2, 1)]);
     assert!(launch::descends(3, 3, &parent));
@@ -560,4 +543,109 @@ fn dither_setting() {
     let mut config = Config::default();
     config.gamepad.art.dither = false;
     assert!(!dither_on(&Ctx::new(Arc::new(config))));
+}
+
+#[test]
+fn the_home_stays_shut_while_a_question_blocks_the_pad() {
+    use crate::panels::gamepad::TEST_BLOCKED;
+    let ctx = ctx();
+    let mut h = PadHome::default();
+    TEST_BLOCKED.set(true);
+    let _ = h.shortcut("padHome", true, &ctx);
+    let _ = h.update(Message::Request(Request::Open), &ctx);
+    assert!(!h.open);
+    TEST_BLOCKED.set(false);
+    let _ = h.update(Message::Request(Request::Open), &ctx);
+    assert!(h.open);
+    TEST_BLOCKED.set(true);
+    let _ = h.update(Message::Request(Request::Close), &ctx);
+    assert!(!h.open);
+    TEST_BLOCKED.set(false);
+}
+
+fn down(h: &mut PadHome, key: Named, code: Code, ctx: &Ctx) {
+    let _ = h.update(
+        Message::Key(Key::Named(key), Physical::Code(code), false, false),
+        ctx,
+    );
+}
+
+fn esc(h: &mut PadHome, ctx: &Ctx) {
+    down(h, Named::Escape, Code::Escape, ctx);
+}
+
+/// A home that gamepad mode has just opened.
+fn opened_itself(ctx: &Ctx) -> PadHome {
+    let mut h = PadHome::default();
+    let state = gamepad::State {
+        mode: Mode::Pad,
+        ..gamepad::State::default()
+    };
+    let _ = h.gamepad(&state, ctx);
+    h
+}
+
+#[test]
+fn a_home_that_opened_itself_does_not_take_a_key_at_once() {
+    let ctx = ctx();
+    let mut h = opened_itself(&ctx);
+    // not even drawn yet, then just drawn
+    esc(&mut h, &ctx);
+    let _ = h.update(Message::KeyUp(Physical::Code(Code::Escape)), &ctx);
+    let _ = h.update(Message::Drawn, &ctx);
+    esc(&mut h, &ctx);
+    assert!(h.open, "a key typed as the home opened acted on it");
+}
+
+#[test]
+fn it_takes_keys_once_it_has_been_up_a_moment() {
+    let ctx = ctx();
+    let mut h = opened_itself(&ctx);
+    let _ = h.update(Message::Drawn, &ctx);
+    h.wait.as_mut().unwrap().arm.backdate();
+    esc(&mut h, &ctx);
+    assert!(!h.open);
+}
+
+#[test]
+fn a_key_held_since_the_wait_does_not_act_after_it() {
+    let ctx = ctx();
+    let mut h = opened_itself(&ctx);
+    let _ = h.update(Message::Drawn, &ctx);
+    esc(&mut h, &ctx);
+    h.wait.as_mut().unwrap().arm.backdate();
+    // the toolkit sends a held key's repeat as a fresh press
+    esc(&mut h, &ctx);
+    assert!(h.open);
+    h.wait.as_mut().unwrap().arm.backdate();
+    let _ = h.update(Message::KeyUp(Physical::Code(Code::Escape)), &ctx);
+    esc(&mut h, &ctx);
+    assert!(!h.open);
+}
+
+#[test]
+fn a_home_opened_by_hand_takes_keys_at_once() {
+    let ctx = ctx();
+    let mut h = PadHome::default();
+    let _ = h.shortcut("padHomeOpen", true, &ctx);
+    esc(&mut h, &ctx);
+    assert!(!h.open);
+}
+
+/// Another root widget is a new tree: the window would lose its open and close animation.
+#[test]
+fn the_view_keeps_its_widgets_when_the_wait_ends() {
+    let ctx = ctx();
+    let mut h = opened_itself(&ctx);
+    let key = SurfaceKey {
+        panel: "padHome",
+        key: "main".into(),
+        output: None,
+    };
+    let waiting = h.view(&key, &ctx).as_widget().tag();
+    let _ = h.update(Message::Drawn, &ctx);
+    h.wait.as_mut().unwrap().arm.backdate();
+    esc(&mut h, &ctx);
+    assert!(h.wait.is_none());
+    assert!(h.view(&key, &ctx).as_widget().tag() == waiting);
 }
