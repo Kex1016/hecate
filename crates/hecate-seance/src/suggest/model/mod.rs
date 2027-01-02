@@ -12,6 +12,8 @@
 //!   Typing on ends that at once, before the shell has told the new line.
 //! - **What is typed for a row fits the line that the shell has.** If a key is still on its way to the
 //!   shell, the row waits until the line was told again.
+//! - **Of a program's argument, the folder's files come last.** All that the shell knows of a program is which files
+//!   there are, and `git checkout Cargo.toml` throws work away. Tab doesn't take one while something better is looked up.
 //! - **Asking is for one line.** The next [`Look`] that may run programs needs another Tab.
 
 mod history;

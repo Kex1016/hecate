@@ -19,6 +19,15 @@ pub struct Rank {
     score: Reverse<u16>,
 }
 
+impl Rank {
+    /// Behind all others, unless it is the whole word already.
+    pub fn later(&mut self) {
+        if self.group > 0 {
+            self.group = 4;
+        }
+    }
+}
+
 /// What is typed of a word.
 pub struct Typing<'a> {
     /// As it stands in the line.
