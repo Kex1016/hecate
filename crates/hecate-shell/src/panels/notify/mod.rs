@@ -35,6 +35,7 @@ use crate::core::surfaces::KeyboardInteractivity;
 use crate::core::surfaces::{Anchor, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
 use crate::ipc::compositor;
 use crate::panels::pad as pp;
+use crate::panels::widgets::art;
 use crate::services::casts::{self, Casts};
 use crate::services::notifications::{self, Notification};
 use crate::services::recorder::{self, Recorder};
@@ -703,24 +704,19 @@ pub fn toast_height(n: &Notification) -> f32 {
 
 /// The app's picture: 48x48, cropped to fill, nearest-neighbour like the QML `smooth: false`.
 async fn load_art(path: String) -> Option<image::Handle> {
-    let path = path.strip_prefix("file://").unwrap_or(&path).to_owned();
-    if !path.starts_with('/') {
+    if !path.starts_with('/') && !path.starts_with("file://") {
         // an icon name: no picture
         return None;
     }
-    services::hub::runtime()
-        .spawn_blocking(move || {
-            let img = ::image::open(&path).ok()?;
-            let img = services::images::fill(&img, 48, 48, ::image::imageops::FilterType::Nearest).to_rgba8();
-            Some(image::Handle::from_rgba(
-                img.width(),
-                img.height(),
-                img.into_raw(),
-            ))
-        })
-        .await
-        .ok()
-        .flatten()
+    let img = art::foreign(&path, |img| {
+        services::images::fill(&img, 48, 48, ::image::imageops::FilterType::Nearest).to_rgba8()
+    })
+    .await?;
+    Some(image::Handle::from_rgba(
+        img.width(),
+        img.height(),
+        img.into_raw(),
+    ))
 }
 
 impl Panel for Notify {
