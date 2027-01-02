@@ -26,8 +26,10 @@ pub enum Update {
     Failed(String),
 }
 
+/// The kernel follows no more links than this either.
+const LINKS: usize = 40;
 const SETTLE: Duration = Duration::from_millis(50);
-/// Without a watch (out of inotify watches, say) the file is looked at this often.
+/// Without a watch of every folder (out of inotify watches, say) the file is looked at this often.
 const RETRY: Duration = Duration::from_secs(5);
 
 /// Whether `event` may have changed the file called `name`. Being read doesn't count: whoever reads
@@ -47,12 +49,20 @@ struct Places {
 impl Places {
     fn of(path: &Path) -> Places {
         let mut names = vec![path.to_owned()];
-        let target = std::fs::canonicalize(path).ok().or_else(|| {
-            // a link to a file that isn't there yet
-            let to = std::fs::read_link(path).ok()?;
-            Some(path.parent()?.join(to))
-        });
-        names.extend(target.filter(|t| t != path));
+        // each link of a chain, also to a file that isn't there yet
+        while let Some(last) = names.last()
+            && names.len() < LINKS
+            && let Ok(to) = std::fs::read_link(last)
+            && let Some(dir) = last.parent()
+        {
+            let to = dir.join(to);
+            // without the `..`, which no event has
+            let dir = to.parent().and_then(|d| std::fs::canonicalize(d).ok());
+            let to = dir.zip(to.file_name()).map(|(d, n)| d.join(n)).unwrap_or(to);
+            names.push(to);
+        }
+        let target = std::fs::canonicalize(path).ok();
+        names.extend(target.filter(|t| !names.contains(t)));
         let mut dirs = BTreeSet::new();
         for name in &names {
             let mut up = name.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty());
@@ -83,8 +93,11 @@ impl Places {
     }
 }
 
-/// Watches the folders of `path`; each change sends whether a folder changed.
-fn follow(path: &Path, tx: &UnboundedSender<bool>) -> notify::Result<(notify::RecommendedWatcher, Places)> {
+type Following = (notify::RecommendedWatcher, Places, Option<notify::Error>);
+
+/// Watches the folders of `path`; each change sends whether a folder changed. An error beside it is
+/// of a folder that can't be watched: the others are.
+fn follow(path: &Path, tx: &UnboundedSender<bool>) -> notify::Result<Following> {
     let mut places = Places::of(path);
     loop {
         let (names, tx) = (places.clone(), tx.clone());
@@ -95,15 +108,16 @@ fn follow(path: &Path, tx: &UnboundedSender<bool>) -> notify::Result<(notify::Re
                 let _ = tx.send(folder);
             }
         })?;
-        let watched: notify::Result<Vec<()>> = places
-            .dirs
-            .iter()
-            .map(|dir| watcher.watch(dir, RecursiveMode::NonRecursive))
-            .collect();
+        let mut missed = None;
+        for dir in &places.dirs {
+            if let Err(e) = watcher.watch(dir, RecursiveMode::NonRecursive) {
+                missed = Some(e);
+            }
+        }
         // one that was made or went meanwhile
         let now = Places::of(path);
         if now == places {
-            return watched.map(|_| (watcher, places));
+            return Ok((watcher, places, missed));
         }
         places = now;
     }
@@ -119,13 +133,13 @@ pub fn watch(path: PathBuf) -> impl Stream<Item = Update> {
         loop {
             // first the watch, then the file: a change between the two is heard of
             if watching.is_none() {
-                watching = follow(&path, &tx)
-                    .inspect_err(|e| {
-                        if !std::mem::replace(&mut warned, true) {
-                            tracing::warn!("config: can't watch {}: {e}", path.display());
-                        }
-                    })
-                    .ok();
+                let following = follow(&path, &tx);
+                if let Err(e) | Ok((_, _, Some(e))) = &following
+                    && !std::mem::replace(&mut warned, true)
+                {
+                    tracing::warn!("config: can't watch {}: {e}", path.display());
+                }
+                watching = following.ok();
             }
             let now = std::fs::read(&path).ok();
             // the same after our own write, or a touch
@@ -135,11 +149,18 @@ pub fn watch(path: PathBuf) -> impl Stream<Item = Update> {
                     return;
                 }
             }
-            let Some((_, places)) = &watching else {
+            let Some((_, places, missed)) = &watching else {
                 tokio::time::sleep(RETRY).await;
                 continue;
             };
-            let mut folder = rx.recv().await.unwrap_or(true);
+            let change = rx.recv();
+            let mut folder = if missed.is_some() {
+                // what isn't watched is looked at
+                tokio::time::timeout(RETRY, change).await.unwrap_or(Some(true))
+            } else {
+                change.await
+            }
+            .unwrap_or(true);
             tokio::time::sleep(SETTLE).await;
             while let Ok(f) = rx.try_recv() {
                 folder |= f;
@@ -271,5 +292,45 @@ mod tests {
             next(&mut updates, timeout_is(1235)).await.is_some(),
             "the new one"
         );
+    }
+
+    /// path -> mid -> real, each in a folder of its own.
+    #[tokio::test]
+    async fn a_link_in_the_middle_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        for d in ["conf/x", "mid/x", "dots/x"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        set(&at("dots/x/a"), 1000);
+        set(&at("dots/x/b"), 1234);
+        std::os::unix::fs::symlink("../../dots/x/a", at("mid/x/link")).unwrap();
+        std::os::unix::fs::symlink("../../mid/x/link", at("conf/x/config.json")).unwrap();
+        let mut updates = Box::pin(watch(at("conf/x/config.json")));
+        assert!(next(&mut updates, timeout_is(1000)).await.is_some());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        std::os::unix::fs::symlink("../../dots/x/b", at("mid/x/new")).unwrap();
+        std::fs::rename(at("mid/x/new"), at("mid/x/link")).unwrap();
+        assert!(next(&mut updates, timeout_is(1234)).await.is_some());
+    }
+
+    /// Root may read any folder, and then there is nothing to test.
+    #[tokio::test]
+    async fn a_folder_above_that_cannot_be_watched_slows_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let up = dir.path().join("up");
+        let path = up.join("conf/config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        set(&path, 1000);
+        std::fs::set_permissions(&up, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let mut updates = Box::pin(watch(path.clone()));
+        assert!(next(&mut updates, timeout_is(1000)).await.is_some());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let began = std::time::Instant::now();
+        set(&path, 1234);
+        assert!(next(&mut updates, timeout_is(1234)).await.is_some());
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        std::fs::set_permissions(&up, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
