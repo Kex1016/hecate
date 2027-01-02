@@ -99,15 +99,10 @@ async fn one(want: Want) -> Option<Capture> {
     let out = child.wait_with_output().await.ok()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).replace('\n', " ");
-        crate::panels::launcher::apps::spawn(&[
-            "notify-send".into(),
-            "-a".into(),
-            "Screen Snip".into(),
-            "-i".into(),
-            "image-x-generic".into(),
-            "Screenshot failed".into(),
-            format!("grim could not capture {}: {err}", want.output),
-        ]);
+        super::actions::notify(
+            "Screenshot failed",
+            &format!("grim could not capture {}: {err}", want.output),
+        );
         let _ = tokio::fs::remove_file(&path).await;
         return None;
     }
