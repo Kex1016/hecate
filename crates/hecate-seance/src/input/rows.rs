@@ -94,7 +94,13 @@ pub fn before(vt: &Terminal<'static>, most: usize) -> VtResult<(String, bool)> {
     let mut out: Vec<String> = Vec::with_capacity(most);
     while out.len() < most {
         if col == 0 {
-            if row == 0 || !goes_on(vt, row - 1) {
+            // a line that fills its row leaves the cursor below it, and nushell moves it there by itself
+            let full = |row| -> VtResult<bool> {
+                let last = vt.grid_ref(screen(cols - 1, row))?.cell()?;
+                let text = last.codepoint().is_ok_and(|c| !matches!(c, '\0' | ' '));
+                Ok(text || last.wide()? == CellWide::SpacerTail)
+            };
+            if row == 0 || !(goes_on(vt, row - 1) || out.is_empty() && full(row - 1)?) {
                 break;
             }
             (col, row) = (cols, row - 1);

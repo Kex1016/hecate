@@ -98,8 +98,8 @@ impl Live {
         });
     }
 
-    /// Everything that is to be done now, and a frame.
-    pub fn step(&mut self) {
+    /// Everything that is to be done now.
+    pub fn hears(&mut self) {
         while let Ok(does) = self.does.1.try_recv() {
             match does {
                 Does::Output(message) => self.say(message),
@@ -107,6 +107,11 @@ impl Live {
                 _ => {}
             }
         }
+    }
+
+    /// That, and a frame.
+    pub fn step(&mut self) {
+        self.hears();
         let Some(win) = self.rig.app.windows.get(&self.id) else {
             return;
         };

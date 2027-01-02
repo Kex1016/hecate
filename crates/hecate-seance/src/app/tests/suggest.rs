@@ -13,6 +13,7 @@ use hecate_seance::input::Shown;
 use hecate_seance::suggest::Kind as Is;
 use hecate_seance::vt::fmt::{Format, Formatter};
 use hecate_seance::vt::point::{Coordinate, Point as Place};
+use hecate_seance::vt::terminal::ScrollViewport;
 use hecate_seance::widget::Grid;
 
 use super::sight::Live;
@@ -109,8 +110,13 @@ impl Nu {
         let (tell, told) = mpsc::channel();
         self.live.win().tab().unwrap().term().unwrap().with(move |core| {
             let vt = core.vt();
-            let row = vt.scrollback_rows().unwrap() as u32 + u32::from(vt.cursor_y().unwrap());
-            let all = (0..vt.cursor_x().unwrap()).map(|x| {
+            let mut row = vt.scrollback_rows().unwrap() as u32 + u32::from(vt.cursor_y().unwrap());
+            let mut cols = vt.cursor_x().unwrap();
+            if cols == 0 && row > 0 {
+                // it fills the row above
+                (cols, row) = (vt.cols().unwrap(), row - 1);
+            }
+            let all = (0..cols).map(|x| {
                 let at = Coordinate { x, y: row };
                 let cell = vt.grid_ref(Place::Screen(at)).unwrap().cell().unwrap();
                 cell.codepoint().ok().filter(|c| *c != '\0').unwrap_or(' ')
@@ -158,7 +164,9 @@ impl Nu {
         self.until(row, |nu| {
             let there = nu.rows().iter().any(|r| r == row);
             let line = nu.line();
-            there && line.ends_with(&nu.typed) && line.ends_with(nu.shown().unwrap().list.told.before())
+            // a long one has its end in this row
+            let is = |text: &str| line.ends_with(text) || text.ends_with(&line);
+            there && is(&nu.typed) && is(nu.shown().unwrap().list.told.before())
         });
     }
 
@@ -235,13 +243,14 @@ fn a_list_opens_while_typing_and_tab_takes_a_row() {
         nu.list("sort-by");
         // where the word begins, under the cursor's line
         let shown = nu.shown().unwrap().clone();
-        assert_eq!((&*shown.list.told.before(), shown.list.under), ("sort-", 0));
+        assert_eq!((shown.list.told.before(), shown.list.under), ("sort-", 0));
         nu.key(Named::Tab);
         nu.shows("sort-by");
         nu.ctrl(Code::KeyU, "u");
         nu.types("'taken' | str upc");
         nu.list("str upcase");
         nu.key(Named::Tab);
+        nu.shows("str upcase");
         nu.answers("TAKEN");
         nu.gone();
     });
@@ -490,7 +499,8 @@ fn tab_after_a_line_was_typed_ahead_puts_nothing_in_the_middle() {
             nu.key(Named::Tab);
             nu.until("the line", |nu| {
                 let line = nu.line();
-                line.strip_prefix("> ").is_some_and(|line| line.starts_with(typed))
+                line.strip_prefix("> ")
+                    .is_some_and(|line| line.starts_with(typed))
             });
             nu.live.for_ms(200);
             let line = nu.line();
@@ -499,6 +509,107 @@ fn tab_after_a_line_was_typed_ahead_puts_nothing_in_the_middle() {
             nu.ctrl(Code::KeyC, "c");
             nu.until("the next prompt", |nu| nu.line() == "> ");
         }
+    });
+}
+
+/// What Tab takes comes on another thread than the letter after it.
+#[test]
+fn a_letter_right_after_tab_comes_after_all_that_tab_took() {
+    with_each(|nu| {
+        let mut nu = Nu::new(nu, "", "");
+        nu.types("'only-this'");
+        nu.answers("only-this");
+        let mut took = 0;
+        for round in 0..60 {
+            nu.until("the next prompt", |nu| nu.line() == "> ");
+            nu.types("'on");
+            nu.list("'only-this'");
+            nu.types("l");
+            nu.key(Named::Tab);
+            std::thread::sleep(Duration::from_micros(500 * (round % 30)));
+            nu.types("Z");
+            nu.until("the letter", |nu| nu.line().ends_with('Z'));
+            nu.live.for_ms(20);
+            let line = nu.line();
+            assert!(matches!(&*line, "> 'onlZ" | "> 'only-this'Z"), "{round}: {line}");
+            took += u32::from(line.contains("this"));
+            nu.ctrl(Code::KeyU, "u");
+        }
+        assert!(took > 0, "it never came first");
+    });
+}
+
+#[test]
+fn a_line_over_several_rows_has_its_list() {
+    with_each(|nu| {
+        let mut nu = Nu::new(nu, "", "");
+        let cols = nu.live.win().tab().unwrap().term().unwrap().frame().size.cols;
+        for more in 0..3 {
+            // the word begins before the last column, on it and after it
+            let long = "x".repeat(2 * usize::from(cols) - 14 + more);
+            nu.types(&format!("'{long}' | str len"));
+            nu.list("str length");
+            nu.key(Named::Tab);
+            // wherever its row ends
+            nu.until("the row", |nu| {
+                let text = nu.text().replace('\n', "");
+                let line = text.rsplit("> ").next();
+                line.is_some_and(|line| line.contains("| str length"))
+            });
+            nu.answers(&long.len().to_string());
+        }
+    });
+}
+
+/// What is known of the line is worth nothing once the screen says otherwise.
+#[test]
+fn a_list_that_is_not_over_its_line_any_more_gets_no_keys() {
+    with_each(|nu| {
+        let mut nu = Nu::new(nu, "", "def greet-one [] { 'one' }\ndef greet [] { 'plain' }");
+        let (wipe, tty) = (nu.home().join("wipe"), nu.home().join("tty"));
+        nu.types(&format!(
+            "^sh -c \"(while ! [ -e {} ]; do sleep 0.02; done; printf '\\\\033[2J\\\\033[Hwiped ' > /dev/tty; : > {}) &\"",
+            wipe.display(),
+            tty.display()
+        ));
+        nu.key(Named::Enter);
+        nu.live.for_ms(300);
+        nu.types("greet");
+        nu.list("greet-one");
+        std::fs::write(&wipe, "").unwrap();
+        nu.until("a wiped screen", |_| tty.exists());
+        nu.gone();
+        nu.key(Named::ArrowDown);
+        nu.answers("plain");
+    });
+}
+
+#[test]
+fn nothing_is_drawn_or_taken_while_the_end_is_out_of_view() {
+    with_each(|nu| {
+        let mut nu = Nu::new(nu, "", "");
+        nu.types("for n in 1..200 { print $n }");
+        nu.key(Named::Enter);
+        nu.until("its end", |nu| nu.text().contains("\n200\n") && nu.line() == "> ");
+        nu.types("sort-");
+        nu.list("sort-by");
+        let term = nu.live.win().tab().unwrap().term().unwrap();
+        term.with(|core| core.scroll(ScrollViewport::Top));
+        nu.until("the top", |nu| {
+            !nu.live
+                .win()
+                .tab()
+                .unwrap()
+                .term()
+                .unwrap()
+                .frame()
+                .scroll
+                .at_bottom()
+        });
+        nu.live.step();
+        nu.settle();
+        assert!(nu.shown().is_none());
+        nu.none_comes();
     });
 }
 
@@ -687,21 +798,23 @@ fn a_click_takes_the_row_it_went_down_on() {
             })
         };
         // somewhere in the first row, whatever stands above it
-        let mut said = vec![];
-        for down in 1..8 {
+        let mut down = 0;
+        let mut clicks = 0;
+        while !nu.line().contains("str upcase") {
+            down = (down + 1) % 8;
             let at = Point::new(cell.x, cell.y + cell.height + 12. * down as f32);
             let mut ui = Ui::sized(nu.live.rig.app.view(nu.live.id), size);
             let _ = ui.send_at(mouse::Cursor::Available(at), &[redraw()]);
-            said = ui.send_at(mouse::Cursor::Available(at), &[button(true), button(false)]);
-            if format!("{said:?}").contains("Take") {
-                break;
+            let said = ui.send_at(mouse::Cursor::Available(at), &[button(true), button(false)]);
+            drop(ui);
+            // one on a list that is another by now does nothing
+            for message in said.into_iter().filter(|m| format!("{m:?}").contains("Take")) {
+                nu.live.say(message);
             }
+            nu.live.for_ms(20);
+            clicks += 1;
+            assert!(clicks < 200, "no click took it\n{}", nu.text());
         }
-        assert!(format!("{said:?}").contains("Take"), "{said:?}");
-        for message in said {
-            nu.live.say(message);
-        }
-        nu.shows("str upcase");
         nu.answers("AB");
     });
 }
@@ -771,5 +884,80 @@ fn another_language_and_a_paste_are_typed_as_they_are() {
         let _ = id;
         nu.types("'");
         nu.answers("日本x語");
+    });
+}
+
+/// How often the threads of a process went to sleep and were woken again.
+fn woken(pid: u32) -> u64 {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap();
+    let count = |task: std::io::Result<std::fs::DirEntry>| -> Option<u64> {
+        let status = std::fs::read_to_string(task.ok()?.path().join("status")).ok()?;
+        let line = status
+            .lines()
+            .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))?;
+        line.trim().parse().ok()
+    };
+    tasks.filter_map(count).sum()
+}
+
+/// From a key that goes down until its letter is in a frame, with the list and without, and what wakes up
+/// while nobody types. To be run with `--release`, on a machine that does nothing else.
+#[test]
+#[ignore = "a measurement"]
+fn how_long_a_letter_takes() {
+    with_each(|path| {
+        let mut all = [vec![], vec![]];
+        let mut quiet = [vec![], vec![]];
+        for _ in 0..3 {
+            for (settings, (all, quiet)) in ["suggestions = \"never\"", ""]
+                .into_iter()
+                .zip(all.iter_mut().zip(&mut quiet))
+            {
+                let mut nu = Nu::new(path, settings, "");
+                let pid = nu.live.win().tab().unwrap().term().unwrap().pid();
+                let column = |nu: &Nu| {
+                    let frame = nu.live.win().tab().unwrap().term().unwrap().frame();
+                    frame.cursor.as_ref().filter(|c| !c.hidden).map(|c| c.col)
+                };
+                for line in [
+                    "git checkout main",
+                    "ls | sort-by name",
+                    "str upcase",
+                    "open config.nu",
+                ] {
+                    for (n, c) in line.chars().enumerate() {
+                        let began = Instant::now();
+                        nu.types(&c.to_string());
+                        while column(&nu) != Some(3 + n as u16) {
+                            assert!(began.elapsed() < Duration::from_secs(5), "{line}: {c}");
+                            nu.live.hears();
+                            std::hint::spin_loop();
+                        }
+                        all.push(began.elapsed());
+                        // as somebody types who is fast
+                        nu.live.for_ms(70);
+                    }
+                    nu.ctrl(Code::KeyU, "u");
+                    nu.live.for_ms(200);
+                }
+                nu.live.for_ms(1500);
+                let pids = [std::process::id(), pid];
+                let before = pids.map(woken);
+                std::thread::sleep(Duration::from_secs(4));
+                let after = pids.map(woken);
+                quiet.push([after[0] - before[0], after[1] - before[1]]);
+            }
+        }
+        for (what, (mut all, quiet)) in ["without", "with"].into_iter().zip(all.into_iter().zip(quiet)) {
+            all.sort();
+            let at = |part: usize| all[all.len() * part / 100];
+            eprintln!(
+                "{} {what}: median {:?}, 95% {:?}, most {:?}; woken in 4 s, Seance and nushell: {quiet:?}",
+                path.display(),
+                at(50),
+                at(95),
+                all.last().unwrap()
+            );
+        }
     });
 }

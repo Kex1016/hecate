@@ -279,7 +279,13 @@ impl Suggest {
                 let cursor = (cursor.col, cursor.row);
                 self.shown = Some(Shown { list, cursor });
             }
-            (Some(before), Some(_)) if order.lines.iter().any(|line| before.is(line)) => {
+            (Some(before), Some(_))
+                if order
+                    .lines
+                    .iter()
+                    // an empty one stands everywhere
+                    .any(|line| !line.is_empty() && before.is(line)) =>
+            {
                 // The line is told before it is drawn. Until then what is there stays there.
                 if let Some(shown) = &mut self.shown
                     && shown.list.told == list.told
@@ -539,4 +545,74 @@ pub struct Around<'a> {
     pub pad: bool,
     /// The folder that is written `~`.
     pub home: &'a Path,
+}
+
+#[cfg(test)]
+mod tests {
+    use haiiro_iced::iced::keyboard::Modifiers;
+    use haiiro_iced::iced::keyboard::key::Code;
+
+    use super::*;
+    use crate::widget::{Action, Colors};
+
+    fn press(key: Key, mods: Modifiers, at: Code) -> KeyPress {
+        KeyPress {
+            action: Action::Press,
+            modified: key.clone(),
+            key,
+            mods,
+            physical: Physical::Code(at),
+            location: haiiro_iced::iced::keyboard::Location::Standard,
+            text: None,
+        }
+    }
+
+    #[test]
+    fn it_may_only_be_seen_at_a_plain_screen_that_has_its_end_in_view() {
+        let with = |change: fn(&mut Frame)| {
+            let mut frame = Frame::blank(Size::default(), &Colors::default());
+            change(&mut frame);
+            frame
+        };
+        assert!(clear(&with(|_| {}), true));
+        assert!(!clear(&with(|_| {}), false));
+        assert!(!clear(&with(|frame| frame.alternate = true), true));
+        assert!(!clear(&with(|frame| frame.secret = true), true));
+        assert!(!clear(&with(|frame| frame.scroll.total += 1), true));
+    }
+
+    #[test]
+    fn the_line_has_to_stand_before_the_cursor() {
+        let on = |text: &str, edge| Before {
+            text: text.into(),
+            edge,
+        };
+        assert!(on("> git st", false).is("git st"));
+        assert!(!on("> git s", false).is("git st"));
+        assert!(!on("> git sta", false).is("git st"));
+        assert!(!on("", false).is("git st"));
+        // only the end of a long one is known
+        assert!(on("it st", false).is("git st"));
+        // the last letter is under the cursor, where the row ends
+        assert!(on("> git s", true).is("git st"));
+        assert!(!on("> git ", true).is("git st"));
+    }
+
+    #[test]
+    fn the_list_has_plain_keys_and_what_opens_something_else_is_known() {
+        let named = |key, mods| press(Key::Named(key), mods, Code::Space);
+        assert_eq!(name(&named(Named::Tab, Modifiers::empty())), model::Key::Tab);
+        for mods in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL] {
+            assert_eq!(name(&named(Named::Tab, mods)), model::Key::Other);
+            assert_eq!(name(&named(Named::Enter, mods)), model::Key::Other);
+        }
+        assert_eq!(name(&named(Named::Space, Modifiers::CTRL)), model::Key::Ask);
+        let ctrl = |text: &str, at| press(Key::Character(text.into()), Modifiers::CTRL, at);
+        assert_eq!(chord(&ctrl("o", Code::KeyO)), Chord::Edits);
+        assert_eq!(chord(&ctrl("щ", Code::KeyO)), Chord::Edits);
+        assert_eq!(chord(&ctrl("r", Code::KeyR)), Chord::Opens);
+        assert_eq!(chord(&ctrl("w", Code::KeyW)), Chord::Plain);
+        assert_eq!(chord(&ctrl("c", Code::KeyC)), Chord::Ends);
+        assert_eq!(chord(&named(Named::F1, Modifiers::empty())), Chord::Opens);
+    }
 }
