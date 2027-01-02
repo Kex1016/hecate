@@ -963,11 +963,7 @@ impl Panel for Widgets {
                 Task::none()
             }
             Message::OpenUpdater => {
-                let _ = std::process::Command::new("hecate-shell")
-                    .args(["msg", "cakeosUpdater", "open"])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                crate::panels::launcher::apps::sh("hecate-shell msg cakeosUpdater open");
                 Task::none()
             }
             Message::HoverField(on) => {
@@ -1231,7 +1227,13 @@ impl Widgets {
         match task {
             claude::Source::Brief => claude::Msg::Generate(self.brief_lines()),
             claude::Source::Notes => claude::Msg::Notes(self.notes_lines().join("\n")),
-            claude::Source::Digest => claude::Msg::Digest(claude::digest_input(&self.missed())),
+            claude::Source::Digest => {
+                let missed = self.missed();
+                claude::Msg::Digest(
+                    claude::digest_input(&missed),
+                    missed.iter().map(|n| n.id).collect(),
+                )
+            }
         }
     }
 

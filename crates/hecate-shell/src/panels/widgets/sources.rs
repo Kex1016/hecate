@@ -266,6 +266,9 @@ pub fn parse_iso(s: &str) -> Option<Ms> {
     let s = s.trim();
     let num = |a: usize, b: usize| s.get(a..b)?.parse::<i32>().ok();
     let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
     if s.len() == 10 {
         return Some(super::time::days_from_civil(y, (mo - 1) as u32, d as u32) * super::time::DAY);
     }
@@ -289,10 +292,10 @@ pub fn parse_iso(s: &str) -> Option<Ms> {
         "Z" | "z" => Some(0),
         z => {
             let sign = if z.starts_with('-') { -1 } else { 1 };
-            let z = &z[1..];
+            let z = z.strip_prefix(['+', '-'])?;
             let (zh, zm) = (
                 z.get(0..2)?.parse::<i64>().ok()?,
-                z.get(z.len() - 2..)?.parse::<i64>().ok()?,
+                z.get(z.len().checked_sub(2)?..)?.parse::<i64>().ok()?,
             );
             Some(sign * (zh * 60 + zm))
         }
@@ -578,12 +581,22 @@ pub fn parse_hourly(text: &str, count: usize) -> Vec<(String, u8)> {
         .collect()
 }
 
+/// The address goes in on stdin: it has the key, and every user can read a command line.
 async fn curl(url: &str) -> Option<String> {
-    let out = Command::new("curl")
-        .args(["-sf", "--max-time", "20", url])
-        .output()
-        .await
+    use tokio::io::AsyncWriteExt;
+    let mut child = Command::new("curl")
+        .args(["-sf", "--max-time", "20", "-K", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
         .ok()?;
+    let config = crate::panels::settings::calendars::curl_config(&[("url", Some(url))]);
+    let mut stdin = child.stdin.take()?;
+    stdin.write_all(config.as_bytes()).await.ok()?;
+    drop(stdin);
+    let out = child.wait_with_output().await.ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -785,13 +798,7 @@ pub async fn repos(dir: String, fetch: bool) -> Vec<Repo> {
 
 /// Opens the user's terminal in `path` (`Repos.openTerminal`).
 pub fn open_terminal(terminal: &str, path: &str) {
-    let _ = std::process::Command::new("sh")
-        .args(["-c", terminal])
-        .current_dir(path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    crate::panels::claude::detach(&["sh".into(), "-c".into(), terminal.into()], Some(path));
 }
 
 // ── updates ─────────────────────────────────────────────────────────────────────────────────
