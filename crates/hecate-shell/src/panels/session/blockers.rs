@@ -90,8 +90,8 @@ pub async fn inhibitors() -> Option<Vec<Blocker>> {
 }
 
 /// The session is about to end (`what`: [`LOGOUT`]): what keeps it, after the apps had
-/// their say. Empty when Crossroads can't be asked.
-pub async fn query_end(what: u32) -> Vec<Blocker> {
+/// their say. `None` when Crossroads didn't answer: nobody knows then.
+pub async fn ask_end(what: u32) -> Option<Vec<Blocker>> {
     on_runtime(async move {
         let conn = crate::services::hub::bus::session().await.ok()?;
         let body = (what,);
@@ -105,7 +105,11 @@ pub async fn query_end(what: u32) -> Vec<Blocker> {
     })
     .await
     .flatten()
-    .unwrap_or_default()
+}
+
+/// [`ask_end`], with nobody in the way when Crossroads didn't answer.
+pub async fn query_end(what: u32) -> Vec<Blocker> {
+    ask_end(what).await.unwrap_or_default()
 }
 
 fn send(method: &'static str) {
@@ -119,7 +123,7 @@ fn send(method: &'static str) {
     });
 }
 
-/// The session ends now (after a [`query_end`]).
+/// The session ends now (after an [`ask_end`]).
 pub fn end_session() {
     send("EndSession");
 }

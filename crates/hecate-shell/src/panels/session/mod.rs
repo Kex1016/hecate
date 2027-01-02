@@ -112,8 +112,10 @@ pub enum Message {
     Warnings(bool, bool),
     /// Crossroads' inhibitions at open (`None`: Crossroads isn't running).
     Blockers(Option<Vec<Blocker>>),
-    /// What `QueryEnd` said for a choice that ends the session.
-    Queried(Choice, Vec<Blocker>),
+    /// `Warnings` and `Blockers` had their time, for the opening with this number.
+    Waited(u64),
+    /// What `QueryEnd` said for a choice that ends the session (`None`: no answer).
+    Queried(Choice, Option<Vec<Blocker>>),
     /// The boot-to-Windows dialog.
     Password(haiiro_iced::Typed),
     BootSubmit,
@@ -158,6 +160,14 @@ pub struct Session {
     last_pending: Option<Choice>,
     pub package_manager: bool,
     pub download: bool,
+    /// What is still being read since the menu opened: `Warnings`, `Blockers`.
+    reading: (bool, bool),
+    /// It wasn't read in time, so nobody knows what runs.
+    unread: bool,
+    /// The row chosen while it is read: decided once it is.
+    waiting: Option<usize>,
+    /// Counts the openings.
+    opened: u64,
     /// Apps keeping the session (Crossroads), and whether Crossroads runs.
     pub blockers: Vec<Blocker>,
     pub crossroads: bool,
@@ -187,6 +197,7 @@ impl Session {
         if !open {
             self.pending = None;
             self.querying = None;
+            self.waiting = None;
             self.cancel_end();
             return Task::none();
         }
@@ -200,6 +211,11 @@ impl Session {
         self.blockers.clear();
         self.crossroads = false;
         self.querying = None;
+        self.reading = (true, true);
+        self.unread = false;
+        self.waiting = None;
+        self.opened += 1;
+        let opened = self.opened;
         self.pad.release_all();
         // the surface has no widget tree yet for a focus operation: start on the top row
         self.pad.set_focus(Some(pad::id(pad::ROWS[0])));
@@ -207,7 +223,19 @@ impl Session {
             Task::perform(warnings(), |(p, d)| Message::Warnings(p, d)),
             Task::perform(blockers::inhibitors(), Message::Blockers),
             Task::perform(me::read(), Message::Me),
+            Task::perform(common::sleep(READING), move |()| Message::Waited(opened)),
         ])
+    }
+
+    /// Something was read: once all is, the choice that waited for it is decided.
+    fn read(&mut self, ctx: &Ctx) -> Task<Message> {
+        if self.reading != (false, false) {
+            return Task::none();
+        }
+        match self.waiting.take() {
+            Some(index) if self.open => self.choose(index, ctx),
+            _ => Task::none(),
+        }
     }
 
     /// Back out of a `QueryEnd`.
@@ -275,7 +303,7 @@ impl Session {
     }
 
     fn warned(&self) -> bool {
-        self.package_manager || self.download
+        self.package_manager || self.download || self.unread
     }
 
     fn choose(&mut self, index: usize, ctx: &Ctx) -> Task<Message> {
@@ -292,14 +320,19 @@ impl Session {
             self.boot_mapped = true;
             return common::focus(PASSWORD);
         }
-        if self.querying.is_some() || self.pending.is_some() {
+        if self.querying.is_some() || self.pending.is_some() || self.waiting.is_some() {
             return Task::none();
         }
         let choice = it.choice;
+        if (ends(choice) || sleeps(choice)) && self.reading != (false, false) {
+            // what would be interrupted isn't known yet
+            self.waiting = Some(index);
+            return Task::none();
+        }
         if ends(choice) && self.crossroads {
             // Let the apps have their say first (up to 5 s).
             self.querying = Some(choice);
-            return Task::perform(blockers::query_end(blockers::LOGOUT), move |b| {
+            return Task::perform(blockers::ask_end(blockers::LOGOUT), move |b| {
                 Message::Queried(choice, b)
             });
         }
@@ -384,21 +417,12 @@ impl Session {
     }
 }
 
+/// How long a choice waits for what runs to be read.
+const READING: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// `SessionWarnings.qml`: is a package manager or a download running?
 async fn warnings() -> (bool, bool) {
-    let ok = |script: &'static str| async move {
-        let fut = tokio::process::Command::new("bash")
-            .args(["-c", script])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        crate::services::hub::runtime()
-            .spawn(fut)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .is_some_and(|s| s.success())
-    };
+    let ok = |script: &str| crate::panels::quick::support::ok(script.to_owned());
     let p = ok("pidof yay paru dnf zypper apt apx xbps snap apk yum epsi pikman nix nixos-rebuild || ls /var/lib/pacman/db.lck").await;
     let d = ok("pidof curl wget aria2c yt-dlp || ls ~/Downloads | grep -E '\\.crdownload$|\\.part$'").await;
     (p, d)
@@ -462,6 +486,9 @@ fn close_all_then(windows: Vec<u64>, then: Option<&'static str>) {
     });
 }
 
+/// It sets one variable and restarts.
+const BOOT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The boot-to-Windows script as root: `sudo -S -k`, the password on stdin, the user's PATH.
 async fn boot_windows(script: String, password: haiiro_iced::Typed) -> Result<(), String> {
     let fut = async move {
@@ -478,7 +505,10 @@ async fn boot_windows(script: String, password: haiiro_iced::Typed) -> Result<()
             let _ = stdin.write_all(password.as_bytes()).await;
             let _ = stdin.write_all(b"\n").await;
         }
-        let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+        let ended = tokio::time::timeout(BOOT_LIMIT, child.wait_with_output()).await;
+        let out = ended
+            .map_err(|_| "It takes too long; it may still restart.".to_owned())?
+            .map_err(|e| e.to_string())?;
         if out.status.success() {
             return Ok(());
         }
@@ -604,12 +634,23 @@ impl Panel for Session {
             Message::Warnings(p, d) => {
                 self.package_manager = p;
                 self.download = d;
-                Task::none()
+                self.reading.0 = false;
+                self.read(ctx)
             }
             Message::Blockers(b) => {
                 self.crossroads = b.is_some();
                 self.blockers = b.unwrap_or_default();
-                Task::none()
+                self.reading.1 = false;
+                self.read(ctx)
+            }
+            Message::Waited(opened) => {
+                if opened != self.opened || self.reading == (false, false) {
+                    return Task::none();
+                }
+                // ask, rather than end what nobody could look at
+                self.reading = (false, false);
+                self.unread = true;
+                self.read(ctx)
             }
             Message::Queried(choice, b) => {
                 if self.querying != Some(choice) || !self.open {
@@ -620,8 +661,11 @@ impl Panel for Session {
                 self.querying = None;
                 self.queried = true;
                 // QueryEnd's answer is the current word on the session; keep the sleep ones.
-                self.blockers.retain(|x| x.flags & blockers::LOGOUT == 0);
-                self.blockers.extend(b);
+                // Without one, what was known at the opening still counts.
+                if let Some(b) = b {
+                    self.blockers.retain(|x| x.flags & blockers::LOGOUT == 0);
+                    self.blockers.extend(b);
+                }
                 self.decide(choice, ctx)
             }
             Message::Password(p) => {
@@ -830,7 +874,7 @@ fn menu<'a>(s: &'a Session, ctx: &'a Ctx, short: bool) -> Element<'a, Message> {
 }
 
 /// Why the pending choice asks first, one line each.
-fn why(s: &Session) -> Vec<String> {
+pub(super) fn why(s: &Session) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
     if let Some(choice) = s.last_pending {
         let warned = ITEMS.iter().any(|i| i.choice == choice && i.warn);
@@ -838,6 +882,8 @@ fn why(s: &Session) -> Vec<String> {
             lines.push("Your package manager is running.".into());
         } else if warned && s.download {
             lines.push("There might be a download in progress. Check your Downloads folder.".into());
+        } else if warned && s.unread {
+            lines.push("Couldn't tell whether something is still running.".into());
         }
         let sleep = sleeps(choice);
         lines.extend(s.blocking(choice).iter().map(|b| b.words(sleep)));
@@ -1066,6 +1112,56 @@ mod tests {
         )
     }
 
+    /// What runs is read while the menu is up already: a quick press waits for it.
+    #[test]
+    fn a_choice_waits_until_what_runs_is_known() {
+        let ctx = ctx();
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(tap(Key::Character("r".into())), &ctx);
+        assert!(s.open && s.pending.is_none(), "nothing happens yet");
+        let _ = s.update(Message::Blockers(None), &ctx);
+        assert!(s.open && s.pending.is_none(), "half of it is not enough");
+        let _ = s.update(Message::Warnings(true, false), &ctx);
+        assert_eq!(s.pending, Some(Choice::Reboot));
+        assert_eq!(why(&s), ["Your package manager is running."]);
+
+        // Crossroads is asked too, though it was known to run only afterwards
+        let _ = s.set_open(false);
+        let _ = s.set_open(true);
+        let _ = s.update(tap(Key::Character("p".into())), &ctx);
+        let _ = s.update(Message::Warnings(false, false), &ctx);
+        let _ = s.update(Message::Blockers(Some(vec![])), &ctx);
+        assert_eq!(s.querying, Some(Choice::Shutdown));
+    }
+
+    #[test]
+    fn what_cant_be_read_in_time_is_asked_about() {
+        let ctx = ctx();
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(tap(Key::Character("o".into())), &ctx);
+        let _ = s.update(Message::Waited(s.opened - 1), &ctx);
+        assert!(s.pending.is_none(), "an earlier opening's");
+        let _ = s.update(Message::Waited(s.opened), &ctx);
+        assert_eq!(s.pending, Some(Choice::Logout));
+        assert_eq!(why(&s), ["Couldn't tell whether something is still running."]);
+    }
+
+    /// Crossroads hung: who kept the session when the menu opened still does.
+    #[test]
+    fn no_answer_to_query_end_is_not_a_go() {
+        let ctx = ctx();
+        let mut s = Session::default();
+        let _ = s.set_open(true);
+        let _ = s.update(Message::Warnings(false, false), &ctx);
+        let _ = s.update(Message::Blockers(Some(vec![zen(blockers::LOGOUT)])), &ctx);
+        let _ = s.update(tap(Key::Character("p".into())), &ctx);
+        let _ = s.update(Message::Queried(Choice::Shutdown, None), &ctx);
+        assert_eq!(s.pending, Some(Choice::Shutdown));
+        assert_eq!(why(&s), ["Zen is keeping the session: Download in progress"]);
+    }
+
     /// Enter held since `choose`: the toolkit's repeats look like new presses.
     #[test]
     fn a_held_enter_does_not_answer_the_warning() {
@@ -1094,6 +1190,7 @@ mod tests {
         let mut s = Session::default();
         let _ = s.set_open(true);
         let _ = s.update(Message::Warnings(true, false), &ctx);
+        let _ = s.update(Message::Blockers(None), &ctx);
         let _ = s.update(tap(Key::Character("r".into())), &ctx);
         let _ = s.update(tap(Key::Character("y".into())), &ctx);
         assert_eq!(s.pending, Some(Choice::Reboot));
@@ -1121,6 +1218,7 @@ mod tests {
         let mut s = Session::default();
         let _ = s.set_open(true);
         let _ = s.update(Message::Warnings(true, false), &ctx);
+        let _ = s.update(Message::Blockers(None), &ctx);
         let _ = s.update(tap(Key::Character("r".into())), &ctx);
         s.arm.backdate();
         let _ = s.update(tap(Key::Character("y".into())), &ctx);
@@ -1176,6 +1274,7 @@ mod tests {
         let ctx = ctx();
         let mut s = Session::default();
         let _ = s.set_open(true);
+        let _ = s.update(Message::Warnings(false, false), &ctx);
         let _ = s.update(Message::Blockers(Some(vec![zen(blockers::SUSPEND)])), &ctx);
         assert!(s.crossroads);
         // log out: Crossroads asks the apps first, nothing is done yet
@@ -1186,7 +1285,7 @@ mod tests {
         let _ = s.update(tap(Key::Character("r".into())), &ctx);
         assert_eq!(s.querying, Some(Choice::Logout));
         let _ = s.update(
-            Message::Queried(Choice::Logout, vec![zen(blockers::LOGOUT)]),
+            Message::Queried(Choice::Logout, Some(vec![zen(blockers::LOGOUT)])),
             &ctx,
         );
         assert_eq!(s.querying, None);
@@ -1220,7 +1319,7 @@ mod tests {
         let _ = s.update(tap(Key::Character("p".into())), &ctx);
         assert_eq!(s.querying, Some(Choice::Shutdown));
         let _ = s.update(Message::Close, &ctx);
-        let _ = s.update(Message::Queried(Choice::Shutdown, vec![]), &ctx);
+        let _ = s.update(Message::Queried(Choice::Shutdown, Some(vec![])), &ctx);
         assert_eq!(s.pending, None);
         assert!(!s.open);
     }
@@ -1230,6 +1329,7 @@ mod tests {
         let mut s = Session::default();
         let _ = s.set_open(true);
         let _ = s.update(Message::Warnings(true, false), &ctx());
+        let _ = s.update(Message::Blockers(None), &ctx());
         // `r` reboots: asked first
         let _ = s.update(tap(Key::Character("r".into())), &ctx());
         assert_eq!(s.pending, Some(Choice::Reboot));

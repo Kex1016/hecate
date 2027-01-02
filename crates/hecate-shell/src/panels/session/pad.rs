@@ -93,17 +93,17 @@ fn warning<'a>(s: &'a Session) -> Element<'a, Message> {
         .pending
         .and_then(|c| ITEMS.iter().find(|i| i.choice == c))
         .map_or("", |i| i.text);
-    let why = if s.package_manager {
-        "Your package manager is running."
-    } else {
-        "There might be a download in progress."
-    };
-    column![
-        haiiro_iced::body(why)
+    // the words of the desktop's question
+    let why = super::why(s).into_iter().map(|line| {
+        haiiro_iced::body(line)
             .size(pp::MD)
             .ink(Ink::Gold)
             .wrap()
-            .width(Length::Fill),
+            .width(Length::Fill)
+            .into()
+    });
+    column![
+        iced::widget::Column::with_children(why),
         Space::new().height(8.),
         s.pad
             .item(
