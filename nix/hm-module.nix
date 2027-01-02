@@ -474,10 +474,9 @@ in
             }/' ${./haiiro/kdeglobals} > "$kdeglobals"
             chmod u+w "$kdeglobals"
           fi
-          # A kdeglobals seeded before Cantrip still names the old face.
-          if [ -f "$kdeglobals" ] && [ ! -L "$kdeglobals" ] && [[ ! -v DRY_RUN ]]; then
-            sed -i -E 's/^(fixed|font|menuFont|smallestReadableFont|toolBarFont)=IBM VGA 8x16,/\1=Cantrip,/' "$kdeglobals"
-          fi
+          # A kdeglobals seeded before Cantrip still names the old face: switched once.
+          ${builtins.readFile ./haiiro/cantrip-switch.sh}
+          cantrip_kdeglobals "${config.xdg.stateHome}/hecate/cantrip-kdeglobals" "$kdeglobals"
         '';
       })
 
@@ -486,8 +485,6 @@ in
           dconf = lib.getExe pkgs.dconf;
           dbusRun = "${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon";
           font = "Cantrip 12";
-          # The default this module wrote before; replaced, since nobody chose it.
-          oldFont = "IBM VGA 8x16 12";
           # Set once while unset, so a choice made in the shell's settings later stays.
           gsettings = {
             "/org/gnome/desktop/interface/gtk-theme" = "'adw-gtk3-dark'";
@@ -539,12 +536,17 @@ in
             ''
             + lib.concatStrings (
               lib.mapAttrsToList (key: value: ''
-                current="$(${dconf} read ${key} 2>/dev/null || true)"
-                if [ -z "$current" ] || [ "$current" = ${lib.escapeShellArg "'${oldFont}'"} ]; then
+                if [ -z "$(${dconf} read ${key} 2>/dev/null)" ]; then
                   run hecate_dconf write ${key} ${lib.escapeShellArg value} || true
                 fi
               '') gsettings
             )
+            + ''
+              ${builtins.readFile ./haiiro/cantrip-switch.sh}
+              dconf_read() { ${dconf} read "$1"; }
+              cantrip_dconf "${config.xdg.stateHome}/hecate/cantrip-dconf" \
+                /org/gnome/desktop/interface/{font-name,document-font-name,monospace-font-name}
+            ''
           );
         }
       ))
