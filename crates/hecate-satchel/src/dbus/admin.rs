@@ -327,7 +327,8 @@ fn same(a: &Path, b: &Path) -> bool {
 
 impl<'a> Run<'a> {
     /// The helper, for this change. The first of a part asks for the password for all of it, and
-    /// not sooner: the answers to the questions may leave nothing to do.
+    /// not sooner: the answers to the questions may leave nothing to do. Satchel always asks
+    /// before the call, so that a cancel while the password box is open comes between the two.
     fn helper(&mut self, change: Change) -> Result<HelperProxyBlocking<'a>, Error> {
         self.task.ctx.checkpoint()?;
         if !self.now.covers(&change) {
@@ -336,6 +337,7 @@ impl<'a> Run<'a> {
             let wire: Vec<_> = part.iter().map(Change::wire).collect();
             self.h.begin(&wire).map_err(|e| err(e, Path::new("")).0)?;
             self.now = Allowed::new(&part);
+            self.task.ctx.checkpoint()?;
         }
         Ok(self.h.clone())
     }
@@ -605,6 +607,7 @@ impl<'a> Run<'a> {
                             self.fail((e, false))?;
                             continue;
                         }
+                        self.task.ctx.checkpoint()?;
                         let gone = if writable(&sdir) {
                             if s.is_dir() && !s.is_symlink() {
                                 std::fs::remove_dir_all(s)
@@ -996,6 +999,72 @@ mod tests {
         assert!(to.join("c (1).txt").exists() && to.join("d (1)/deep/y").exists());
         assert!(to.join("a (1)").exists() && to.join("b (1)").exists());
         assert_eq!(tree(&from), []);
+    }
+
+    /// Cancelled while the password box is open: the password that still comes changes nothing.
+    #[test]
+    fn a_yes_after_the_cancel_changes_nothing() {
+        use hecate_satchel::core::tasks::{Scheduler, TaskEvent};
+        let (_t, base) = base();
+        let from = base.join("from");
+        let to = base.join("to");
+        let sources = files(&from, &["a", "b"]);
+        std::fs::create_dir(&to).unwrap();
+        let before = tree(&base);
+        let (from, a) = (from.clone(), sources[0].clone());
+        for (what, op) in [
+            (
+                "copy",
+                AdminOp::Copy {
+                    sources: sources.clone(),
+                    dest: to.clone(),
+                },
+            ),
+            (
+                "move",
+                AdminOp::Move {
+                    sources: sources.clone(),
+                    dest: to.clone(),
+                },
+            ),
+            ("delete", AdminOp::Delete { paths: sources }),
+            ("mkdir", AdminOp::Mkdir { path: to.join("new") }),
+            (
+                "create",
+                AdminOp::CreateFile {
+                    path: to.join("new"),
+                    data: vec![],
+                },
+            ),
+            (
+                "rename",
+                AdminOp::Rename {
+                    from: a.clone(),
+                    to: from.join("z"),
+                },
+            ),
+        ] {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(rig) = zbus::block_on(hecate_satchel_helper::testing::rig()) else {
+                return;
+            };
+            // SAFETY: as in `run_asking`
+            unsafe { std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &rig.bus.address) };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sched = std::sync::Arc::new(Scheduler::new(1, move |ev| {
+                if let TaskEvent::Finished(f) = ev {
+                    let _ = tx.send(*f);
+                }
+            }));
+            let cancel = sched.clone();
+            *rig.during.lock().unwrap() = Some(Box::new(move || cancel.cancel_all()));
+            sched.submit(Job::Custom(Box::new(AdminJob { op })));
+            let f = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+            assert_eq!(rig.said.lock().unwrap().len(), 1, "{what}");
+            assert_eq!(tree(&base), before, "{what}");
+            assert!(matches!(f.fatal, Some(Error::Cancelled)), "{what}: {:?}", f.fatal);
+            *rig.during.lock().unwrap() = None;
+        }
     }
 
     /// Outside the folders people keep files in, every name is in a prompt, so many take a few.
