@@ -413,7 +413,7 @@ fn label_follows_the_title_and_falls_back_cleanly() {
     let surface = titled(&mut f, id, "org.gnome.Nautilus", "Home");
     assert_label(&f.render("headless-1"), "nautilus: Home");
 
-    // Hungarian, Greek and Cyrillic are in the VGA face itself.
+    // Hungarian is in Cantrip itself; Greek and Cyrillic come from Unifont, one cell a glyph too.
     retitle(&mut f, id, &surface, "őű λ Ж");
     assert_label(&f.render("headless-1"), "nautilus: őű λ Ж");
 

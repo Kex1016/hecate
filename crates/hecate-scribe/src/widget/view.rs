@@ -610,3 +610,42 @@ impl<'a, M: 'a> From<Scribe<'a, M>> for Element<'a, M, haiiro_iced::iced::Theme,
         Element::new(s)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use haiiro_iced::testing::{glyphs, with_wider_fonts};
+
+    use super::super::layout::LineLayout;
+    use super::*;
+
+    /// A run is drawn in one go, so each of its letters has to come out in the column it was
+    /// given: in comments, which are italic, as in the rest.
+    #[test]
+    fn letters_cantrip_lacks_stay_in_their_columns() {
+        if !with_wider_fonts() {
+            return;
+        }
+        let text = "// Коммент λ 日本語: x ≤ y ≥ z ≈ ẞ ⠿ őŻ end";
+        let cells = LineLayout::new(text, 4).cells;
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let font = cut(&Span {
+                start: 0,
+                end: text.len(),
+                color: 0,
+                underline: false,
+                bold,
+                italic,
+            });
+            let drawn = glyphs(text, font, SIZE);
+            assert_eq!(drawn.len(), cells.len());
+            for (cell, glyph) in cells.iter().zip(drawn) {
+                let letter = &text[cell.byte..cell.byte + cell.bytes];
+                assert!(
+                    [fonts::MONO_FAMILY, fonts::FALLBACK[0]].contains(&glyph.family.as_str()),
+                    "{letter} in {font:?}: {glyph:?}"
+                );
+                assert_eq!(glyph.x, cell.col as f32 * CELL, "{letter} in {font:?}");
+            }
+        }
+    }
+}

@@ -23,6 +23,8 @@ serde_json = "1"
 notify = { version = "8", default-features = false }
 iced_winit = { version = "0.14", default-features = false }
 unicode-width = "0.2"
+# Names a type of the text engine's, which it doesn't pass on: same version as cosmic-text's.
+unicode-script = "0.5"
 log = "0.4"
 # What is typed into a secret field is wiped when it is dropped.
 zeroize = "1"

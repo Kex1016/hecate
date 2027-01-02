@@ -286,6 +286,7 @@
             (pkgs.callPackage ./nix/checks.nix {
               craneLib = crane.mkLib pkgs;
               common = common pkgs;
+              haiiro-fonts = pkgs.callPackage ./nix/fonts.nix { };
             })
             [
               "override"

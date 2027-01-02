@@ -23,6 +23,12 @@ pkgs.runCommand "cantrip-switch" { } ''
   hecate_dconf() { return 1; }
   cantrip_dconf state/failed a
   [ ! -e state/failed ]
+  # So is a failed read, and the keys that could be read are switched all the same.
+  hecate_dconf() { db[$2]=$3; }
+  dconf_read() { [ "$1" != a ] && printf '%s' "''${db[$1]-}"; }
+  db[e]="'IBM VGA 8x16 12'"
+  cantrip_dconf state/unread a e
+  [ "''${db[e]}" = "'Cantrip 12'" ] && [ ! -e state/unread ]
 
   old='IBM VGA 8x16,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1'
   new='Cantrip,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1'

@@ -396,6 +396,8 @@ impl Gallery {
             ]));
         const HUNGARIAN: &str = "Árvíztűrő tükörfúrógép. ŐŰÖÜ őűöü";
         const POLISH: &str = "Zażółć gęślą jaźń. ĄĆĘŁŃŚŹŻ";
+        // not in Cantrip: from Unifont, and the bars stay in one column
+        const OTHERS: &str = "Привет λ 日本語 ≤ √ № ⠿ |";
         let mut styles = Frame::new().gap(8.).label("type: ~/styles").width(560);
         for (name, bold, italic) in [
             ("regular", false, false),
@@ -413,7 +415,11 @@ impl Gallery {
                 }
                 line
             };
-            styles = styles.push(label(name)).push(line(HUNGARIAN)).push(line(POLISH));
+            styles = styles
+                .push(label(name))
+                .push(line(HUNGARIAN))
+                .push(line(POLISH))
+                .push(line(OTHERS));
         }
         row![
             column![roles, inks].spacing(24),

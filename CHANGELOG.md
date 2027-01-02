@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Everything is set in Cantrip, a pixel font of our own in place of IBM VGA 8x16: the same 8x16 cell, with a
+  bold of the same width, an italic and a bold italic, and every Hungarian and Polish accent. Letters it
+  doesn't have (Greek, Cyrillic, Japanese, signs such as ≤) come from Unifont, on the same grid, in bold and
+  italic text too.
 - The launcher deals tarot cards: the best match large in the middle, with its icon dithered to the haiiro
   palette, and the last five apps when nothing is typed. `←` and `→` go along the cards, `↓` deals an app's
   own actions (that was `→`), Tab goes to files and the web, and the prefixes are small cards along the foot.
