@@ -26,9 +26,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use haiiro_iced::iced;
 use haiiro_iced::pad;
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::key::{Named, Physical};
+use iced::keyboard::{self, Key};
 use iced::{Element, Subscription, Task, event};
 
+use crate::core::arm::Arm;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
@@ -87,7 +89,12 @@ fn inbox() -> impl futures::Stream<Item = Request> {
 #[derive(Debug, Clone)]
 pub enum Message {
     Request(Request),
-    Key(Key, bool),
+    /// A press: the key, where it is on the keyboard, whether it repeats, whether a widget
+    /// took it.
+    Key(Key, Physical, bool, bool),
+    KeyUp(Physical),
+    /// A home that opened itself is on screen.
+    Drawn,
     Games(Arc<games::State>),
     /// The pad service: mode, owner, pads.
     Gamepad(Arc<gamepad::State>),
@@ -123,6 +130,34 @@ pub struct PadHome {
     /// while the home is open makes it step aside, or its exclusive keyboard would keep the
     /// window from ever getting the focus.
     known: Option<BTreeSet<u64>>,
+    /// Set while a home that opened itself doesn't take keys yet.
+    pub wait: Option<Wait>,
+    /// How often it has opened itself, so each time is drawn anew.
+    opened: u64,
+}
+
+/// A bumped pad opens the home over whatever had the keyboard, and what is typed there lands
+/// on it. So it takes no key until it has been on screen a moment with none arriving, as the
+/// consent dialogs do ([`Arm`]).
+#[derive(Debug, Default)]
+pub struct Wait {
+    pub arm: Arm,
+    drawn: bool,
+}
+
+impl Wait {
+    /// A key went down: is the home taking keys now?
+    fn press(&mut self, key: &Physical, repeat: bool) -> bool {
+        if self.arm.press(key, repeat) {
+            return true;
+        }
+        // still being typed on: the wait starts again
+        if self.drawn {
+            self.arm.start();
+            self.arm.drawn();
+        }
+        false
+    }
 }
 
 /// Which piece of art at which size.
@@ -249,6 +284,7 @@ impl PadHome {
             return Task::none();
         }
         self.open = open;
+        self.wait = None;
         // a press held across opening or closing must not repeat into the other state
         self.pad.release_all();
         if open {
@@ -518,7 +554,12 @@ impl PadHome {
         }
         match (was, state.mode) {
             (Mode::Pad, Mode::Pad) => Task::none(),
-            (_, Mode::Pad) if !shell_busy(ctx) && !shut(ctx) => self.set_open(true),
+            (_, Mode::Pad) if !self.open && !shell_busy(ctx) && !shut(ctx) => {
+                self.opened += 1;
+                let task = self.set_open(true);
+                self.wait = Some(Wait::default());
+                task
+            }
             (Mode::Pad, _) => self.set_open(false),
             _ => Task::none(),
         }
@@ -546,8 +587,19 @@ fn focus_window(id: u64) -> Task<Message> {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
-            Some(Message::Key(key, status == event::Status::Captured))
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            repeat,
+            ..
+        }) => Some(Message::Key(
+            key,
+            physical_key,
+            repeat,
+            status == event::Status::Captured,
+        )),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -594,17 +646,39 @@ impl Panel for PadHome {
     }
 
     fn view<'a>(&'a self, _: &SurfaceKey, ctx: &'a Ctx) -> Element<'a, Message> {
+        if self.wait.is_some() {
+            return common::drawn(view::view(self, ctx), self.opened, Message::Drawn);
+        }
         view::view(self, ctx)
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Request(r) => self.request(r, ctx),
-            Message::Key(key, captured) => {
+            Message::Key(key, physical, repeat, captured) => {
                 if !self.open || captured {
                     return Task::none();
                 }
+                if let Some(wait) = self.wait.as_mut()
+                    && !wait.press(&physical, repeat)
+                {
+                    return Task::none();
+                }
+                self.wait = None;
                 self.key(key, ctx)
+            }
+            Message::KeyUp(physical) => {
+                if let Some(wait) = self.wait.as_mut() {
+                    wait.arm.release(&physical);
+                }
+                Task::none()
+            }
+            Message::Drawn => {
+                if let Some(wait) = self.wait.as_mut() {
+                    wait.drawn = true;
+                    wait.arm.drawn();
+                }
+                Task::none()
             }
             Message::Gamepad(state) => self.gamepad(&state, ctx),
             Message::Pad(ev) => {
