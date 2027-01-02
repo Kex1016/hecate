@@ -17,7 +17,10 @@ use std::sync::{Arc, OnceLock};
 
 use hecate_preview::syntax::{self, syntect};
 use ropey::Rope;
-use syntect::highlighting::{FontStyle, HighlightState, Highlighter as Theme, RangedHighlightIterator};
+use syntect::highlighting::{
+    FontStyle, HighlightState, Highlighter as Theme, RangedHighlightIterator, StyleModifier,
+    Theme as Colours, ThemeItem,
+};
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference};
 
 /// Lines between checkpoints.
@@ -39,6 +42,8 @@ pub struct Span {
     /// 0xRRGGBB.
     pub color: u32,
     pub underline: bool,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 pub type LineSpans = Arc<Vec<Span>>;
@@ -47,7 +52,24 @@ type State = (ParseState, HighlightState);
 
 fn theme() -> &'static Theme<'static> {
     static THEME: OnceLock<Theme<'static>> = OnceLock::new();
-    THEME.get_or_init(|| Theme::new(syntax::haiiro()))
+    static COLOURS: OnceLock<Colours> = OnceLock::new();
+    THEME.get_or_init(|| {
+        Theme::new(COLOURS.get_or_init(|| {
+            let mut colours = syntax::haiiro().clone();
+            // The style of an inner scope takes the place of the outer one's, so text that is both says so.
+            colours.scopes.push(ThemeItem {
+                scope: "markup.bold markup.italic, markup.italic markup.bold"
+                    .parse()
+                    .expect("valid scope selector"),
+                style: StyleModifier {
+                    foreground: None,
+                    background: None,
+                    font_style: Some(FontStyle::BOLD | FontStyle::ITALIC),
+                },
+            });
+            colours
+        }))
+    })
 }
 
 /// The grammar for a file by its name and first line, as Satchel's preview picks it.
@@ -83,7 +105,7 @@ fn line(state: &mut State, text: &str) -> Option<Vec<Span>> {
         return None;
     }
     let ops = state.0.parse_line(text, syntax::syntaxes()).ok()?;
-    let mut spans = Vec::new();
+    let mut spans: Vec<Span> = Vec::new();
     for (style, _, range) in RangedHighlightIterator::new(&mut state.1, &ops, text, theme()) {
         let f = style.foreground;
         let span = Span {
@@ -91,15 +113,21 @@ fn line(state: &mut State, text: &str) -> Option<Vec<Span>> {
             end: range.end,
             color: (f.r as u32) << 16 | (f.g as u32) << 8 | f.b as u32,
             underline: style.font_style.contains(FontStyle::UNDERLINE),
+            bold: style.font_style.contains(FontStyle::BOLD),
+            italic: style.font_style.contains(FontStyle::ITALIC),
         };
         match spans.last_mut() {
-            Some(Span {
-                end,
-                color,
-                underline,
-                ..
-            }) if *end == span.start && *color == span.color && *underline == span.underline => {
-                *end = span.end;
+            // the same but for where it is
+            Some(last)
+                if last.end == span.start
+                    && *last
+                        == (Span {
+                            start: last.start,
+                            end: last.end,
+                            ..span
+                        }) =>
+            {
+                last.end = span.end;
             }
             _ => spans.push(span),
         }
@@ -342,6 +370,25 @@ mod tests {
         h.prepare(&rope, 0..2);
         assert_eq!(colour_at(&h, &rope, 0, "comment"), syntax::palette::MUTED);
         assert_eq!(colour_at(&h, &rope, 1, "str"), syntax::palette::GOLD);
+    }
+
+    #[test]
+    fn bold_and_italic_come_from_the_grammar() {
+        let text = "plain **strong** *soft* ***both***\n# Title\n";
+        let rope = Rope::from_str(text);
+        let mut h = Highlighter::new(by_name("md").unwrap());
+        h.prepare(&rope, 0..2);
+        let cut_at = |l: usize, needle: &str| {
+            let at = line_text(&rope, l).find(needle).unwrap();
+            let spans = h.get(l).expect("highlighted");
+            let span = spans.iter().find(|s| s.start <= at && at < s.end).unwrap();
+            (span.bold, span.italic)
+        };
+        assert_eq!(cut_at(0, "plain"), (false, false));
+        assert_eq!(cut_at(0, "strong"), (true, false));
+        assert_eq!(cut_at(0, "soft"), (false, true));
+        assert_eq!(cut_at(0, "both"), (true, true));
+        assert_eq!(cut_at(1, "Title"), (true, false));
     }
 
     #[test]
