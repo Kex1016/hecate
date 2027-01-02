@@ -68,14 +68,6 @@ pub fn search(path: &str, px: &Rect, engine: &str) -> String {
     )
 }
 
-/// A notification of the tool's, sent with the shell's own `notify-send`.
-pub fn notify(title: &str, body: &str) {
-    apps::sh_args(
-        "exec notify-send -a 'Screen Snip' -i image-x-generic -- \"$1\" \"$2\"",
-        &[title, body],
-    );
-}
-
 /// record: Memento on the region, in global logical pixels (the output under its centre is
 /// recorded, cropped to it).
 pub fn record(global: &Rect, output: &str, sound: bool, mic: bool) -> crate::services::recorder::Request {

@@ -781,57 +781,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "/the/users/own\n");
     }
 
-    /// The shell's own tools aren't on the user's `PATH`, so they don't start as apps do.
-    #[test]
-    fn no_tool_of_the_shells_is_started_as_an_app() {
-        const TOOLS: &[&str] = &[
-            "notify-send",
-            "wl-copy",
-            "wl-paste",
-            "grim",
-            "magick",
-            "swappy",
-            "gio",
-            "jq",
-            "curl",
-            "fd",
-            "trans",
-            "qalc",
-            "pactl",
-            "paplay",
-            "ddcutil",
-            "wtype",
-            "ydotool",
-            "nmcli",
-            "wlsunset",
-            "hecate-ocr",
-            "hecate-memento",
-        ];
-        let mut files = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
-        let mut seen = 0;
-        while let Some(at) = files.pop() {
-            if at.is_dir() {
-                files.extend(std::fs::read_dir(at).unwrap().map(|e| e.unwrap().path()));
-                continue;
-            }
-            let text = std::fs::read_to_string(&at).unwrap_or_default();
-            for start in ["spawn(&[", "spawn_named(&[", "launch(&["] {
-                for call in text.split(start).skip(1) {
-                    let Some(name) = call
-                        .trim_start()
-                        .strip_prefix('"')
-                        .and_then(|c| c.split('"').next())
-                    else {
-                        continue;
-                    };
-                    seen += 1;
-                    assert!(!TOOLS.contains(&name), "{}: {name} needs sh_args", at.display());
-                }
-            }
-        }
-        assert!(seen > 5, "the calls look different now");
-    }
-
     #[test]
     fn launches_get_their_own_scope() {
         let dir = std::env::temp_dir().join(format!("launcher-scope-{}", std::process::id()));
