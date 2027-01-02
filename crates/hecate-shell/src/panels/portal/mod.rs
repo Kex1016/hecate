@@ -94,6 +94,8 @@ pub struct Portal {
     mapped: bool,
     /// Setting the wallpaper: the buttons wait.
     busy: bool,
+    /// That work, so that it ends with its question.
+    job: Option<iced::task::Handle>,
     /// Answers wait until the person can have read the dialog (X2 #1).
     pub arm: crate::core::arm::Arm,
     /// The end of the dialog's words is on screen; until it is, nothing says yes.
@@ -117,6 +119,19 @@ impl Portal {
             self.active = false;
         }
         Task::none()
+    }
+
+    /// Nothing is drawn under the lock: a question that was up is looked at afresh once it is back,
+    /// and one that is over has no window left to pixelate out.
+    fn under_the_lock(&mut self, ctx: &Ctx) {
+        if ctx.locking || ctx.compositor.session_locked {
+            self.arm.start();
+            self.seen = false;
+            if !self.active {
+                self.mapped = false;
+                self.shown = None;
+            }
+        }
     }
 
     fn decide(&mut self, yes: Option<bool>, ctx: &Ctx) -> Task<Message> {
@@ -154,7 +169,10 @@ impl Portal {
                     self.busy = true;
                     let id = q.id.clone();
                     let job = set_wallpaper(w.clone(), ctx.config.background.source.clone());
-                    return Task::perform(job, move |r| Message::Applied(id.clone(), r));
+                    let (task, handle) =
+                        Task::perform(job, move |r| Message::Applied(id.clone(), r)).abortable();
+                    self.job = Some(handle);
+                    return task;
                 }
                 question::wallpaper_answer(w, false)
             }
@@ -169,6 +187,8 @@ impl Portal {
                 Task::none()
             }
             Message::Drawn => {
+                // said once for each window it comes up in, so it was not in sight before
+                self.arm.start();
                 self.arm.drawn();
                 Task::none()
             }
@@ -197,13 +217,13 @@ impl Portal {
                 Task::none()
             }
             Message::Applied(id, r) => {
-                self.busy = false;
                 let Some(q) = &mut self.shown else {
                     return Task::none();
                 };
-                if q.id != id {
+                if q.id != id || !self.active {
                     return Task::none();
                 }
+                self.busy = false;
                 let Kind::Wallpaper(w) = &mut q.kind else {
                     return Task::none();
                 };
@@ -622,8 +642,8 @@ impl Panel for Portal {
         "portal"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
-        if !self.mapped {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        if !self.mapped || ctx.locking {
             return vec![];
         }
         let keyboard = if self.active {
@@ -660,16 +680,21 @@ impl Panel for Portal {
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         let task = self.handle(message, ctx);
+        self.under_the_lock(ctx);
         // the pad drives nothing behind the dialog
         crate::services::gamepad::block("portal", self.active);
         task
     }
 
-    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        self.under_the_lock(ctx);
         if let Event::Enabled(false) = event {
             self.mapped = false;
             self.shown = None;
             self.active = false;
+            if let Some(job) = self.job.take() {
+                job.abort();
+            }
             crate::services::gamepad::block("portal", false);
         }
         Task::none()
@@ -697,7 +722,11 @@ impl Panel for Portal {
         if let Some(q) = &mut self.shown
             && q.id == id
         {
-            q.update(changes);
+            // another app is marked than the one the person was looking at
+            if q.update(changes) {
+                self.arm.start();
+                self.arm.drawn();
+            }
         }
         Task::none()
     }
@@ -706,6 +735,9 @@ impl Panel for Portal {
         if self.shown.as_ref().is_some_and(|q| q.id == id) {
             self.active = false;
             self.busy = false;
+            if let Some(job) = self.job.take() {
+                job.abort();
+            }
             crate::services::gamepad::block("portal", false);
         }
         Task::none()
