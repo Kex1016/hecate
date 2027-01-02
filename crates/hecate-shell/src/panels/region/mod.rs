@@ -84,8 +84,8 @@ impl Action {
         match self {
             Action::Copy | Action::Edit => "",
             Action::Ocr | Action::Translate => "text to the clipboard",
-            // the host is `actions::SEARCH_HOST`
-            Action::Search => "uploads it to uguu.se",
+            // `actions::SEARCH_AT`
+            Action::Search => "sends it to google lens",
             Action::Ask => "claude: ~/ask",
             Action::Record | Action::RecordWithSound => "stop it from the rec window",
             Action::Pick => "hex to the clipboard",
@@ -240,8 +240,8 @@ pub enum Message {
     Done(Action, bool, String, String),
     Translated(String, Result<String, String>),
     AskDone(bool, f32, f32),
-    /// The image search's page, when the upload worked.
-    Searched(Option<String>),
+    /// The image search's page, when the crop worked.
+    Searched(Option<std::path::PathBuf>),
     ToastHide(u64),
     ToastClosed,
     Tick,
@@ -730,15 +730,7 @@ impl Region {
                 ));
                 Task::none()
             }
-            Action::Search => {
-                let engine = ctx
-                    .config
-                    .search
-                    .image_search
-                    .image_search_engine_base_url
-                    .clone();
-                Task::perform(actions::search(path, px, engine), Message::Searched)
-            }
+            Action::Search => Task::perform(actions::search(path, px), Message::Searched),
             Action::Record | Action::RecordWithSound => {
                 let rec = &ctx.config.screen_record;
                 let global = shot.global(rect);
