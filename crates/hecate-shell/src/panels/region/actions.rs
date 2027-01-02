@@ -2,6 +2,7 @@
 //! and `RegionSelector`, run on the capture.
 
 use std::path::PathBuf;
+use std::sync::Once;
 use std::time::Duration;
 
 use super::geometry::Rect;
@@ -74,10 +75,12 @@ pub fn edit(path: &str, px: &Rect, satty: bool) -> String {
 /// Who search sends the picture to. `Action::note` names it.
 pub const SEARCH_AT: &str = "google lens";
 
-/// search: the region as a PNG in base64. `$1` is the capture, `$2` the crop.
+/// search: the region as a PNG in base64. `$1` is the capture, `$2` the crop. Google Lens refuses a
+/// picture over about 20 MB, so a region of more than 4 million pixels is shrunk to that many: at
+/// 8 bits a channel it can't get past 16 MB.
 const SEARCH: &str = r#"set -o pipefail
 trap 'rm -f "$1"' EXIT
-magick "png:$1" -crop "$2" +repage png:- | base64 -w0"#;
+magick "png:$1" -crop "$2" +repage -resize '4000000@>' -depth 8 png:- | base64 -w0"#;
 
 /// The page that hands the region to Google Lens, to open in the browser; nothing when the crop
 /// failed. The browser sends the picture itself: Lens shows a search only to whoever uploaded
@@ -106,7 +109,8 @@ fn search_page(picture: &str) -> Option<String> {
 <meta charset="utf-8">
 <meta name="color-scheme" content="dark light">
 <title>region search</title>
-<p>Sending the region to Google Lens…</p>
+<noscript><style>#sending {{ display: none }}</style><p>This page needs JavaScript to send the region to Google Lens.</p></noscript>
+<p id="sending">Sending the region to Google Lens…</p>
 <form method="post" enctype="multipart/form-data"><input type="file" name="encoded_image" hidden></form>
 <script>
 const bytes = Uint8Array.from(atob("{picture}"), c => c.charCodeAt(0));
@@ -124,16 +128,42 @@ form.submit();
 /// How long the browser has to open the page before it is removed.
 const SEARCH_PAGE_LASTS: Duration = Duration::from_secs(60);
 
-/// Open the search's page in the user's own browser with their own `PATH`, or say that there is none.
+/// Open the search's page in the user's own browser with their own `PATH`, or say that the crop
+/// failed.
 pub fn searched(page: Option<PathBuf>) {
     let Some(page) = page else {
         return notify("Image search failed", "could not crop the capture");
     };
     apps::open(&page.display().to_string());
-    crate::services::hub::runtime().spawn(async move {
-        tokio::time::sleep(SEARCH_PAGE_LASTS).await;
-        let _ = tokio::fs::remove_file(page).await;
-    });
+    crate::services::hub::runtime().spawn(remove_after(page, SEARCH_PAGE_LASTS));
+}
+
+async fn remove_after(page: PathBuf, delay: Duration) {
+    tokio::time::sleep(delay).await;
+    let _ = tokio::fs::remove_file(page).await;
+}
+
+/// Say, once for each start of the shell, that a search address of the user's own does nothing.
+pub fn warn_of_ignored_engine(engine: &str) {
+    static SAID: Once = Once::new();
+    if ignored_engine(engine) {
+        SAID.call_once(|| {
+            notify(
+                "Image search uses Google Lens",
+                "The address in search.imageSearch.imageSearchEngineBaseUrl has no effect any more.",
+            );
+        });
+    }
+}
+
+fn default_engine() -> String {
+    let search = crate::config::Config::default().search;
+    search.image_search.image_search_engine_base_url
+}
+
+fn ignored_engine(engine: &str) -> bool {
+    let engine = engine.trim();
+    !engine.is_empty() && engine != default_engine()
 }
 
 /// A notification of the tool's, sent with the shell's own `notify-send`.
@@ -408,5 +438,36 @@ mod tests {
             "only base64 goes into the page"
         );
         assert_eq!(b.left("capture"), 0);
+    }
+
+    #[test]
+    fn a_large_region_is_shrunk_for_a_search() {
+        let b = Bench::new("search-large", &[("magick", "printf crop")]);
+        b.run(SEARCH, &[&b.cap(), &PX.crop()]);
+        let log = b.log("magick");
+        assert!(log.contains("-resize\n4000000@>\n-depth\n8\n"), "{log}");
+    }
+
+    #[test]
+    fn the_page_goes_after_its_time() {
+        let b = Bench::new("search-page", &[]);
+        let page = b.0.join("capture/cap.png.html");
+        std::fs::write(&page, "").unwrap();
+        let rt = crate::services::hub::runtime();
+        let job = rt.spawn(remove_after(page.clone(), Duration::from_millis(300)));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(page.exists(), "the browser still has to open it");
+        rt.block_on(job).unwrap();
+        assert!(!page.exists());
+    }
+
+    #[test]
+    fn only_an_address_of_the_users_own_is_warned_about() {
+        let default = default_engine();
+        assert!(!ignored_engine(&default));
+        assert!(!ignored_engine(" "));
+        assert!(ignored_engine(
+            "https://yandex.com/images/search?rpt=imageview&url="
+        ));
     }
 }

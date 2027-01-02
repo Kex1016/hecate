@@ -730,7 +730,11 @@ impl Region {
                 ));
                 Task::none()
             }
-            Action::Search => Task::perform(actions::search(path, px), Message::Searched),
+            Action::Search => {
+                let engine = &ctx.config.search.image_search.image_search_engine_base_url;
+                actions::warn_of_ignored_engine(engine);
+                Task::perform(actions::search(path, px), Message::Searched)
+            }
             Action::Record | Action::RecordWithSound => {
                 let rec = &ctx.config.screen_record;
                 let global = shot.global(rect);
