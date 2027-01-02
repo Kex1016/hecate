@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import fcntl
+import gzip
 import io
 import json
 import socket
@@ -30,6 +31,19 @@ def calendar(title: str) -> bytes:
 def answer(body: bytes, status="200 OK", length=None, extra="") -> bytes:
     size = len(body) if length is None else length
     return f"HTTP/1.1 {status}\r\nContent-Length: {size}\r\n{extra}\r\n".encode() + body
+
+
+def in_chunks(*parts: bytes, end=b"0\r\n\r\n", extra="") -> bytes:
+    return (f"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n{extra}\r\n".encode()
+            + b"".join(b"%x\r\n%s\r\n" % (len(part), part) for part in parts) + end)
+
+
+def multistatus(*props: tuple[str, str]) -> bytes:
+    return ('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/" '
+            'xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="urn:ietf:params:xml:ns:carddav">'
+            + "".join(f"<d:response><d:href>{href}</d:href><d:propstat><d:prop>{prop}</d:prop>"
+                      "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>" for href, prop in props)
+            + "</d:multistatus>").encode()
 
 
 class Server:
@@ -146,6 +160,81 @@ class Servers(Case):
             dav.start_clock()
             states, _ = self.run_sync(good=good.url)
         self.assertEqual((states, good.asked), ({"good": "error"}, []))
+
+
+class BrokenOff(Case):
+    """An answer that ends too early is an error, and the last good copy stays, also for the next sync."""
+
+    def cut_answers(self, whole: bytes, status: str):
+        """One answer for each way a body can travel, every one cut after its first event."""
+        part = whole[:whole.index(b"SUMMARY:second")]
+        chunked = lambda raw: raw.replace(b"200 OK", status.encode(), 1)
+        zipped = gzip.compress(whole)
+        return {
+            "declared length": answer(part, status=status, length=len(whole), extra='ETag: "2"\r\n'),
+            "nothing of the body": answer(b"", status=status, length=len(whole)),
+            "between two chunks": chunked(in_chunks(part, end=b"", extra='ETag: "2"\r\n')),
+            "inside a chunk": chunked(in_chunks(part, end=b"400\r\nDESCR")),
+            "no length at all": f'HTTP/1.1 {status}\r\nETag: "2"\r\n\r\n'.encode() + part,
+            # never asked for, and not read: an error too, whole or not
+            "compressed": answer(zipped, status=status, extra="Content-Encoding: gzip\r\n"),
+            "compressed and cut": answer(zipped[:-9], status=status, length=len(zipped), extra="Content-Encoding: gzip\r\n"),
+        }
+
+    def synced(self, sync) -> tuple[str, list[str]]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sync.sync_calendars()
+        return json.loads(out.getvalue())["state"], [e["title"] for e in json.loads((self.dir / "events.json").read_text())]
+
+    def test_a_subscription_keeps_its_events(self):
+        whole = calendar("first").replace(b"END:VCALENDAR\r\n", b"") + calendar("second").replace(b"BEGIN:VCALENDAR\r\n", b"")
+        now = {}
+        server = self.serve(lambda: [now["answer"]])
+        for how, cut in self.cut_answers(whole, "200 OK").items():
+            for good in (answer(whole, extra='ETag: "1"\r\n'), in_chunks(whole[:50], whole[50:])):
+                with self.subTest(how):
+                    sync = self.sync(feed=server.url)
+                    sync.force = True
+                    now["answer"] = good
+                    self.assertEqual(self.synced(sync), ("ok", ["first", "second"]))
+                    now["answer"] = cut
+                    self.assertEqual(self.synced(sync), ("error", ["first", "second"]))
+                    kept = dav.read_json(sync.cache_file(f"feed|{server.url}"), {})
+                    self.assertNotEqual(kept["etag"], '"2"', "the cut copy must not pass for the newest one")
+
+    def test_a_caldav_calendar_keeps_its_events(self):
+        data = lambda title: f"<d:getetag>{title}</d:getetag><c:calendar-data>{calendar(title).decode()}</c:calendar-data>"
+        whole = multistatus(("/cal/1.ics", data("first")), ("/cal/2.ics", data("second")))
+        now = {}
+
+        def reply():
+            if server.asked[-1].startswith("PROPFIND"):
+                return [answer(multistatus(("/cal/", f"<cs:getctag>{now['tag']}</cs:getctag>")), status="207 Multi-Status")]
+            return [now["answer"]]
+
+        server = self.serve(reply)
+        good = answer(whole, status="207 Multi-Status")
+        for n, (how, cut) in enumerate(self.cut_answers(whole, "207 Multi-Status").items()):
+            with self.subTest(how), mock.patch.object(dav, "secret", lambda _: "pw"):
+                sync = self.sync()
+                sync.accounts = [{"id": "home", "name": "home", "kind": "caldav", "user": "me", "username": "me", "url": server.url,
+                                  "calendars": [{"href": server.url + "/cal/", "name": "home"}]}]
+                now.update(tag=f"{n}-old", answer=good)
+                self.assertEqual(self.synced(sync), ("ok", ["first", "second"]))
+                now.update(tag=f"{n}-new", answer=cut)
+                self.assertEqual(self.synced(sync), ("error", ["first", "second"]))
+                now.update(answer=good)
+                self.assertEqual(self.synced(sync), ("ok", ["first", "second"]), "the cut answer was not kept")
+
+    def test_an_address_book_keeps_its_cards(self):
+        whole = multistatus(("/book/1.vcf", "<d:getetag>1</d:getetag>"), ("/book/2.vcf", "<d:getetag>2</d:getetag>"))
+        part = whole[:whole.index(b"/book/2.vcf")]
+        for cut in (answer(part, status="207 Multi-Status", length=len(whole)),
+                    b"HTTP/1.1 207 Multi-Status\r\n\r\n" + part):
+            server = self.serve(cut)
+            with self.assertRaises(dav.Failure):
+                dav.fetch_book(server.url + "/book/", ("me", "pw"), {})
 
 
 class Redirects(Case):

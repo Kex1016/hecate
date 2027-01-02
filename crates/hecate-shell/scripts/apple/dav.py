@@ -196,6 +196,8 @@ def read_body(r) -> bytes:
     body = r.read(MAX_BODY + 1)
     if len(body) > MAX_BODY:
         raise Failure(f"The server's answer is too large (more than {MAX_BODY >> 20} MB).")
+    if r.length:  # with a size given, read() doesn't say that the body ended before its Content-Length
+        raise http.client.IncompleteRead(body, r.length)
     return body
 
 
@@ -259,8 +261,8 @@ def multistatus(r: Response) -> list[tuple[str, dict[str, ET.Element]]]:
     """[(href, {"{ns}prop": element})] of the 200 propstats of a 207 answer."""
     try:
         root = ET.fromstring(r.body)
-    except ET.ParseError:
-        return []
+    except ET.ParseError as e:  # cut off, most likely: an empty list would empty the calendar
+        raise Failure("The server's answer was broken off or can't be read.") from e
     out = []
     for resp in root.iter(f"{DAV}response"):
         href = (resp.findtext(f"{DAV}href") or "").strip()
@@ -519,6 +521,8 @@ class Sync:
             return [{"url": "", "etag": "", "ics": cached["ics"]}]
         if r.status != 200 or "BEGIN:VCALENDAR" not in r.text():
             raise http_failure(r, "that calendar") if r.status != 200 else Failure("That address no longer answers with a calendar.")
+        if "END:VCALENDAR" not in r.text():  # a server that gives no length can't say that it broke off
+            raise Failure("The server's answer broke off before the end of the calendar.")
         write_json(path, {"fetched": now().isoformat(), "etag": r.headers.get("ETag", ""),
                           "modified": r.headers.get("Last-Modified", ""), "ics": r.text()})
         return [{"url": "", "etag": "", "ics": r.text()}]
