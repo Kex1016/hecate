@@ -21,7 +21,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use zbus::Connection;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 use zbus::object_server::SignalEmitter;
@@ -39,6 +39,8 @@ const FDO: &str = "org.freedesktop.StatusNotifierItem";
 
 /// How long an app has to answer a call.
 const REPLY: Duration = Duration::from_secs(5);
+/// The first and the longest wait before an item that didn't say what it is is asked again.
+const AGAIN: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(60));
 /// Calls that wait for one app; more are dropped.
 const QUEUE: usize = 16;
 
@@ -171,10 +173,26 @@ struct Known {
     iface: Arc<OnceLock<&'static str>>,
     /// Calls to it, made one after the other.
     calls: mpsc::Sender<BoxFuture<'static, zbus::Result<()>>>,
+    /// There is something new to read of it.
+    stale: Arc<Notify>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Known {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
 }
 
 impl Known {
-    fn new(key: &str, bus: &str, path: &str, owner: String) -> Self {
+    fn new(
+        conn: &Connection,
+        key: &str,
+        bus: &str,
+        path: &str,
+        owner: String,
+        ev_tx: &mpsc::UnboundedSender<Event>,
+    ) -> Self {
         let (calls, mut queue) = mpsc::channel::<BoxFuture<'static, zbus::Result<()>>>(QUEUE);
         let app = key.to_owned();
         tokio::spawn(async move {
@@ -184,12 +202,24 @@ impl Known {
                 }
             }
         });
+        let (iface, stale) = (Arc::default(), Arc::new(Notify::new()));
+        stale.notify_one();
+        let item = (key.to_owned(), bus.to_owned(), path.to_owned());
+        let reader = read_item(
+            conn.clone(),
+            item,
+            Arc::clone(&iface),
+            Arc::clone(&stale),
+            ev_tx.clone(),
+        );
         Known {
             bus: bus.to_owned(),
             path: path.to_owned(),
             owner,
-            iface: Arc::default(),
+            iface,
             calls,
+            stale,
+            reader: tokio::spawn(reader),
         }
     }
 
@@ -216,7 +246,7 @@ impl Known {
 
 enum Event {
     /// An item's props were fetched again.
-    Item(String, Option<Box<item::Item>>),
+    Item(String, Box<item::Item>),
     Menu(String, Option<Menu>),
 }
 
@@ -352,19 +382,18 @@ async fn host(io: &mut Io<Tray>) -> zbus::Result<()> {
                 let header = m.header();
                 let (Some(sender), Some(path)) = (header.sender(), header.path()) else { continue };
                 let (sender, path) = (sender.to_string(), path.to_string());
-                for (key, k) in known.iter().filter(|(_, k)| k.owner == sender && k.path == path) {
-                    fetch_item(&conn, key, k, &ev_tx);
+                for k in known.values().filter(|k| k.owner == sender && k.path == path) {
+                    k.stale.notify_one();
                 }
             }
             Some(m) = menu_signals.next() => menu_changed(io, &conn, &known, &m, &ev_tx),
             Some(m) = menu_props.next() => menu_changed(io, &conn, &known, &m, &ev_tx),
             Some(ev) = ev_rx.recv() => match ev {
-                Event::Item(key, Some(fresh)) => io.state.modify(|s| {
+                Event::Item(key, fresh) => io.state.modify(|s| {
                     if let Some(i) = s.items.iter_mut().find(|i| i.key == key) {
                         *i = *fresh;
                     }
                 }),
-                Event::Item(..) => {}
                 Event::Menu(key, menu) => io.state.modify(|s| {
                     // Only while it is open.
                     if let (Some(open), Some(menu)) = (s.menus.get_mut(&key), menu) {
@@ -439,8 +468,7 @@ async fn sync(
             }
             continue;
         }
-        let k = Known::new(key, bus, path, owner);
-        fetch_item(conn, key, &k, ev_tx);
+        let k = Known::new(conn, key, bus, path, owner, ev_tx);
         known.insert(key.clone(), k);
     }
     io.state.modify(|s| {
@@ -459,32 +487,34 @@ async fn sync(
     });
 }
 
-fn fetch_item(conn: &Connection, key: &str, k: &Known, ev_tx: &mpsc::UnboundedSender<Event>) {
-    let (conn, key, bus, path, iface, tx) = (
-        conn.clone(),
-        key.to_owned(),
-        k.bus.clone(),
-        k.path.clone(),
-        k.iface.clone(),
-        ev_tx.clone(),
-    );
-    tokio::spawn(async move {
-        let item = match item_props(&conn, &bus, &path, &iface).await {
-            Ok(props) => {
-                let mut i = Item {
-                    key: key.clone(),
-                    ..Default::default()
-                };
-                i.merge(&props);
-                Some(i)
+/// Read an item whenever it is `stale`. An app that is busy, or has nothing there yet, is asked
+/// again after a growing wait; it may never say by itself that it is ready.
+async fn read_item(
+    conn: Connection,
+    (key, bus, path): (String, String, String),
+    iface: Arc<OnceLock<&'static str>>,
+    stale: Arc<Notify>,
+    tx: mpsc::UnboundedSender<Event>,
+) {
+    loop {
+        stale.notified().await;
+        let mut wait = AGAIN.0;
+        let props = loop {
+            match item_props(&conn, &bus, &path, &iface).await {
+                Ok(props) => break props,
+                Err(e) => tracing::debug!("tray: {key}: {e}; again in {wait:?}"),
             }
-            Err(e) => {
-                tracing::debug!("tray: {key}: {e}");
-                None
-            }
+            // or at once, when the app itself says that something is new
+            let _ = tokio::time::timeout(wait, stale.notified()).await;
+            wait = (wait * 2).min(AGAIN.1);
         };
-        let _ = tx.send(Event::Item(key, item.map(Box::new)));
-    });
+        let mut item = Item {
+            key: key.clone(),
+            ..Default::default()
+        };
+        item.merge(&props);
+        let _ = tx.send(Event::Item(key.clone(), Box::new(item)));
+    }
 }
 
 /// An item's properties, and under which name it has them.

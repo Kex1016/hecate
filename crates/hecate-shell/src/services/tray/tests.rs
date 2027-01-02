@@ -98,6 +98,24 @@ impl FakeItem {
     async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 }
 
+/// An item of an app that answers nothing before `busy` is over.
+async fn slow_item(bus: &testing::Bus, busy: Duration) -> zbus::Connection {
+    let app = testing::client(bus).await;
+    let (conn, mut asked) = (app.clone(), zbus::MessageStream::from(&app));
+    let free = tokio::time::Instant::now() + busy;
+    tokio::spawn(async move {
+        while let Some(Ok(m)) = asked.next().await {
+            if m.header().member().is_none_or(|m| m != "GetAll") {
+                continue;
+            }
+            tokio::time::sleep_until(free).await;
+            let props = HashMap::from([("Id", Value::from("slow-app"))]);
+            let _ = conn.reply(&m.header(), &props).await;
+        }
+    });
+    app
+}
+
 struct FakeMenu {
     log: Arc<Log>,
     revision: u32,
@@ -359,6 +377,9 @@ async fn hosts_items_and_menus() {
             .await
             .is_some()
     );
+    // one that is busy at first and answers after the shell stopped waiting
+    let slow = slow_item(bus, Duration::from_millis(5500)).await;
+    register(slow.clone(), "/StatusNotifierItem".into()).await;
     log.take();
     h.send(Command::Activate {
         key: hung_key.clone(),
@@ -387,6 +408,17 @@ async fn hosts_items_and_menus() {
     );
     assert!(log.take().contains(&"Activate 1 2".to_string()));
 
+    // the slow one is asked again
+    let slow_key = format!("{}/StatusNotifierItem", slow.unique_name().unwrap());
+    assert!(
+        h.wait_for(Duration::from_secs(15), |s| {
+            s.item(&slow_key).is_some_and(|i| i.id == "slow-app")
+        })
+        .await
+        .is_some(),
+        "read once it answers"
+    );
+
     // Names nobody has are not kept.
     for i in 0..5 {
         register(late.clone(), format!("test.Nobody{i}")).await;
@@ -405,6 +437,7 @@ async fn hosts_items_and_menus() {
     // its hanging call would keep a dropped one open
     hung.close().await.unwrap();
     drop((mute, _unanswered, late));
+    slow.close().await.unwrap();
 
     // The app quits: its item goes.
     drop(item_iface);
@@ -415,6 +448,21 @@ async fn hosts_items_and_menus() {
             .await
             .is_some()
     );
+}
+
+/// Nobody asks an item that left.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_that_left_is_not_asked_again() {
+    let Some(bus) = testing::bus() else { return };
+    let conn = testing::client(bus).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let known = Known::new(&conn, "test.Gone/Item", "test.Gone", "/Item", ":9.9".into(), &tx);
+    drop(tx);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!known.reader.is_finished(), "it waits to ask again");
+    drop(known);
+    let ended = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+    assert!(matches!(ended, Ok(None)), "the reader is gone");
 }
 
 /// The product was taken in 32 bits: 65536 x 65536 came out as nothing, and drawing it read past
