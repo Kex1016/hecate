@@ -645,8 +645,10 @@ impl Panel for Share {
                 self.arm.press(&physical, repeat);
             }
             Message::Press(key, physical, repeat) => {
-                let may = self.arm.press(&physical, repeat);
-                if may || !matches!(key.as_ref(), Key::Named(Named::Enter)) {
+                let enter = matches!(key.as_ref(), Key::Named(Named::Enter));
+                let may = self.arm.answer(&key, &physical, repeat, enter);
+                // "remember" makes the answer last, so it waits like one
+                if may.yes || !(enter || matches!(key.as_ref(), Key::Character("r"))) {
                     self.key(key);
                 }
             }

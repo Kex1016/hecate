@@ -1,6 +1,7 @@
 //! The portal dialogs' state: every kind read, keyed and answered, without a surface.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use haiiro_iced::iced::keyboard::{
     Key, Modifiers,
@@ -42,6 +43,11 @@ fn ask(p: &mut Portal, id: &str, q: &Value, c: &Ctx) -> Task<Message> {
     p.arm.backdate();
     p.seen = true;
     t
+}
+
+/// Nothing is typed for long enough that a key answers again.
+fn pause(p: &mut Portal) {
+    p.arm.age(Duration::from_millis(1100));
 }
 
 /// Answers the panel gave for `id` since the last look.
@@ -98,7 +104,9 @@ fn open_with_picks_by_key() {
     let _ = press(&mut p, ch("j"), &c);
     let _ = press(&mut p, ch("j"), &c);
     let _ = press(&mut p, ch("k"), &c);
+    pause(&mut p);
     let _ = press(&mut p, ch("a"), &c);
+    pause(&mut p);
     let _ = p.portal_update("/o/1", &json!({"apps": [{"id": "new"}, {"id": "scry"}]}), &c);
     let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
     assert_eq!(
@@ -113,6 +121,7 @@ fn open_with_picks_by_key() {
         &c,
     );
     let _ = press(&mut p, ch("2"), &c);
+    pause(&mut p);
     let _ = press(&mut p, ch("y"), &c);
     assert_eq!(take(&mut p, "/o/2")[0]["choice"], "b");
 }
@@ -160,6 +169,7 @@ fn shortcuts_take_a_pressed_chord() {
     }
     // Del leaves the call unbound; y binds
     let _ = press(&mut p, named(Named::Delete, Modifiers::empty()), &c);
+    pause(&mut p);
     let _ = press(&mut p, ch("y"), &c);
     assert_eq!(
         take(&mut p, "/s/1"),
@@ -209,6 +219,7 @@ fn background_remembers_or_not() {
         &c,
     );
     let _ = press(&mut p, ch("r"), &c);
+    pause(&mut p);
     let _ = press(&mut p, ch("y"), &c);
     assert_eq!(
         take(&mut p, "/b/1"),
@@ -260,6 +271,7 @@ fn wallpaper_places_and_destination() {
         question::wallpaper_answer(w, true),
         json!({"response": 0, "where": "DP-1", "dither": false})
     );
+    pause(&mut p);
     let _ = press(&mut p, ch("n"), &c);
     assert_eq!(take(&mut p, "/w/1"), vec![json!({"response": 1})]);
 
@@ -379,6 +391,7 @@ fn answers_wait_for_the_arm() {
         "the key held since then still answers nothing"
     );
     let _ = p.update(Message::KeyUp(y), &c);
+    pause(&mut p);
     let _ = p.update(y_down(false), &c);
     assert_eq!(
         take(&mut p, "/k/1").len(),
@@ -390,6 +403,7 @@ fn answers_wait_for_the_arm() {
     let _ = p.update(y_down(false), &c);
     assert!(take(&mut p, "/k/1b").is_empty(), "one press answers one question");
     let _ = p.update(Message::KeyUp(y), &c);
+    pause(&mut p);
     let _ = p.update(y_down(false), &c);
     assert_eq!(take(&mut p, "/k/1b").len(), 1);
     let _ = p.update(Message::KeyUp(y), &c);
@@ -422,7 +436,9 @@ fn remote_desktop_gives_less_by_key_and_waits_for_the_arm() {
     let _ = press(&mut p, ch("j"), &c);
     let _ = press(&mut p, named(Named::Space, Modifiers::empty()), &c);
     let _ = press(&mut p, ch("s"), &c);
+    pause(&mut p);
     let _ = press(&mut p, ch("r"), &c);
+    pause(&mut p);
     let _ = press(&mut p, ch("y"), &c);
     assert_eq!(
         take(&mut p, "/rd/1"),
@@ -498,6 +514,7 @@ fn nothing_says_yes_before_the_end_was_shown() {
         for key in [ch("y"), named(Named::Enter, Modifiers::empty())] {
             let _ = press(&mut p, key, &c);
         }
+        pause(&mut p);
         let _ = p.update(Message::Yes, &c);
         assert!(take(&mut p, id).is_empty(), "{id} answered unseen");
         let _ = p.update(Message::Seen(true), &c);
@@ -605,4 +622,105 @@ fn a_new_press_answers_the_next_question_though_the_release_was_lost() {
     p.arm.backdate();
     let _ = p.update(down(), &c);
     assert!(take(&mut p, "/a/3").is_empty(), "a held key never answers");
+}
+
+/// A question can come up in the middle of a sentence. Nothing in the line answers it, its Enter
+/// included, nor makes the answer last.
+#[test]
+fn typing_on_answers_nothing() {
+    let c = ctx();
+    let kinds = [
+        json!({"kind": "access", "app_name": "Zen", "title": "Use the camera?"}),
+        json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]}),
+        json!({"kind": "shortcuts", "app_name": "OBS", "shortcuts": [{"id": "r", "description": "record"}]}),
+        json!({"kind": "background", "app_name": "Fox", "comment": ""}),
+        json!({"kind": "wallpaper", "app_name": "Fox", "path": "/p/a.png"}),
+        json!({"kind": "remote_desktop", "app_name": "RustDesk", "keyboard": true, "pointer": true,
+            "outputs": ["DP-1"], "persist": 2}),
+        json!({"kind": "input_capture", "app_name": "Deskflow", "keyboard": true, "pointer": true}),
+    ];
+    let lasts = |p: &Portal| match &p.shown.as_ref().unwrap().kind {
+        Kind::Chooser(c) => c.always,
+        Kind::Background(b) => b.remember,
+        Kind::Remote(r) => r.remember,
+        _ => false,
+    };
+    for q in &kinds {
+        let mut p = Portal::default();
+        let _ = p.portal_ask("/t/1", q, &c);
+        let _ = p.update(Message::Drawn, &c);
+        let _ = p.update(Message::Seen(true), &c);
+        let before = lasts(&p);
+        for (key, code) in crate::core::arm::line() {
+            p.arm.age(Duration::from_millis(200));
+            let what = format!("{key:?} on {q}");
+            let _ = p.update(Message::Key(key, Modifiers::empty(), false, code, false), &c);
+            let _ = p.update(Message::KeyUp(code), &c);
+            assert!(p.active && !p.busy && p.sent.is_empty(), "{what} answered");
+            assert_eq!(lasts(&p), before, "{what} changed how long it lasts");
+        }
+        let _ = p.update(Message::Yes, &c);
+        assert!(p.active && !p.busy, "a button right after the line, on {q}");
+        // a pause, and the same key is an answer
+        p.arm.age(Duration::from_millis(1100));
+        // the line's Enter listens for a shortcut's keys
+        if matches!(p.shown.as_ref().unwrap().kind, Kind::Shortcuts(_)) {
+            let _ = press(&mut p, named(Named::Escape, Modifiers::empty()), &c);
+        }
+        let _ = press(&mut p, ch("y"), &c);
+        assert!(!p.active || p.busy, "y after a pause, on {q}");
+    }
+}
+
+/// Nobody can know whether somebody was typing before the dialog had the keyboard.
+#[test]
+fn a_key_waits_a_second_from_the_first_frame_and_arrows_dont_count_as_typing() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]});
+    let enter = || named(Named::Enter, Modifiers::empty());
+    let _ = p.portal_ask("/t/2", &q, &c);
+    let _ = p.update(Message::Drawn, &c);
+    let _ = p.update(Message::Seen(true), &c);
+    p.arm.age(Duration::from_millis(700));
+    let _ = press(&mut p, enter(), &c);
+    assert!(p.active, "the end of a line after a short stop");
+    p.arm.age(Duration::from_millis(1100));
+    let _ = press(&mut p, named(Named::ArrowDown, Modifiers::empty()), &c);
+    let _ = press(&mut p, enter(), &c);
+    assert_eq!(take(&mut p, "/t/2")[0]["choice"], "b");
+}
+
+/// "close it" ends a program, so a typed n waits like a yes.
+#[test]
+fn closing_a_program_waits_like_a_yes() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "background", "app_name": "Fox", "comment": ""});
+    let _ = p.portal_ask("/t/3", &q, &c);
+    let _ = p.update(Message::Drawn, &c);
+    let _ = p.update(Message::Seen(true), &c);
+    let _ = press(&mut p, ch("n"), &c);
+    assert!(p.active, "closed by the first key");
+    p.arm.age(Duration::from_millis(1100));
+    let _ = press(&mut p, ch("n"), &c);
+    assert!(!p.active);
+}
+
+/// Up, Up, Enter was meant for a terminal and opens no file.
+#[test]
+fn recalling_a_command_opens_nothing() {
+    let c = ctx();
+    let mut p = Portal::default();
+    let q = json!({"kind": "app_chooser", "apps": [{"id": "a"}, {"id": "b"}]});
+    let _ = p.portal_ask("/t/4", &q, &c);
+    let _ = p.update(Message::Drawn, &c);
+    let _ = p.update(Message::Seen(true), &c);
+    for (wait, key, code) in crate::core::arm::recall() {
+        p.arm.age(wait);
+        let _ = p.update(Message::Key(key, Modifiers::empty(), false, code, false), &c);
+        let _ = p.update(Message::KeyUp(code), &c);
+    }
+    let _ = press(&mut p, named(Named::Enter, Modifiers::empty()), &c);
+    assert!(p.active && p.sent.is_empty());
 }
