@@ -10,12 +10,12 @@
 //! id in `status.json` there. The file formats are the QML ones, byte for byte.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub const ICLOUD_URL: &str = "https://caldav.icloud.com/";
 
@@ -84,6 +84,12 @@ pub fn status_path() -> PathBuf {
 /// The subset this file uses: `[[account]]`, `[[account.calendar]]`, and
 /// `key = "string" | true | false | number | ["strings"]`.
 pub fn parse(text: &str) -> Vec<Account> {
+    read(text).0
+}
+
+/// [`parse`], and whether all of it was understood.
+fn read(text: &str) -> (Vec<Account>, bool) {
+    let mut whole = true;
     let mut accounts: Vec<Account> = Vec::new();
     #[derive(PartialEq)]
     enum At {
@@ -106,10 +112,16 @@ pub fn parse(text: &str) -> Vec<Account> {
                     a.calendars.push(Calendar::default());
                     at = At::Calendar;
                 }
-                None => continue,
+                None => {
+                    whole = false;
+                    continue;
+                }
             }
-        } else if at != At::None {
+        } else if at == At::None {
+            whole = false;
+        } else {
             let Some((k, v)) = line.split_once('=') else {
+                whole = false;
                 continue;
             };
             let (k, v) = (k.trim(), v.trim());
@@ -118,10 +130,13 @@ pub fn parse(text: &str) -> Vec<Account> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             {
+                whole = false;
                 continue;
             }
             let Ok(v) = serde_json::from_str::<Value>(v) else {
-                tracing::warn!("calendars: cannot read {line:?}");
+                // not the line: it may hold an address with a key in it
+                tracing::warn!("calendars: cannot read {k}");
+                whole = false;
                 continue;
             };
             let Some(a) = accounts.last_mut() else { continue };
@@ -135,7 +150,7 @@ pub fn parse(text: &str) -> Vec<Account> {
                     "url" => a.url = s(),
                     "home" => a.home = s(),
                     "refresh" => a.refresh = v.as_i64().unwrap_or(0),
-                    _ => {}
+                    _ => whole = false,
                 }
             } else if let Some(c) = a.calendars.last_mut() {
                 match k {
@@ -150,12 +165,14 @@ pub fn parse(text: &str) -> Vec<Account> {
                             .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
                             .unwrap_or_default()
                     }
-                    _ => {}
+                    _ => whole = false,
                 }
             }
         }
     }
+    let all = accounts.len();
     accounts.retain(|a| !a.id.is_empty() && !a.kind.is_empty());
+    whole &= accounts.len() == all;
     for a in &mut accounts {
         for c in &mut a.calendars {
             if c.components.is_empty() {
@@ -163,7 +180,7 @@ pub fn parse(text: &str) -> Vec<Account> {
             }
         }
     }
-    accounts
+    (accounts, whole)
 }
 
 fn j(v: &str) -> String {
@@ -211,18 +228,41 @@ pub fn to_toml(accounts: &[Account]) -> String {
 }
 
 pub fn load() -> Vec<Account> {
-    std::fs::read_to_string(toml_path())
+    load_from(&toml_path())
+}
+
+fn load_from(path: &Path) -> Vec<Account> {
+    std::fs::read_to_string(path)
         .map(|t| parse(&t))
         .unwrap_or_default()
 }
 
-pub fn save(accounts: &[Account]) {
-    let path = toml_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&path, to_toml(accounts)) {
-        tracing::warn!("calendars: {}: {e}", path.display());
+/// Writes the accounts, or says why not.
+pub fn save(accounts: &[Account]) -> Result<(), String> {
+    save_to(&toml_path(), accounts)
+}
+
+fn save_to(path: &Path, accounts: &[Account]) -> Result<(), String> {
+    writable(path)?;
+    crate::config::replace(path, to_toml(accounts).as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Whether the accounts can be written without losing any: a file that was not understood whole
+/// holds more than the page shows.
+pub fn can_save() -> Result<(), String> {
+    writable(&toml_path())
+}
+
+fn writable(path: &Path) -> Result<(), String> {
+    let say = |why: &str| Err(format!("{}: {why}", path.display()));
+    match std::fs::read(path).map(String::from_utf8) {
+        Ok(Ok(text)) if read(&text).1 => match std::fs::metadata(path) {
+            Ok(m) if m.permissions().readonly() => say("the file is read-only"),
+            _ => Ok(()),
+        },
+        Ok(_) => say("the file has lines this page doesn't understand"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => say(&e.to_string()),
     }
 }
 
@@ -636,12 +676,10 @@ pub fn parse_calendars(xml: &str, base: &str) -> Vec<Calendar> {
         } else {
             display
         };
-        let color: String = inner(&ok, "calendar-color")
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .take(7)
-            .collect();
+        let color = match inner(&ok, "calendar-color").unwrap_or("").trim() {
+            c if matches!(c.len(), 7 | 9) && is_colour(c) => c[..7].to_owned(),
+            _ => String::new(),
+        };
         out.push(Calendar {
             href: url,
             name,
@@ -654,23 +692,16 @@ pub fn parse_calendars(xml: &str, base: &str) -> Vec<Calendar> {
     out
 }
 
+/// `#` and hex digits.
+fn is_colour(c: &str) -> bool {
+    c.strip_prefix('#')
+        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    percent_encoding::percent_decode_str(s)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 /// `href` against the URL it was found at.
@@ -753,6 +784,8 @@ async fn propfind(url: &str, depth: u8, body: &str, user: &str, password: &str) 
         ("user", Some(creds.as_str())),
         ("location", None),
         ("silent", None),
+        // an address is one address, whatever braces are in it
+        ("globoff", None),
         ("max-time", Some("20")),
         ("write-out", Some("\n%{http_code} %{url_effective}")),
     ]);
@@ -767,6 +800,8 @@ pub async fn fetch(url: &str) -> (u32, String) {
         ("url", Some(url)),
         ("location", None),
         ("silent", None),
+        // an address is one address, whatever braces are in it
+        ("globoff", None),
         ("max-time", Some("20")),
         ("write-out", Some("\n%{http_code} %{url_effective}")),
     ]);
@@ -840,6 +875,11 @@ pub async fn clear_secret(id: &str) {
     .await;
 }
 
+/// The most a server may answer with. A large calendar is a few megabytes.
+const MOST: u64 = 32 * 1024 * 1024;
+/// curl gives up after 20 s by itself.
+const CURL_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Through `sh`, so a missing binary still ends the job (exit 127). The input goes to stdin.
 async fn run(command: &[&str], input: &str) -> (i32, String) {
     let argv: Vec<String> = [
@@ -853,22 +893,41 @@ async fn run(command: &[&str], input: &str) -> (i32, String) {
     .chain(command.iter().map(|s| (*s).to_owned()))
     .collect();
     let input = input.to_owned();
+    let limited = command.first() == Some(&"curl");
     let fut = async move {
         let mut child = tokio::process::Command::new(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .kill_on_drop(true)
             .spawn()
             .ok()?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input.as_bytes()).await;
         }
-        let out = child.wait_with_output().await.ok()?;
+        let mut out = Vec::new();
+        let mut stdout = child.stdout.take()?.take(MOST + 1);
+        stdout.read_to_end(&mut out).await.ok()?;
+        if out.len() as u64 > MOST {
+            tracing::warn!("calendars: an answer of more than {MOST} bytes is not read");
+            return None;
+        }
+        // nothing reads it from here on
+        drop(stdout);
+        let status = child.wait().await.ok()?;
         Some((
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
+            status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out).into_owned(),
         ))
+    };
+    // the keyring may wait for somebody to type its password, a server may not
+    let fut = async move {
+        if limited {
+            tokio::time::timeout(CURL_FOR, fut).await.ok().flatten()
+        } else {
+            fut.await
+        }
     };
     crate::services::hub::runtime()
         .spawn(fut)
@@ -919,10 +978,9 @@ pub async fn add_caldav(
 pub async fn add_ics(name: String, url: String) -> Result<Account, String> {
     let id = new_id("ics");
     let lower = url.trim().to_owned();
-    let u = if lower.len() >= 9 && lower[..9].eq_ignore_ascii_case("webcal://") {
-        format!("https://{}", &lower[9..])
-    } else {
-        lower
+    let u = match lower.split_at_checked(9) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("webcal://") => format!("https://{rest}"),
+        _ => lower,
     };
     let (code, body) = fetch(&u).await;
     if !(200..300).contains(&code) || !body.contains("BEGIN:VCALENDAR") {
@@ -987,10 +1045,9 @@ pub async fn recheck(account: Account) -> Result<Option<Account>, String> {
 /// The haiiro ink nearest a calendar's own colour, for its ■.
 pub fn calendar_ink(hex: &str) -> haiiro_iced::Ink {
     use haiiro_iced::Ink;
-    let b = hex.as_bytes();
-    if b.len() < 7 || b[0] != b'#' || !hex[1..7].chars().all(|c| c.is_ascii_hexdigit()) {
+    let Some(hex) = hex.get(..7).filter(|c| is_colour(c)) else {
         return Ink::Foam;
-    }
+    };
     let want: Vec<f64> = (0..3)
         .map(|i| f64::from(u8::from_str_radix(&hex[1 + 2 * i..3 + 2 * i], 16).unwrap_or(0)))
         .collect();
@@ -1012,7 +1069,7 @@ pub fn calendar_ink(hex: &str) -> haiiro_iced::Ink {
 
 /// When a sync happened: `hh:mm` today, else `d MMM`, lowercase.
 pub fn when(iso_time: &str) -> String {
-    if iso_time.len() < 16 {
+    if iso_time.len() < 16 || !iso_time.is_ascii() {
         return String::new();
     }
     let today = now_iso();
@@ -1027,3 +1084,7 @@ pub fn when(iso_time: &str) -> String {
     let d: u32 = iso_time[8..10].parse().unwrap_or(1);
     format!("{d} {}", months[m.clamp(1, 12) - 1])
 }
+
+#[cfg(test)]
+#[path = "calendars/tests.rs"]
+mod tests;
