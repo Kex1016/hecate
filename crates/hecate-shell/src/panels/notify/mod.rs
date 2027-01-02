@@ -61,6 +61,8 @@ const REPLY_FIELD: &str = "notify-reply";
 const REPLY_MAX: usize = 2000;
 /// A capture shorter than this is a screenshot, not somebody watching.
 const LASTS: Duration = Duration::from_secs(1);
+/// How long a pad's A does nothing after its focus moved to another card by itself.
+const SETTLE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -133,6 +135,8 @@ pub struct Notify {
     pub list_open: bool,
     list_mapped: bool,
     pub pad: kit::Pad,
+    /// When the pad's focus last moved by itself.
+    moved: Option<Instant>,
 }
 
 /// A request that needs an answer: the `permission` category, or Claude asking whether it may
@@ -462,6 +466,38 @@ impl Notify {
         let first = pad::listed(self).first().map(|n| pad::card_id(n.id));
         self.pad.set_focus(first);
         t
+    }
+
+    /// The new state. A card that goes hands the pad's focus to the one that takes its place.
+    fn take(&mut self, s: Arc<notifications::State>, now: Instant) {
+        let before: Vec<u32> = pad::listed(self).iter().map(|n| n.id).collect();
+        self.notes = s;
+        let Some(at) = before
+            .iter()
+            .position(|id| self.pad.is_focused(&pad::card_id(*id)))
+        else {
+            return;
+        };
+        let stays = |id: &&u32| self.notes.list.iter().any(|n| n.id == **id);
+        if stays(&&before[at]) {
+            return;
+        }
+        let next = before[at..]
+            .iter()
+            .find(stays)
+            .or_else(|| before[..at].iter().rev().find(stays));
+        if let Some(id) = next {
+            self.pad.set_focus(Some(pad::card_id(*id)));
+            self.moved = Some(now);
+        }
+    }
+
+    /// `cmds` without an A meant for the card that just went.
+    fn meant(&self, mut cmds: Vec<kit::Cmd>, now: Instant) -> Vec<kit::Cmd> {
+        if self.moved.is_some_and(|t| now.duration_since(t) < SETTLE) {
+            cmds.retain(|c| *c != kit::Cmd::A);
+        }
+        cmds
     }
 
     /// The pad's commands: Y clears the list, B closes it.
@@ -804,7 +840,7 @@ impl Panel for Notify {
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         match message {
             Message::Notes(s) => {
-                self.notes = s;
+                self.take(s, Instant::now());
                 self.now_ms = now_ms();
                 let t = Task::batch([self.look(ctx), self.sync(ctx)]);
                 if self.list_open {
@@ -909,8 +945,9 @@ impl Panel for Notify {
                 if !self.list_open {
                     return Task::none();
                 }
-                let cmds = self.pad.input(input, Instant::now());
-                return self.pad_cmds(cmds);
+                let now = Instant::now();
+                let cmds = self.pad.input(input, now);
+                return self.pad_cmds(self.meant(cmds, now));
             }
             Message::PadTick(now) => {
                 let cmds = self.pad.tick(now);

@@ -231,3 +231,41 @@ async fn a_very_thin_picture_is_cut_before_it_is_scaled() {
     ::image::GrayImage::new(1, 10_000_000).save(&p).unwrap();
     assert!(load_art(p.to_string_lossy().into_owned()).await.is_some());
 }
+
+#[test]
+fn a_card_that_goes_hands_the_pads_focus_to_its_neighbour() {
+    let ctx = Ctx::new(Default::default());
+    let mut ask = note(1, 1);
+    ask.category = "permission".into();
+    let all = vec![ask.clone(), note(2, 30), note(3, 20), note(4, 10)];
+    let mut n = Notify {
+        notes: notes(all),
+        list_open: true,
+        ..Default::default()
+    };
+    // listed 1, 2, 3, 4
+    n.pad.set_focus(Some(pad::card_id(3)));
+    let _ = n.update(
+        Message::Notes(notes(vec![ask.clone(), note(2, 30), note(4, 10)])),
+        &ctx,
+    );
+    assert!(n.pad.is_focused(&pad::card_id(4)), "{:?}", n.pad.focused());
+    // the last one goes: the one over it, not the question on top
+    let _ = n.update(Message::Notes(notes(vec![ask, note(2, 30)])), &ctx);
+    assert!(n.pad.is_focused(&pad::card_id(2)), "{:?}", n.pad.focused());
+}
+
+#[test]
+fn an_a_right_after_the_focus_moved_by_itself_does_nothing() {
+    let mut n = Notify {
+        notes: notes(vec![note(1, 2), note(2, 1)]),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let press = || vec![kit::Cmd::A, kit::Cmd::X];
+    assert_eq!(n.meant(press(), now), press());
+    n.pad.set_focus(Some(pad::card_id(1)));
+    n.take(notes(vec![note(2, 1)]), now);
+    assert_eq!(n.meant(press(), now), [kit::Cmd::X]);
+    assert_eq!(n.meant(press(), now + Duration::from_millis(600)), press());
+}
