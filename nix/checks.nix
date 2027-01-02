@@ -12,6 +12,7 @@
   jq,
   dbus,
   imagemagick,
+  gitMinimal,
 }:
 {
   clippy = craneLib.cargoClippy (
@@ -30,10 +31,11 @@
     // {
       src = common.lintSrc;
       # The D-Bus services' tests start a private bus, and the wallpaper tests run `magick`;
-      # without them they return early.
+      # without them they return early. The Repos widget's tests run git, and fail without it.
       nativeBuildInputs = common.workspaceArgs.nativeBuildInputs ++ [
         dbus
         imagemagick
+        gitMinimal
       ];
       cargoArtifacts = common.workspaceArtifacts;
       # Software EGL for the headless render tests.
