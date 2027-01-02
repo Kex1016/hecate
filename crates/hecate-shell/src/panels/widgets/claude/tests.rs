@@ -189,3 +189,63 @@ fn only_what_arrived_while_locked_and_was_not_cleared_is_missed() {
     assert_eq!(s.missed(&list).iter().map(|n| n.id).collect::<Vec<_>>(), [3]);
     assert_eq!(digest_input(&s.missed(&list)), "1|app|s|a body");
 }
+
+fn waits(id: &str) -> Arc<bridge::State> {
+    Arc::new(bridge::State {
+        available: true,
+        sessions: vec![bridge::Session {
+            id: "s".into(),
+            state: "waiting".into(),
+            ..Default::default()
+        }],
+        requests: vec![bridge::Request {
+            id: id.into(),
+            session_id: "s".into(),
+            detail: "rm -rf x".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+}
+
+/// A request that comes up under the pointer, or takes the place of another one.
+#[test]
+fn the_desk_answers_only_a_request_that_was_up_for_a_moment() {
+    let mut s = State::default();
+    let allow = |id: &str| Msg::Answer("s".into(), id.into(), true);
+    let _ = s.update(Msg::Bridge(waits("one")), true, 0);
+    let _ = s.update(allow("one"), true, 0);
+    let _ = s.update(Msg::RequestDrawn(s.request_wait.asked), true, 0);
+    let _ = s.update(allow("one"), true, 0);
+    assert!(s.answered.is_empty(), "{:?}", s.answered);
+    s.request_wait.arm.backdate();
+    let _ = s.update(Msg::Bridge(waits("one")), true, 0);
+    let _ = s.update(allow("one"), true, 0);
+    assert_eq!(s.answered.len(), 1, "nothing changed, so the wait is over");
+    let _ = s.update(Msg::Bridge(waits("two")), true, 0);
+    let _ = s.update(allow("two"), true, 0);
+    assert_eq!(s.answered.len(), 1, "another question waits again");
+}
+
+/// Two were asked about; a third comes in before the answer, and the first goes.
+#[test]
+fn the_digest_picks_by_notification_not_by_place() {
+    let mut s = State::default();
+    s.digest.start();
+    s.digest_ids = vec![7, 9];
+    let _ = s.update(Msg::Ran(Which::Digest, Ok("2: a person asks".into())), true, 0);
+    assert_eq!(s.picks, [(9, "a person asks".into())]);
+}
+
+#[test]
+fn a_proposal_waits_for_its_reader_and_shows_all_of_itself() {
+    let flat = flatten(&json!({"bar": {"city": "x"}}));
+    assert!(parse_proposal("bar.city = \"a\\u202eb\"", &flat).is_err());
+    let mut s = State {
+        flat,
+        ..State::default()
+    };
+    let _ = s.update(Msg::Ran(Which::Settings, Ok("bar.city = \"y\"".into())), true, 0);
+    let _ = s.update(Msg::Apply, true, 0);
+    assert!(s.proposal.is_some(), "nobody has read it yet");
+}

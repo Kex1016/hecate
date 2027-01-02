@@ -82,34 +82,52 @@ pub fn clip(command: &str, max: usize) -> (String, usize) {
     }
 }
 
-/// A command cut into lines of at most `cells` characters: at the last space when there is
-/// one, anywhere when a word is longer than the line (a code block does not wrap by itself).
+/// A command cut into lines of at most `cells` cells: at the last space when there is one,
+/// anywhere when a word is longer than the line (a code block does not wrap by itself).
 pub fn wrap_lines(text: &str, cells: usize) -> Vec<String> {
-    let cells = cells.max(1);
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let mut rest: Vec<char> = line.chars().collect();
-        if rest.is_empty() {
-            out.push(String::new());
-        }
-        while !rest.is_empty() {
-            if rest.len() <= cells {
-                out.push(rest.iter().collect());
-                break;
-            }
-            let at = rest[..=cells]
-                .iter()
-                .rposition(|c| *c == ' ')
-                .filter(|i| *i > 0)
-                .unwrap_or(cells);
-            out.push(rest[..at].iter().collect());
-            rest.drain(..at);
-            while rest.first() == Some(&' ') {
-                rest.remove(0);
-            }
-        }
+    haiiro_iced::text::wrapped(text, cells.max(1), 0, usize::MAX)
+}
+
+/// The most lines shown of a command that asks for an answer.
+const MAX_LINES: usize = 10;
+
+/// What a place shows of a command: whole lines only, up to about `max` characters and never
+/// more than [`MAX_LINES`], and how many lines are not shown. Whoever draws it has to say so.
+pub fn shown(command: &str, max: usize, cells: usize) -> (Vec<String>, usize) {
+    shown_lines(command.trim(), max, MAX_LINES, cells)
+}
+
+pub fn shown_lines(text: &str, max: usize, max_lines: usize, cells: usize) -> (Vec<String>, usize) {
+    let mut lines = wrap_lines(text, cells);
+    let mut room = max;
+    let fit = lines
+        .iter()
+        .take(max_lines)
+        .take_while(|l| {
+            let any = room > 0;
+            room = room.saturating_sub(l.chars().count());
+            any
+        })
+        .count();
+    let more = lines.len() - fit;
+    lines.truncate(fit);
+    (lines, more)
+}
+
+/// `+3 more lines`.
+pub fn more_lines(n: usize) -> String {
+    format!("+{n} more line{}", if n == 1 { "" } else { "s" })
+}
+
+/// The button that allows and stops asking, by where its rule is written down.
+pub fn always_words(place: &str) -> &'static str {
+    match place {
+        "session" => "always this session",
+        "localSettings" => "always in this repo",
+        "projectSettings" => "always, for everyone",
+        "userSettings" => "always, everywhere",
+        _ => "always",
     }
-    out
 }
 
 /// The request a session waits on (the oldest one).
@@ -197,6 +215,36 @@ mod tests {
                 .iter()
                 .all(|l| l.chars().count() <= 30)
         );
+    }
+
+    /// Eleven short lines are few characters, and a wide glyph takes two cells.
+    #[test]
+    fn what_is_left_out_of_a_command_is_counted() {
+        let ten = ["echo"; 10].join("\n");
+        assert_eq!(shown(&ten, 600, 76).1, 0);
+        let (lines, more) = shown(&format!("{ten}\nrm -rf x"), 600, 76);
+        assert_eq!((lines.len(), more), (10, 1));
+        let (lines, more) = shown(&"x".repeat(400), 240, 50);
+        assert_eq!((lines.len(), more), (5, 3));
+        let (lines, _) = shown(&"漢".repeat(60), 600, 50);
+        assert!(
+            lines.iter().all(|l| haiiro_iced::text::cells(l) <= 50),
+            "{lines:?}"
+        );
+        assert_eq!(shown("", 600, 76), (vec![], 0));
+        assert_eq!(
+            (more_lines(1), more_lines(2)),
+            ("+1 more line".into(), "+2 more lines".into())
+        );
+    }
+
+    /// A rule for every project must not read as one for this repository.
+    #[test]
+    fn the_always_button_says_where() {
+        assert_eq!(always_words("localSettings"), "always in this repo");
+        for other in ["session", "projectSettings", "userSettings", ""] {
+            assert!(!always_words(other).contains("this repo"), "{other}");
+        }
     }
 
     #[test]

@@ -515,7 +515,7 @@ impl Launcher {
                 }
             }
             Act::Run(t) if t.starts_with("sudo ") => apps::in_terminal(terminal, t),
-            Act::Run(t) | Act::Sh(t) => apps::sh(t),
+            Act::Run(t) | Act::Sh(t) => apps::user_sh(t),
             Act::Terminal(t) => apps::in_terminal(terminal, t),
             Act::Copy(t) => common::copy_text(t),
             Act::Clip(entry) => {

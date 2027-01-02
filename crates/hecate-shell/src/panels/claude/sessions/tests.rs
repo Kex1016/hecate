@@ -18,6 +18,8 @@ fn entry(kind: Kind) -> Entry {
         summary: String::new(),
         error: String::new(),
         can_always: false,
+        always_label: String::new(),
+        always_where: String::new(),
         expire_at: 0,
     }
 }
@@ -167,9 +169,8 @@ fn a_held_letter_answers_one_request_only() {
         ..Default::default()
     };
     let show = |p: &mut ClaudeSessions, id: &str| {
-        p.bridge = asks(id);
-        let _ = p.refresh_arm();
-        let _ = p.update(Message::Armed(p.arm_generation), &ctx);
+        let _ = p.on_bridge(asks(id), &ctx);
+        p.arm.backdate();
     };
     show(&mut p, "one");
     let _ = p.update(down(), &ctx);
@@ -180,4 +181,124 @@ fn a_held_letter_answers_one_request_only() {
     let _ = p.update(Message::KeyUp(key), &ctx);
     let _ = p.update(down(), &ctx);
     assert_eq!(allowed(&p), ["one", "two"]);
+}
+
+fn asked(id: &str) -> std::sync::Arc<Bridge> {
+    std::sync::Arc::new(Bridge {
+        available: true,
+        sessions: vec![Session {
+            id: "s1".into(),
+            state: "waiting".into(),
+            ..Default::default()
+        }],
+        requests: vec![Request {
+            id: id.into(),
+            ..request(1)
+        }],
+        ..Default::default()
+    })
+}
+
+fn letter(c: &str, code: haiiro_iced::iced::keyboard::key::Code) -> Message {
+    Message::Key(
+        Key::Character(c.into()),
+        Modifiers::empty(),
+        false,
+        Physical::Code(code),
+        false,
+    )
+}
+
+/// The request came in long before the panel: whoever is typing as it opens answers nothing.
+#[test]
+fn opening_the_panel_starts_the_wait_again() {
+    use haiiro_iced::iced::keyboard::key::Code;
+    let ctx = still();
+    let mut p = ClaudeSessions::default();
+    let _ = p.on_bridge(asked("one"), &ctx);
+    p.arm.backdate();
+    let _ = p.set_open(true);
+    assert!(!p.arm.ready(), "not drawn yet");
+    let _ = p.update(letter("a", Code::KeyA), &ctx);
+    assert!(p.sent.is_empty(), "{:?}", p.sent);
+    // typing starts the wait over, and the drawing of the question before doesn't count
+    let before = p.asked;
+    let _ = p.update(Message::Drawn(before), &ctx);
+    let _ = p.update(letter("x", Code::KeyX), &ctx);
+    assert_ne!(p.asked, before);
+    let _ = p.update(Message::Drawn(before), &ctx);
+    p.arm.backdate();
+    let _ = p.update(Message::KeyUp(Physical::Code(Code::KeyA)), &ctx);
+    let _ = p.update(letter("a", Code::KeyA), &ctx);
+    assert_eq!(p.sent.len(), 1, "read, and pressed anew");
+}
+
+fn allow(id: &str, place: Place) -> Message {
+    Message::Answer("s1".into(), id.into(), Decision::Allow, place)
+}
+
+/// A button that came up under the pointer, in the panel or as a toast.
+#[test]
+fn a_click_waits_as_the_keys_do() {
+    let ctx = still();
+    let mut p = ClaudeSessions::default();
+    let _ = p.update(Message::Bridge(asked("one")), &ctx);
+    let _ = p.set_open(true);
+    for place in [Place::Panel, Place::Toast] {
+        let _ = p.update(allow("one", place), &ctx);
+    }
+    assert!(p.sent.is_empty(), "{:?}", p.sent);
+    p.arm.backdate();
+    let _ = p.update(allow("one", Place::Toast), &ctx);
+    assert!(p.sent.is_empty(), "the toast has its own wait");
+    let _ = p.update(allow("one", Place::Panel), &ctx);
+    assert_eq!(p.sent.len(), 1);
+    p.waits[0].arm.backdate();
+    let _ = p.update(allow("one", Place::Toast), &ctx);
+    assert_eq!(p.sent.len(), 2);
+}
+
+/// Answering the first toast moves the next one up, under the pointer.
+#[test]
+fn a_toast_that_moves_waits_again_and_one_that_stays_does_not() {
+    let ctx = still();
+    let with = |ids: &[usize]| {
+        std::sync::Arc::new(Bridge {
+            available: true,
+            requests: ids.iter().map(|i| request(*i)).collect(),
+            ..Default::default()
+        })
+    };
+    let mut p = ClaudeSessions::default();
+    let _ = p.update(Message::Bridge(with(&[1])), &ctx);
+    p.waits[0].arm.backdate();
+    let _ = p.update(Message::Bridge(with(&[1, 2])), &ctx);
+    assert!(p.waits[0].arm.may_click(), "the new one goes under it");
+    assert!(!p.waits[1].arm.may_click());
+    p.waits[1].arm.backdate();
+    let _ = p.update(Message::Bridge(with(&[2])), &ctx);
+    let _ = p.update(Message::ToastClosed("p:r1".into()), &ctx);
+    assert_eq!(p.waits.len(), 1);
+    assert!(!p.waits[0].arm.may_click(), "it moved up");
+}
+
+/// The rule is drawn whole, so the toast makes room for it.
+#[test]
+fn a_toast_grows_with_the_rule_it_offers() {
+    let mut e = entry(Kind::Permission);
+    e.can_always = true;
+    e.always_label = "Bash(ls:*)".into();
+    let one = toast_height(&e);
+    e.always_label = "Bash(nix build:*), Bash(cargo test:*), Bash(git push --force:*)".into();
+    assert!(toast_height(&e) > one);
+}
+
+/// Eleven short lines fit in the characters, not in the block.
+#[test]
+fn a_command_of_many_lines_has_room_for_the_line_that_says_so() {
+    let mut e = entry(Kind::Permission);
+    e.command = ["echo"; 10].join("\n");
+    let whole = toast_height(&e);
+    e.command.push_str("\nrm -rf x");
+    assert!(toast_height(&e) > whole);
 }

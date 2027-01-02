@@ -835,13 +835,13 @@ impl Panel for Quick {
                     cmd.clone()
                 };
                 let t = self.set_open(false, ctx);
-                crate::panels::launcher::apps::sh(&cmd);
+                crate::panels::launcher::apps::user_sh(&cmd);
                 return t;
             }
             Message::MixerSettings => {
                 let cmd = mixer(&ctx.config.apps.volume_mixer);
                 let t = self.set_open(false, ctx);
-                crate::panels::launcher::apps::sh(&cmd);
+                crate::panels::launcher::apps::user_sh(&cmd);
                 return t;
             }
             Message::WifiTap(ssid) => {

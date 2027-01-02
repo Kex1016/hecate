@@ -133,3 +133,68 @@ fn the_first_thing_typed_after_an_answer_replaces_the_old_question() {
     ask.input("ab".into());
     assert_eq!(ask.prompt, "ab");
 }
+
+/// Ctrl+Enter runs the command; the question field must not ask again on the way.
+#[test]
+fn only_a_plain_enter_asks() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    use haiiro_iced::testing::Ui;
+    let mut p = ClaudeAsk {
+        open: true,
+        prompt: "why".into(),
+        ..Default::default()
+    };
+    p.state = std::sync::Arc::new(ask::State {
+        available: true,
+        ..Default::default()
+    });
+    let mut ui = Ui::new(p.window(800.));
+    ui.focus(FIELD);
+    let enter = |modifiers| {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Enter),
+            modified_key: Key::Named(Named::Enter),
+            physical_key: Physical::Code(Code::Enter),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    };
+    // both reach the panel untaken; the panel tells them apart
+    for mods in [Modifiers::CTRL, Modifiers::empty()] {
+        let said = ui.send(&[enter(mods)]);
+        assert!(said.is_empty(), "the field keeps out of it: {said:?}");
+        let m = keys(enter(mods), event::Status::Ignored, iced::window::Id::unique());
+        assert!(
+            matches!(m, Some(Message::Key(_, m, false, ..)) if m == mods),
+            "{m:?}"
+        );
+    }
+}
+
+/// A plain Enter asks once however long it is held, and ctrl+Enter asks nothing.
+#[test]
+fn enter_asks_once() {
+    use haiiro_iced::iced::keyboard::key::{Code, Physical};
+    let mut c = crate::config::Config::default();
+    c.claude.enable = true;
+    let ctx = Ctx::new(std::sync::Arc::new(c));
+    let mut p = ClaudeAsk {
+        open: true,
+        ..Default::default()
+    };
+    let key = Physical::Code(Code::Enter);
+    let press = |p: &mut ClaudeAsk, mods| {
+        let _ = p.update(
+            Message::Key(Key::Named(Named::Enter), mods, false, key, false),
+            &ctx,
+        );
+        let fresh = p.held.press(&key, false);
+        assert!(!fresh, "known to be down");
+    };
+    press(&mut p, Modifiers::CTRL);
+    press(&mut p, Modifiers::empty());
+    let _ = p.update(Message::KeyUp(key), &ctx);
+    assert!(p.held.press(&key, false), "let go, it counts again");
+}
