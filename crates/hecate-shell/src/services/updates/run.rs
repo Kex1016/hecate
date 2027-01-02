@@ -47,18 +47,31 @@ pub async fn run(program: &str, args: &[&str], input: &str, limit: Duration) -> 
         .kill_on_drop(true)
         .spawn()
         .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.as_bytes()).await;
-    }
-    let out = tokio::time::timeout(limit, child.wait_with_output())
-        .await
-        .ok()?
-        .ok()?;
-    Some(Output {
-        ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    })
+    let stdin = child.stdin.take();
+    let (out, err) = (child.stdout.take()?, child.stderr.take()?);
+    let all = async {
+        let told = async {
+            if let Some(mut stdin) = stdin {
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+        };
+        let (_, stdout, stderr) = futures::join!(told, whole(out), whole(err));
+        Some(Output {
+            ok: child.wait().await.ok()?.success(),
+            stdout,
+            stderr,
+        })
+    };
+    tokio::time::timeout(limit, all).await.ok()?
+}
+
+/// The most that is read of one answer: an install with many apps lists hundreds of kilobytes.
+const MOST_OUTPUT: u64 = 16 * 1024 * 1024;
+
+async fn whole(from: impl AsyncRead + Unpin) -> String {
+    let mut text = Vec::new();
+    let _ = from.take(MOST_OUTPUT).read_to_end(&mut text).await;
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 #[derive(Debug, Clone)]
@@ -163,5 +176,9 @@ mod tests {
         assert!(run("sleep", &["5"], "", soon).await.is_none());
         let echoed = run("cat", &[], "n\n", Duration::from_secs(5)).await.unwrap();
         assert!(echoed.ok && echoed.stdout == "n\n");
+        // more than a pipe holds, to a program that reads none of it
+        let long = "n".repeat(1024 * 1024);
+        let asked = tokio::time::timeout(Duration::from_secs(10), run("sleep", &["60"], &long, soon)).await;
+        assert!(asked.expect("the limit counts from the start").is_none());
     }
 }

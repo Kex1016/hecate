@@ -825,21 +825,16 @@ fn unlock_keyring(password: secret::Secret) {
     });
 }
 
+/// A reader may have to wake up first.
+const FPRINTD_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// fprintd knows a finger of `user` (`fprintd-list`, as `LockContext` asks).
 async fn fingers_enrolled(user: String) -> bool {
-    let out = crate::services::hub::runtime()
-        .spawn(async move {
-            tokio::process::Command::new("fprintd-list")
-                .arg(user)
-                .stderr(std::process::Stdio::null())
-                .output()
-                .await
-        })
-        .await;
-    match out {
-        Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).contains("Fingerprints for user"),
-        _ => false,
-    }
+    let mut list = tokio::process::Command::new("fprintd-list");
+    list.arg(user);
+    crate::panels::quick::support::read(list, FPRINTD_LIMIT)
+        .await
+        .is_some_and(|(_, said)| said.contains("Fingerprints for user"))
 }
 
 impl Panel for Lock {
