@@ -232,8 +232,8 @@ pub struct Hecate {
     /// Remote control sessions (RemoteDesktop, InputCapture) and their EIS connections.
     pub remote: crate::eis::Remote,
     pub suppressed_keys: Vec<u32>,
-    /// Transparent hold-style binds whose key is down: key code and release action.
-    pub transparent_holds: Vec<(u32, crate::config::action::Action)>,
+    /// Hold-style binds whose key is down: key code and release action.
+    pub bind_holds: Vec<(u32, crate::config::action::Action)>,
     /// A key the client didn't get changed the modifiers: the next forwarded key carries them.
     pub mods_changed_pending: bool,
     /// Buttons whose press triggered a mouse bind.
@@ -707,7 +707,7 @@ impl Hecate {
             last_warp: None,
             remote: Default::default(),
             suppressed_keys: Vec::new(),
-            transparent_holds: Vec::new(),
+            bind_holds: Vec::new(),
             mods_changed_pending: false,
             suppressed_buttons: Vec::new(),
             private_keys: Vec::new(),

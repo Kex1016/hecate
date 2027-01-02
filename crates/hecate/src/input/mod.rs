@@ -548,12 +548,6 @@ impl State {
                 }
                 // Release of a key whose press fired a bind.
                 if was_suppressed {
-                    let release = binds
-                        .iter()
-                        .find(|b| b.combo.trigger == Trigger::Keysym(sym) && b.value.on_release.is_some());
-                    if let Some(b) = release {
-                        return FilterResult::Intercept(KeyResult::Bind(b.value.clone(), false));
-                    }
                     return FilterResult::Intercept(KeyResult::Swallow);
                 }
                 return FilterResult::Forward;
@@ -713,6 +707,12 @@ impl State {
             Some(KeyResult::Bind(value, is_press)) => {
                 if is_press {
                     self.hecate.suppressed_keys.push(raw_code);
+                    // Remember the release action here: other binds on the same key have theirs,
+                    // and a transparent bind's release goes to the client.
+                    self.hecate.bind_holds.retain(|(k, _)| *k != raw_code);
+                    if let Some(a) = value.on_release.clone() {
+                        self.hecate.bind_holds.push((raw_code, a));
+                    }
                     if !value.flags.transparent {
                         self.hecate.pending_mod_tap = None;
                     }
@@ -729,12 +729,6 @@ impl State {
                         self.note_press(kb.current_focus().as_ref(), serial);
                         kb.input_forward(self, keycode, state, serial, time, mods_changed);
                         self.hecate.suppressed_keys.retain(|k| *k != raw_code);
-                        // Its release goes to the client too, so remember the release action
-                        // here: the suppressed-key path above never sees it.
-                        if let Some(a) = value.on_release.clone() {
-                            self.hecate.transparent_holds.retain(|(k, _)| *k != raw_code);
-                            self.hecate.transparent_holds.push((raw_code, a));
-                        }
                     }
                 } else {
                     self.hecate.suppressed_keys.retain(|k| *k != raw_code);
@@ -808,15 +802,9 @@ impl State {
             None => {}
         }
 
-        // Release of a transparent hold-style bind's key (forwarded to the client as well).
-        if !pressed
-            && let Some(pos) = self
-                .hecate
-                .transparent_holds
-                .iter()
-                .position(|(k, _)| *k == raw_code)
-        {
-            let (_, action) = self.hecate.transparent_holds.remove(pos);
+        // Release of a hold-style bind's key.
+        if !pressed && let Some(pos) = self.hecate.bind_holds.iter().position(|(k, _)| *k == raw_code) {
+            let (_, action) = self.hecate.bind_holds.remove(pos);
             self.do_action(action, None);
         }
 
