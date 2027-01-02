@@ -1592,3 +1592,46 @@ fn archive_names_and_mime_types() {
     assert!(is_archive_mime("application/vnd.debian.binary-package"));
     assert_eq!(stem(OsStr::new("backup.tar.xz")), OsString::from("backup"));
 }
+
+/// The file it would replace stays when the hard link can't be made.
+#[test]
+fn a_hard_link_that_fails_leaves_the_old_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("a.tar");
+    build(
+        &archive,
+        WriteFormat::Tar,
+        filter::NONE,
+        None,
+        &[file("first.txt", b"new"), hard("second.txt", "first.txt")],
+    );
+    let dest = tmp.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("second.txt"), "old").unwrap();
+    for gone in [true, false] {
+        let first = dest.join("first.txt");
+        let f = run(
+            Box::new(Extract::new(
+                backend(tmp.path()),
+                Loc::Local(archive.clone()),
+                Selection::All,
+                dest.clone(),
+            )),
+            move |_| {
+                if gone {
+                    // nothing to link to any more
+                    fs::remove_file(&first).unwrap();
+                }
+                Resolution::once(Choice::Overwrite)
+            },
+        );
+        assert_eq!(f.failed.len(), usize::from(gone), "{:?}", f.failed);
+        let want: &[u8] = if gone { b"old" } else { b"new" };
+        assert_eq!(fs::read(dest.join("second.txt")).unwrap(), want);
+        let left: Vec<_> = fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), if gone { 1 } else { 2 }, "{left:?}");
+    }
+}

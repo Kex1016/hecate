@@ -28,7 +28,7 @@ use std::sync::atomic::Ordering;
 
 use rustix::fs::{self as rfs, AtFlags, Mode, Timespec, Timestamps};
 
-use super::beneath::{Beneath, Found, Staged, symlink, umask};
+use super::beneath::{Beneath, Found, Staged, symlink, temp_name, umask};
 use super::engine::Source;
 use super::ffi::Header;
 use super::format;
@@ -649,12 +649,17 @@ impl<'a> Run<'a> {
             return Ok(());
         };
         let shown = self.root.shown(&rel.with_file_name(&name));
-        if replace {
-            Beneath::remove(&parent, &name, &shown)?;
-        }
+        // over an existing file by a rename, so that it stays when the link can't be made
+        let made = if replace { temp_name() } else { name.clone() };
         // flags 0: never follows a symlink at the target name
-        rfs::linkat(&*tfd, tname, &*parent, &name, AtFlags::empty())
+        rfs::linkat(&*tfd, tname, &*parent, &made, AtFlags::empty())
             .map_err(|e| Error::errno(Op::Link, &shown, e))?;
+        if replace {
+            let renamed = rfs::renameat(&*parent, &made, &*parent, &name);
+            // left behind by a failure, and by a rename between two names of one file
+            let _ = rfs::unlinkat(&*parent, &made, AtFlags::empty());
+            renamed.map_err(|e| Error::errno(Op::Rename, &shown, e))?;
+        }
         self.done(rel, &name, replace);
         Ok(())
     }
