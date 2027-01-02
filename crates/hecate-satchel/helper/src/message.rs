@@ -19,6 +19,30 @@ const SHOWN: usize = 400;
 /// How many things a prompt names as an example, when they don't all fit.
 const NAMED: usize = 4;
 
+/// Characters that turn the text around, or that there is nothing to see of.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
 /// A path in quotes, on one line and in reading order whatever is in it. Quotes inside it and
 /// polkit's own `$(…)` placeholders are escaped like control characters.
 fn quoted(path: &Path) -> String {
@@ -33,16 +57,10 @@ fn quoted_in(path: &Path, longest: usize) -> String {
                 '\n' => "\\n".to_owned(),
                 '\t' => "\\t".to_owned(),
                 '\r' => "\\r".to_owned(),
-                '“' | '”' | '$' | '\u{2028}' | '\u{2029}' => format!("\\u{{{:x}}}", c as u32),
-                // turning the text around, or nothing to see at all
-                '\u{61c}'
-                | '\u{200b}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}' => format!("\\u{{{:x}}}", c as u32),
+                '“' | '”' | '„' | '‟' | '″' | '〃' | '＂' | '$' | '\u{2028}' | '\u{2029}' => {
+                    format!("\\u{{{:x}}}", c as u32)
+                }
+                c if c != ' ' && (c.is_whitespace() || unseen(c)) => format!("\\u{{{:x}}}", c as u32),
                 c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
                 c => c.to_string(),
             });
@@ -246,7 +264,8 @@ mod tests {
         );
 
         // two names that differ in something nobody sees don't read the same
-        for c in ['\u{200b}', '\u{200e}', '\u{61c}', '\u{2060}', '\u{feff}'] {
+        let unseen = "\u{200b}\u{200e}\u{61c}\u{2060}\u{feff}\u{ad}\u{200c}\u{200d}\u{115f}\u{3164}\u{ffa0}\u{2800}\u{fe0f}\u{e0041}\u{a0}\u{2003}″‟";
+        for c in unseen.chars() {
             assert!(!remove(&Path::new("/a").join(format!("x{c}"))).contains(c));
         }
 
