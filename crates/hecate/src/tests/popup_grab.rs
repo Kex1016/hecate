@@ -782,3 +782,28 @@ fn a_pen_outside_closes_a_menu_and_a_pen_inside_does_not() {
         assert_eq!(f.client(bar).state.popup(&popup).done, closed, "a pen at {at:?}");
     }
 }
+
+/// A pen ends a focus grab the way a click does.
+#[test]
+fn a_pen_outside_ends_a_focus_grab_and_a_pen_inside_does_not() {
+    use smithay::backend::input::{InputEvent, TabletToolTipState};
+    use smithay::input::tablet::TabletSeatTrait;
+    let (mut f, app, window) = app();
+    let (_bar, _surface) = bar(&mut f, KeyboardInteractivity::None);
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    f.hecate().hecate.seat.tablet_seat().add_tool(&pen::tool());
+    for (at, cleared) in [((960., 540.), vec![]), ((100., 10.), vec![grab])] {
+        f.hecate().hecate.pointer_location = at.into();
+        for tip in [TabletToolTipState::Down, TabletToolTipState::Up] {
+            f.hecate()
+                .process_input_event(InputEvent::<pen::Pen>::TabletToolTip { event: pen::Tip(tip) });
+        }
+        f.double_roundtrip(app);
+        assert_eq!(
+            f.client(app).state.focus_grabs_cleared,
+            cleared,
+            "a pen at {at:?}"
+        );
+    }
+}
