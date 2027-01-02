@@ -93,6 +93,15 @@ fn page_link(env: &Env, path: &Path, id: &str) -> Option<PathBuf> {
     names_it.then_some(target)
 }
 
+/// Where your own link at `path` leads, if that is an installed app's desktop file.
+fn own_link(path: &Path) -> Option<PathBuf> {
+    let target = path.parent()?.join(std::fs::read_link(path).ok()?);
+    target
+        .ancestors()
+        .any(|dir| dir.file_name().is_some_and(|n| n == "applications"))
+        .then_some(target)
+}
+
 impl Files {
     fn read(env: &Env, id: &str) -> Files {
         let path = env.xdg.config_home.join("autostart").join(id);
@@ -412,6 +421,17 @@ pub fn set_on(env: &Env, id: &str, on: bool) -> Result<(), WriteError> {
     }
     let name = files.subject().map_or(id, Entry::title).to_owned();
     if !on {
+        if files.mine
+            && files.link.is_none()
+            && let Some(target) = own_link(&files.path)
+        {
+            let text = off_file(
+                &name,
+                &format!("{ADDED_KEY}=true\n{APP_KEY}={}\n", target.display()),
+            );
+            // over the link: writing through it would turn the app itself off
+            return write_atomic(&files.path, text.as_bytes()).map_err(|e| io(&files.path, e));
+        }
         if files.mine
             && let Some(target) = &files.link
         {
