@@ -113,7 +113,7 @@ fn says_whether_it_is_installed() {
 #[test]
 fn names_what_haiiro_uses_it_for() {
     assert_eq!(used_by("Jacquard 24"), Some("haiiro's titles"));
-    assert_eq!(used_by("IBM VGA 8x16"), Some("haiiro's text"));
+    assert_eq!(used_by("Cantrip"), Some("haiiro's text"));
     assert_eq!(used_by("Unifont"), Some("haiiro's missing letters"));
     assert_eq!(used_by("Comic Sans"), None);
 }

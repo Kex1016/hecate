@@ -336,7 +336,7 @@ impl State {
                     Row::Interface,
                     "interface",
                     "the shell and its apps; part of haiiro, not a setting",
-                    "IBM VGA 8x16",
+                    "Cantrip",
                 )
                 .first(),
             )
