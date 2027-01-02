@@ -3,10 +3,11 @@
 //! git obeys a checkout's own `.git/config` and hooks, and both can name programs to run, on a mere
 //! `status` too. So every checkout's settings are read first (`git config --list` runs nothing), and then:
 //!
-//! - `status` runs with the checkout's own filters, file system monitor and hooks switched off. The
-//!   same settings in the user's own config still count.
+//! - `status` runs with the file system monitor, the hooks and every filter switched off. The user's
+//!   own filters too: one of them can obey the checkout (git-lfs runs the extensions that its config
+//!   names). A file they would have changed is compared as it is.
 //! - git looks into submodules with a second git that gets none of that, so it only does when
-//!   nothing in them names a program. Otherwise only their commit is compared.
+//!   nothing in their settings names a program. Otherwise each is looked at on its own, like a checkout.
 //! - `fetch` has many more settings that run programs, so it only runs when every setting of the
 //!   checkout is known to be harmless ([`harmless_for_fetch`]).
 
@@ -66,39 +67,33 @@ fn same_as_user(settings: &[Setting], s: &Setting) -> bool {
     of_user(settings, &s.key).is_some_and(|u| u.value == s.value)
 }
 
-/// Settings that go over the checkout's, for a git in the checkout itself.
+/// Settings that go over the checkout's and the user's, for a git in the checkout itself.
 pub(super) fn overrides(settings: &[Setting]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut over: Vec<(Vec<u8>, Vec<u8>)> = vec![
         (b"core.fsmonitor".into(), b"false".into()),
         (b"core.hookspath".into(), b"/dev/null".into()),
         (b"protocol.ext.allow".into(), b"never".into()),
     ];
-    for s in settings.iter().filter(|s| s.own) {
-        let (b"filter", Some(_), name) = parts(&s.key) else {
-            continue;
-        };
-        // An empty command is no filter. `required` would then make every file an error.
-        let value = match of_user(settings, &s.key) {
-            Some(u) => u.value.clone().unwrap_or_else(|| b"true".into()),
-            None if name == b"required" => b"false".into(),
-            None => Vec::new(),
-        };
-        over.push((s.key.clone(), value));
+    for s in settings {
+        if let (b"filter", Some(_), name) = parts(&s.key) {
+            // An empty command is no filter. `required` would then make every file an error.
+            let value: &[u8] = if name == b"required" { b"false" } else { b"" };
+            over.push((s.key.clone(), value.into()));
+        }
     }
     over
 }
 
-/// Whether a plain `git status` in a submodule with these settings runs nothing the submodule names.
+/// Whether a plain `git status` in a submodule with these settings starts no program but git.
 pub(super) fn harmless_for_status(settings: &[Setting]) -> bool {
-    settings.iter().filter(|s| s.own).all(|s| match parts(&s.key) {
-        (b"filter", Some(_), _) => same_as_user(settings, s),
-        (b"core", None, b"fsmonitor") => match &s.value {
-            None => true,
-            Some(v) => matches!(
+    settings.iter().all(|s| match parts(&s.key) {
+        (b"filter", Some(_), _) => false,
+        (b"core", None, b"fsmonitor") => s.value.as_ref().is_none_or(|v| {
+            matches!(
                 v.to_ascii_lowercase().as_slice(),
                 b"" | b"true" | b"false" | b"yes" | b"no" | b"on" | b"off" | b"1" | b"0"
-            ),
-        },
+            )
+        }),
         _ => true,
     })
 }
@@ -283,22 +278,54 @@ impl Checkout {
 
     /// `git status --porcelain=v2 --branch`. Writes nothing and never goes to a remote.
     pub(super) async fn status(&self) -> Option<Vec<u8>> {
+        self.status_down(DEPTH).await
+    }
+
+    async fn status_down(&self, depth: u32) -> Option<Vec<u8>> {
         let mut list = Command::new("git");
         list.arg("-C").arg(&self.dir);
         self.protect(&mut list);
-        let into_submodules = harmless_submodules(list, &self.dir, &self.env, DEPTH).await;
+        let submodules = submodules(list).await?;
+        let into_submodules = harmless_submodules(&submodules, &self.dir, &self.env, depth).await;
 
         let mut git = Command::new("git");
         git.arg("-C")
             .arg(&self.dir)
-            .args(["--no-optional-locks", "status", "--porcelain=v2", "--branch"]);
+            .args(["--no-optional-locks", "-c", "core.quotePath=false"])
+            .args(["status", "--porcelain=v2", "--branch"]);
         if !into_submodules {
             git.arg("--ignore-submodules=dirty");
         }
         self.protect(&mut git);
         offline(&mut git);
         let out = git.output().await.ok()?;
-        out.status.success().then_some(out.stdout)
+        if !out.status.success() {
+            return None;
+        }
+        let mut status = out.stdout;
+        if !into_submodules && depth > 0 {
+            for sub in &submodules {
+                let end = [b" ".as_slice(), sub].concat();
+                if status.split(|&b| b == b'\n').any(|line| line.ends_with(&end)) {
+                    continue;
+                }
+                let dir = self.dir.join(OsStr::from_bytes(sub));
+                if dir.join(".git").symlink_metadata().is_err() {
+                    continue;
+                }
+                let Some(inside) = Checkout::open(&dir, &self.env).await else {
+                    continue;
+                };
+                let inside = Box::pin(inside.status_down(depth - 1)).await.unwrap_or_default();
+                if inside
+                    .split(|&b| b == b'\n')
+                    .any(|line| !line.is_empty() && !line.starts_with(b"#"))
+                {
+                    status.extend_from_slice(&[b"1 .M S.M.".as_slice(), &end, b"\n"].concat());
+                }
+            }
+        }
+        Some(status)
     }
 
     /// Fetches the checkout's remote, never prompting, when nothing in its settings stops it.
@@ -343,30 +370,34 @@ async fn settings(git: &mut Command, env: &[(&'static str, OsString)]) -> Option
     out.status.success().then(|| parse_settings(&out.stdout))
 }
 
-/// Whether git may look into every submodule of the work tree `top`, and into theirs. `git` is a
-/// git for that work tree, without a command yet.
+/// The submodules in the index, by path. `git` is a git for the work tree, without a command yet.
+async fn submodules(mut git: Command) -> Option<Vec<Vec<u8>>> {
+    git.args(["ls-files", "--stage", "-z"]);
+    offline(&mut git);
+    let out = git.output().await.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut paths: Vec<Vec<u8>> = out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|entry| entry.starts_with(b"160000 "))
+        .filter_map(|entry| Some(entry[entry.iter().position(|&b| b == b'\t')? + 1..].to_vec()))
+        .collect();
+    // A conflict lists one more than once.
+    paths.dedup();
+    Some(paths)
+}
+
+/// Whether git may look into all of `submodules` of the work tree `top`, and into theirs.
 async fn harmless_submodules(
-    mut git: Command,
+    submodules: &[Vec<u8>],
     top: &Path,
     env: &[(&'static str, OsString)],
     depth: u32,
 ) -> bool {
-    git.args(["ls-files", "--stage", "-z"]);
-    offline(&mut git);
-    let Ok(out) = git.output().await else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    for entry in out.stdout.split(|&b| b == 0) {
-        let Some(tab) = entry.iter().position(|&b| b == b'\t') else {
-            continue;
-        };
-        if !entry.starts_with(b"160000 ") {
-            continue;
-        }
-        let sub = top.join(OsStr::from_bytes(&entry[tab + 1..]));
+    for sub in submodules {
+        let sub = top.join(OsStr::from_bytes(sub));
         if sub.join(".git").symlink_metadata().is_err() {
             continue;
         }
@@ -403,5 +434,11 @@ async fn harmless_submodule(sub: &Path, env: &[(&'static str, OsString)], depth:
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
-    same && Box::pin(harmless_submodules(git(), sub, env, depth)).await
+    if !same {
+        return false;
+    }
+    match submodules(git()).await {
+        Some(theirs) => Box::pin(harmless_submodules(&theirs, sub, env, depth)).await,
+        None => false,
+    }
 }

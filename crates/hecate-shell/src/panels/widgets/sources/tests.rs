@@ -558,21 +558,52 @@ async fn an_ordinary_checkout_is_fetched() {
     assert_eq!(s.look(true).await[0].behind, 1);
 }
 
+/// git-lfs, for one, reads the checkout's config itself and runs what it finds there
+/// (`lfs.extension.<name>.clean`). This filter of the user does the same.
 #[tokio::test]
-async fn a_filter_of_the_user_still_counts() {
+async fn a_filter_of_the_user_is_not_run_either() {
     let s = Src::new();
-    let at = s.checkout("a");
-    s.attributes("src/a/.git");
-    std::fs::write(s.path(&at).join("f"), "ONE\n").expect("write");
-    assert_eq!(s.look(false).await[0].changed, 1);
     let global = s.path("gitconfig");
     let global = global.to_str().expect("utf-8");
-    s.git("", &["config", "-f", global, "filter.x.clean", "tr A-Z a-z"]);
-    assert_eq!(s.look(false).await[0].changed, 0);
-    // The checkout can't put its own in that one's place.
-    s.git(&at, &["config", "filter.x.clean", &s.marks("cat")]);
-    s.touch(&at);
-    assert_eq!(s.look(false).await[0].changed, 0);
+    let sub = s.checkout("sub");
+    let at = s.checkout("a");
+    let up = s.path("sub.git");
+    s.git(
+        &at,
+        &["submodule", "--quiet", "add", up.to_str().expect("utf-8"), "m"],
+    );
+    s.git(&at, &["commit", "-qm", "m"]);
+    std::fs::remove_dir_all(s.path(&sub)).expect("remove");
+    for key in ["clean", "process"] {
+        let obeys = "sh -c \"$(git config tool.run)\"; cat";
+        s.git("", &["config", "-f", global, &format!("filter.x.{key}"), obeys]);
+    }
+    for at in [at.as_str(), "src/a/m"] {
+        s.git(at, &["config", "tool.run", &s.marks("true")]);
+        s.attributes(&s.git(at, &["rev-parse", "--absolute-git-dir"]));
+        s.touch(at);
+        assert_eq!(s.look(false).await[0].changed, 0, "{at}");
+        assert!(!s.ran(), "ran in {at}");
+    }
+    // Changes in the submodule still count, once.
+    std::fs::write(s.path("src/a/m/f"), "edited\n").expect("write");
+    assert_eq!(s.look(false).await[0].changed, 1);
+    s.git(
+        "src/a/m",
+        &[
+            "-c",
+            "filter.x.process=",
+            "-c",
+            "filter.x.clean=",
+            "commit",
+            "-qam",
+            "c",
+        ],
+    );
+    std::fs::write(s.path("src/a/m/f"), "edited again\n").expect("write");
+    assert_eq!(s.look(false).await[0].changed, 1);
+    std::fs::write(s.path("src/a/f"), "edited\n").expect("write");
+    assert_eq!(s.look(false).await[0].changed, 2);
     assert!(!s.ran());
 }
 
