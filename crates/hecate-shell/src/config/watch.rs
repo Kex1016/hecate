@@ -1,15 +1,19 @@
 //! Reloading the config when the file changes.
 //!
 //! The directory is watched rather than the file, so a file that is created later, replaced
-//! by a rename (an editor's save) or rewritten in place (Quickshell) is all seen. Changes are
-//! gathered for 50 ms, Config.qml's `readWriteDelay`, then the file is read once.
+//! by a rename (an editor's save) or rewritten in place (Quickshell) is all seen. So is the
+//! directory's own, for one that is made later or replaced, and where the file is a link, the
+//! same for its target. Changes are gathered for 50 ms, Config.qml's `readWriteDelay`, then the
+//! file is read once.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::{SinkExt, Stream};
 use notify::{RecursiveMode, Watcher};
+use tokio::sync::mpsc::UnboundedSender;
 
 use super::Store;
 
@@ -23,6 +27,8 @@ pub enum Update {
 }
 
 const SETTLE: Duration = Duration::from_millis(50);
+/// Without a watch (out of inotify watches, say) the file is looked at this often.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// Whether `event` may have changed the file called `name`. Being read doesn't count: whoever reads
 /// the file on an event would wake itself, over and over.
@@ -30,51 +36,122 @@ pub(crate) fn touches(event: &notify::Event, name: Option<&OsStr>) -> bool {
     !event.kind.is_access() && (event.paths.is_empty() || event.paths.iter().any(|p| p.file_name() == name))
 }
 
+/// The names that lead to the file (its own, and the target's where it is a link) and the folders
+/// that say when one of them changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Places {
+    names: Vec<PathBuf>,
+    dirs: BTreeSet<PathBuf>,
+}
+
+impl Places {
+    fn of(path: &Path) -> Places {
+        let mut names = vec![path.to_owned()];
+        let target = std::fs::canonicalize(path).ok().or_else(|| {
+            // a link to a file that isn't there yet
+            let to = std::fs::read_link(path).ok()?;
+            Some(path.parent()?.join(to))
+        });
+        names.extend(target.filter(|t| t != path));
+        let mut dirs = BTreeSet::new();
+        for name in &names {
+            let mut up = name.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty());
+            if let Some(dir) = up.find(|d| d.is_dir()) {
+                dirs.insert(dir.to_owned());
+                // where the folder itself is replaced
+                dirs.extend(dir.parent().filter(|d| d.is_dir()).map(Path::to_owned));
+            }
+        }
+        Places { names, dirs }
+    }
+
+    /// Whether `event` may have changed the file. Being read doesn't count ([`touches`]).
+    /// `Some(true)` for a change of a folder on the way to it: what was watched may be gone.
+    fn changed(&self, event: &notify::Event) -> Option<bool> {
+        if event.kind.is_access() {
+            return None;
+        }
+        if event.paths.is_empty() {
+            return Some(true);
+        }
+        event
+            .paths
+            .iter()
+            .filter(|p| self.names.iter().any(|n| n.starts_with(p)))
+            .map(|p| !self.names.contains(p))
+            .reduce(|a, b| a || b)
+    }
+}
+
+/// Watches the folders of `path`; each change sends whether a folder changed.
+fn follow(path: &Path, tx: &UnboundedSender<bool>) -> notify::Result<(notify::RecommendedWatcher, Places)> {
+    let mut places = Places::of(path);
+    loop {
+        let (names, tx) = (places.clone(), tx.clone());
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(event) = res
+                && let Some(folder) = names.changed(&event)
+            {
+                let _ = tx.send(folder);
+            }
+        })?;
+        let watched: notify::Result<Vec<()>> = places
+            .dirs
+            .iter()
+            .map(|dir| watcher.watch(dir, RecursiveMode::NonRecursive))
+            .collect();
+        // one that was made or went meanwhile
+        let now = Places::of(path);
+        if now == places {
+            return watched.map(|_| (watcher, places));
+        }
+        places = now;
+    }
+}
+
 /// Load `path` now and again every time it changes.
 pub fn watch(path: PathBuf) -> impl Stream<Item = Update> {
     iced::stream::channel(8, async move |mut out: futures::channel::mpsc::Sender<Update>| {
-        let _ = out.send(load(&path)).await;
-        let Some(dir) = path.parent().map(PathBuf::from) else {
-            return;
-        };
-        let name = path.file_name().map(|n| n.to_owned());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let mut watcher = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(event) = res
-                && touches(&event, name.as_deref())
-            {
-                let _ = tx.send(());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<bool>();
+        let mut watching = None;
+        let mut warned = false;
+        let mut last = None;
+        loop {
+            // first the watch, then the file: a change between the two is heard of
+            if watching.is_none() {
+                watching = follow(&path, &tx)
+                    .inspect_err(|e| {
+                        if !std::mem::replace(&mut warned, true) {
+                            tracing::warn!("config: can't watch {}: {e}", path.display());
+                        }
+                    })
+                    .ok();
             }
-        }) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!("config: can't watch {}: {e}", dir.display());
-                return std::future::pending().await;
-            }
-        };
-        // The directory may not exist yet (first start): wait for it.
-        while let Err(e) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            tracing::debug!("config: waiting for {}: {e}", dir.display());
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-        let mut last = std::fs::read(&path).ok();
-        while rx.recv().await.is_some() {
-            tokio::time::sleep(SETTLE).await;
-            while rx.try_recv().is_ok() {}
-            // Our own write, or a touch: nothing to do.
             let now = std::fs::read(&path).ok();
-            if now == last {
-                continue;
+            // the same after our own write, or a touch
+            if last.as_ref() != Some(&now) {
+                last = Some(now);
+                if out.send(load(&path)).await.is_err() {
+                    return;
+                }
             }
-            last = now;
-            if out.send(load(&path)).await.is_err() {
-                return;
+            let Some((_, places)) = &watching else {
+                tokio::time::sleep(RETRY).await;
+                continue;
+            };
+            let mut folder = rx.recv().await.unwrap_or(true);
+            tokio::time::sleep(SETTLE).await;
+            while let Ok(f) = rx.try_recv() {
+                folder |= f;
+            }
+            if folder || Places::of(&path) != *places {
+                watching = None;
             }
         }
     })
 }
 
-fn load(path: &std::path::Path) -> Update {
+fn load(path: &Path) -> Update {
     match Store::load(path) {
         Ok(store) => {
             for w in store.warnings() {
@@ -109,5 +186,90 @@ mod tests {
         std::fs::write(&path, r#"{"a":1}"#).unwrap();
         let mut said = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(10)).ok());
         assert!(said.any(|changed| changed));
+    }
+
+    async fn next(
+        updates: &mut (impl Stream<Item = Update> + Unpin),
+        want: impl Fn(&Update) -> bool,
+    ) -> Option<Update> {
+        use futures::StreamExt;
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                match updates.next().await {
+                    Some(u) if want(&u) => return u,
+                    Some(_) => {}
+                    None => std::future::pending().await,
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
+    fn timeout_is(n: u64) -> impl Fn(&Update) -> bool {
+        move |u| matches!(u, Update::Loaded(s) if s.config().osd.timeout as u64 == n)
+    }
+
+    fn set(path: &std::path::Path, n: u64) {
+        std::fs::write(path, format!("{{\"osd\":{{\"timeout\":{n}}}}}")).unwrap();
+    }
+
+    /// The first change on a new machine makes the folder and the file in one go.
+    #[tokio::test]
+    async fn the_first_file_in_a_new_folder_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/b/config.json");
+        let mut updates = Box::pin(watch(path.clone()));
+        assert!(next(&mut updates, |_| true).await.is_some());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        set(&path, 1234);
+        assert!(next(&mut updates, timeout_is(1234)).await.is_some());
+    }
+
+    /// The config can be a link into a folder of dotfiles, which is where it is edited.
+    #[tokio::test]
+    async fn a_change_behind_a_link_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, real) = (
+            dir.path().join("conf/config.json"),
+            dir.path().join("dots/shell.json"),
+        );
+        for p in [&path, &real] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        set(&real, 1000);
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        let mut updates = Box::pin(watch(path.clone()));
+        assert!(next(&mut updates, timeout_is(1000)).await.is_some());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        set(&real, 1234);
+        assert!(next(&mut updates, timeout_is(1234)).await.is_some(), "written");
+        // an editor's save: a new file over the old one
+        let new = real.with_extension("new");
+        set(&new, 1235);
+        std::fs::rename(&new, &real).unwrap();
+        assert!(next(&mut updates, timeout_is(1235)).await.is_some(), "replaced");
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_replaced_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conf/config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        set(&path, 1000);
+        let mut updates = Box::pin(watch(path.clone()));
+        assert!(next(&mut updates, timeout_is(1000)).await.is_some());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        std::fs::rename(dir.path().join("conf"), dir.path().join("old")).unwrap();
+        std::fs::create_dir(dir.path().join("conf")).unwrap();
+        set(&path, 1234);
+        assert!(next(&mut updates, timeout_is(1234)).await.is_some());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        set(&path, 1235);
+        assert!(
+            next(&mut updates, timeout_is(1235)).await.is_some(),
+            "the new one"
+        );
     }
 }
