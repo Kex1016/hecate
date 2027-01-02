@@ -214,8 +214,9 @@ Switch name in brackets where it differs from the panel's module.
   several, the pointer and "remember" switches.
 - **region** (`region`): the region selector: screenshot, OCR, search, ask, record, translate,
   pick. The screen captures go to `$XDG_RUNTIME_DIR/hecate-shell/capture` (0700) and are
-  removed once used. Search uploads the region to uguu.se, a public file host, and opens the image
-  search (`search.imageSearch.imageSearchEngineBaseUrl`, Google Lens by default) with its address.
+  removed once used. Search opens a page in the browser that sends the region straight to
+  Google Lens; the page is removed after a minute. Without a file host in between, other engines
+  can't fetch the picture, so `search.imageSearch.imageSearchEngineBaseUrl` has no effect.
 - **settings** (`settings`): the dashboard (Mod+Esc) and its pages. `settings open <page>` (or
   `settings page <page>`) opens it on one page. The page list has four groups (shell, system,
   input, hecate), and only the group of the page you are on is open. Ley is two of the pages:
