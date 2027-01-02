@@ -749,15 +749,9 @@ fn new_profile<'a>(ssid: &'a str, password: Option<&'a str>) -> Settings<'a> {
 async fn update_psk(conn: &Connection, profile: &OwnedObjectPath, password: &str) -> zbus::Result<()> {
     let mut settings = get_settings(conn, profile.as_str()).await?;
     profiles::set_password(&mut settings, password);
-    let stored = stored_secrets(conn, profile.as_str(), &settings).await;
+    let stored = stored_secrets(conn, profile.as_str(), &settings).await?;
     profiles::keep_secrets(&mut settings, stored);
-    // IPv6 addresses come back in a deprecated form NM refuses on Update; drop them.
-    for ip in ["ipv4", "ipv6"] {
-        if let Some(ip) = settings.get_mut(ip) {
-            ip.remove("addresses");
-            ip.remove("routes");
-        }
-    }
+    profiles::drop_old_forms(&mut settings);
     conn.call_method(
         Some(DEST),
         profile.as_str(),
@@ -769,8 +763,24 @@ async fn update_psk(conn: &Connection, profile: &OwnedObjectPath, password: &str
     .map(|_| ())
 }
 
+/// Whether an error says the secrets are there and not ours to read. Any other says there are
+/// none to keep.
+fn refused(e: &zbus::Error) -> bool {
+    let zbus::Error::MethodError(name, _, _) = e else {
+        return false;
+    };
+    ["AccessDenied", "PermissionDenied", "NotAuthorized"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
 /// Every secret NM stores for a Wi-Fi profile's settings, as it gives them.
-async fn stored_secrets(conn: &Connection, path: &str, settings: &profiles::Settings) -> profiles::Settings {
+/// An error when NM refuses to say: the caller must not write the profile without them.
+async fn stored_secrets(
+    conn: &Connection,
+    path: &str,
+    settings: &profiles::Settings,
+) -> zbus::Result<profiles::Settings> {
     let mut out = profiles::Settings::new();
     for setting in profiles::WIFI_SECRETS {
         if !settings.contains_key(setting) {
@@ -788,10 +798,11 @@ async fn stored_secrets(conn: &Connection, path: &str, settings: &profiles::Sett
             .and_then(|r| r.body().deserialize::<profiles::Settings>())
         {
             Ok(s) => out.extend(s),
+            Err(e) if refused(&e) => return Err(e),
             Err(e) => tracing::debug!("network: secrets of {path}: {e}"),
         }
     }
-    out
+    Ok(out)
 }
 
 /// Save a profile (see [`Command::SaveProfile`]): its path and uuid.
@@ -858,11 +869,15 @@ async fn save(
         .await
         .map_err(|e| e.to_string())?;
     // An Update replaces everything: the stored secrets go back in unless replaced.
-    let stored = secrets_at(conn, path.as_str(), &old.kind).await;
+    let stored = secrets_at(conn, path.as_str(), &old.kind)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut merged = secrets.clone().or(&stored);
     let applied = profiles::apply(&mut settings, &profile, &merged);
     // the ones Ley doesn't show (a phase 2 password, a PIN) too
-    let rest = stored_secrets(conn, path.as_str(), &settings).await;
+    let rest = stored_secrets(conn, path.as_str(), &settings)
+        .await
+        .map_err(|e| e.to_string())?;
     profiles::keep_secrets(&mut settings, rest);
     merged.wipe();
     secrets.wipe();
@@ -879,8 +894,8 @@ async fn save(
     Ok((path, profile.uuid))
 }
 
-/// A profile's stored secrets; empty where NM has none or won't say.
-async fn secrets_at(conn: &Connection, path: &str, kind: &profiles::Kind) -> Secrets {
+/// A profile's stored secrets; empty where NM has none, an error where it refuses to say.
+async fn secrets_at(conn: &Connection, path: &str, kind: &profiles::Kind) -> zbus::Result<Secrets> {
     let mut out = Secrets::default();
     for setting in profiles::secret_settings(kind) {
         match conn
@@ -895,10 +910,11 @@ async fn secrets_at(conn: &Connection, path: &str, kind: &profiles::Kind) -> Sec
             .and_then(|r| r.body().deserialize::<profiles::Settings>())
         {
             Ok(s) => out = profiles::parse_secrets(&s).or(&out),
+            Err(e) if refused(&e) => return Err(e),
             Err(e) => tracing::debug!("network: secrets of {path}: {e}"),
         }
     }
-    out
+    Ok(out)
 }
 
 async fn secrets_of(conn: &Connection, list: &[Profile], uuid: &str) -> Result<Secrets, String> {

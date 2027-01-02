@@ -707,11 +707,17 @@ fn write_ip(s: &mut Settings, name: &str, ip: &Ip, old: Option<&Ip>) -> Result<(
     }
     let dns_new = old.is_none_or(|o| o.dns != ip.dns);
     if dns_new {
-        if v6 {
+        if p.contains_key("dns-data") {
+            let stored = p.strs("dns-data");
+            p.insert("dns-data".into(), ov(dns_data(&stored, &ip.dns)));
+        } else if v6 {
             p.insert("dns".into(), ov(dns6));
         } else {
             p.insert("dns".into(), ov(dns4));
         }
+    }
+    if p.contains_key("dns-data") {
+        p.remove("dns");
     }
     // Servers of your own with an automatic address replace the network's.
     if dns_new || method_new {
@@ -1087,7 +1093,16 @@ pub fn set_password(s: &mut Settings, password: &str) {
             ("802-1x", "private-key-password", "private-key-password-flags")
         }
         Some("wpa-eap" | "wpa-eap-suite-b-192" | "ieee8021x") => ("802-1x", "password", "password-flags"),
-        Some("none") => ("802-11-wireless-security", "wep-key0", "wep-key-flags"),
+        Some("none") => {
+            let index = props(s, "802-11-wireless-security").and_then(|p| p.i64("wep-tx-keyidx"));
+            let key = match index {
+                Some(1) => "wep-key1",
+                Some(2) => "wep-key2",
+                Some(3) => "wep-key3",
+                _ => "wep-key0",
+            };
+            ("802-11-wireless-security", key, "wep-key-flags")
+        }
         _ => ("802-11-wireless-security", "psk", "psk-flags"),
     };
     let p = s.entry(setting.to_owned()).or_default();
@@ -1096,6 +1111,37 @@ pub fn set_password(s: &mut Settings, password: &str) {
     if setting == "802-11-wireless-security" {
         p.entry("key-mgmt".to_owned()).or_insert_with(|| ov("wpa-psk"));
     }
+}
+
+/// `GetSettings` gives addresses, routes and DNS servers twice, and NM takes the old form over
+/// the new one: it loses what the new one alone can say (a DNS server's name, a route's table),
+/// and NM refuses some of it. Drop it before an `Update`.
+pub fn drop_old_forms(s: &mut Settings) {
+    for ip in ["ipv4", "ipv6"] {
+        if let Some(ip) = s.get_mut(ip) {
+            ip.remove("addresses");
+            ip.remove("routes");
+            if ip.contains_key("dns-data") {
+                ip.remove("dns");
+            }
+        }
+    }
+}
+
+/// The `dns-data` of an edited server list: a server that stays keeps its stored spelling,
+/// with its name (`1.1.1.1#one.example`).
+fn dns_data(stored: &[String], servers: &[String]) -> Vec<String> {
+    let address = |s: &str| s.split('#').next().unwrap_or(s).trim().parse::<IpAddr>().ok();
+    servers
+        .iter()
+        .map(|new| {
+            let wanted = address(new);
+            let old = stored
+                .iter()
+                .find(|old| wanted.is_some() && address(old) == wanted);
+            old.unwrap_or(new).trim().to_owned()
+        })
+        .collect()
 }
 
 /// A random version 4 UUID.
@@ -1515,5 +1561,54 @@ mod tests {
             assert_eq!(get(&s, setting, key), &text("typed"));
             assert_eq!(get(&s, setting, "pin"), &text("1234"));
         }
+    }
+
+    #[test]
+    fn a_dns_server_keeps_its_name() {
+        let stored = || {
+            let mut s = Settings::new();
+            let mut set = |a: &str, b: &str, v: OwnedValue| {
+                s.entry(a.to_owned()).or_default().insert(b.to_owned(), v);
+            };
+            let text = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
+            set("connection", "id", text("wired"));
+            set("connection", "uuid", text("u1"));
+            set("connection", "type", text("802-3-ethernet"));
+            // as NM gives them: twice, and the old form has no name
+            set("ipv4", "dns", ov(vec![u32::from_ne_bytes([1, 1, 1, 1])]));
+            set("ipv4", "dns-data", ov(vec!["1.1.1.1#one.example"]));
+            s
+        };
+        let names = |s: &Settings| {
+            assert!(!s["ipv4"].contains_key("dns"), "NM would take the old form");
+            s["ipv4"]["dns-data"].try_clone().unwrap()
+        };
+
+        let mut s = stored();
+        let mut p = parse("/x", &s);
+        p.priority = 3;
+        apply(&mut s, &p, &Secrets::default()).unwrap();
+        assert_eq!(names(&s), ov(vec!["1.1.1.1#one.example"]));
+
+        let mut s = stored();
+        p.ipv4.dns.push("9.9.9.9".into());
+        apply(&mut s, &p, &Secrets::default()).unwrap();
+        assert_eq!(names(&s), ov(vec!["1.1.1.1#one.example", "9.9.9.9"]));
+
+        let mut s = stored();
+        drop_old_forms(&mut s);
+        assert_eq!(names(&s), ov(vec!["1.1.1.1#one.example"]));
+    }
+
+    #[test]
+    fn a_wep_password_goes_to_the_key_in_use() {
+        let text = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
+        let mut s = Settings::new();
+        let sec = s.entry("802-11-wireless-security".into()).or_default();
+        sec.insert("key-mgmt".into(), text("none"));
+        sec.insert("wep-tx-keyidx".into(), OwnedValue::from(2u32));
+        set_password(&mut s, "typed");
+        assert_eq!(get(&s, "802-11-wireless-security", "wep-key2"), &text("typed"));
+        assert!(!s["802-11-wireless-security"].contains_key("wep-key0"));
     }
 }

@@ -388,9 +388,13 @@ impl Stored {
             })
             .collect()
     }
-    fn get_secrets(&self, setting: String) -> Nested {
+    fn get_secrets(&self, setting: String) -> zbus::fdo::Result<Nested> {
         let all = self.secrets.lock().unwrap();
-        all.get(&setting)
+        if all.contains_key("deny") {
+            return Err(zbus::fdo::Error::AccessDenied("not yours".into()));
+        }
+        Ok(all
+            .get(&setting)
             .map(|p| {
                 HashMap::from([(
                     setting.clone(),
@@ -399,7 +403,7 @@ impl Stored {
                         .collect(),
                 )])
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
     async fn update(&self, mut settings: Nested, #[zbus(signal_emitter)] e: SignalEmitter<'_>) {
         let psk = settings
@@ -939,6 +943,43 @@ async fn follows_network_manager() {
         assert_eq!(calls[before], "Update None eap hunter3");
         calls.truncate(before);
     }
+
+    // Secrets that can't be read back stop the change: an Update without them drops them.
+    let uni = h
+        .state()
+        .profiles
+        .iter()
+        .find(|p| p.id == "Uni")
+        .unwrap()
+        .path
+        .clone();
+    let stored = srv.interface::<_, Stored>(uni.as_str()).await.unwrap();
+    let deny = |on: bool| {
+        let stored = stored.clone();
+        async move {
+            let stored = stored.get().await;
+            let mut secrets = stored.secrets.lock().unwrap();
+            if on {
+                secrets.insert("deny".into(), HashMap::new());
+            } else {
+                secrets.remove("deny");
+            }
+        }
+    };
+    deny(true).await;
+    let before = log.0.lock().unwrap().len();
+    h.send(Command::ChangePassword {
+        ssid: "Uni".into(),
+        password: "hunter4".into(),
+    });
+    assert!(
+        h.wait_for(t, |s| s.error.as_ref().is_some_and(|e| e.contains("not yours")))
+            .await
+            .is_some(),
+        "said"
+    );
+    assert_eq!(log.0.lock().unwrap().len(), before, "nothing was written");
+    deny(false).await;
 
     // Down, and forget the imported tunnel.
     h.send(Command::Deactivate(HOME_UUID.into()));
