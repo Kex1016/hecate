@@ -141,8 +141,7 @@ pub fn actions(n: &Notify) -> Actions {
 
 /// A session's request, in the service's words.
 fn request_lines<'a>(r: &Request) -> Column<'a, Message> {
-    let verb = if r.verb.is_empty() { "use" } else { &r.verb };
-    let intro = format!("{} wants to {verb}:", format::repo(&r.dir, &r.cwd));
+    let intro = format!("{} {}", format::repo(&r.dir, &r.cwd), format::wants(r));
     let (lines, rest) = command(r);
     let mut col = Column::new()
         .spacing(10.)
@@ -154,7 +153,7 @@ fn request_lines<'a>(r: &Request) -> Column<'a, Message> {
     col
 }
 
-fn card<'a>(n: &'a Notify, note: &'a Notification) -> Element<'a, Message> {
+pub(super) fn card<'a>(n: &'a Notify, note: &'a Notification) -> Element<'a, Message> {
     let press = press(n, note);
     let hold = matches!(press, Press::Look(Some(_)) | Press::Answer(_));
     let title_ink = if is_critical(note) {

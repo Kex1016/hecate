@@ -373,6 +373,7 @@ class Store:
             "title": "%s wants to %s %s" % (brief(directory) or "claude", r["verb"], r["subject"]),
             "detail": r["detail"],
             "detailCut": r["detail_cut"],
+            "textLength": r["text_length"],
             "input": r["input"],
             "agentType": r["agent_type"],
             "createdAt": int(r["created"] * 1000),
@@ -617,6 +618,7 @@ class Store:
         if message["id"] in self.requests or len(self.requests) >= MAX_REQUESTS:
             return ("pass", "too many requests")
         call_hash = text(client.get("input_hash"), 64)
+        length = message.get("text_length")
         suggestions = hook_input.get("permission_suggestions")
         index, label = always_choice(suggestions, self.home)
         where = suggestions[index].get("destination") if index >= 0 else ""
@@ -630,6 +632,7 @@ class Store:
             "subject": subject,
             "detail": detail,
             "detail_cut": cut or bool(message.get("cut")),
+            "text_length": length if tool == "Write" and type(length) is int and 0 <= length < 2**53 else None,
             "input": tool_input if isinstance(tool_input, dict) else {},
             "agent_type": text(hook_input.get("agent_type"), 80) if hook_input.get("agent_id") else "",
             "created": now,

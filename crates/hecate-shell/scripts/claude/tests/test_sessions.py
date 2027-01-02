@@ -348,6 +348,21 @@ class Requests(Harness):
         message["cut"] = True
         self.assertTrue(self.store.handle(message)[1]["detailCut"])
 
+    def test_a_request_says_how_long_a_file_it_writes_is(self):
+        def asked(length):
+            message = self.message("PermissionRequest", tool_name="Write", tool_input={"file_path": CWD + "/a.txt", "content": "x"})
+            message["cut"] = False
+            if length != "none":
+                message["text_length"] = length
+            request = self.store.handle(message)[1]
+            self.store.rejected(request["id"])
+            return request["detail"], request["detailCut"], request["textLength"]
+
+        self.assertEqual(asked(5000), ("a.txt", False, 5000))
+        self.assertEqual(asked(0), ("a.txt", False, 0))
+        for odd in ("none", None, True, -1, "5", 1.5, 2**80):
+            self.assertEqual(asked(odd), ("a.txt", False, None), odd)
+
     def test_a_request_shows_what_it_hides(self):
         _, (_, request) = self.ask("echo ok \u202e# ; rm x\r\u200b", session_title="a\u202eb")
         self.assertEqual(request["detail"], "echo ok \\u{202e}# ; rm x\\u{d}\\u{200b}")

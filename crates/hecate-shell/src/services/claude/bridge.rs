@@ -92,6 +92,8 @@ pub struct Request {
     pub detail: String,
     /// There was more to it than `detail` has: it must not pass as all of it.
     pub detail_cut: bool,
+    /// How many characters a file that is written gets. They are not shown.
+    pub text_length: Option<u64>,
     pub agent_type: String,
     pub created_at: i64,
     /// Claude Code offered an allow rule to stop asking.

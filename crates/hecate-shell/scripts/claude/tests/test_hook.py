@@ -173,6 +173,25 @@ class Message(unittest.TestCase):
         # only the call counts, not the rest of the event
         self.assertIs(hook.build_message(permission_input(prompt="y" * 5000), RID, {})["cut"], False)
 
+    def test_a_files_text_is_measured_and_not_called_cut(self):
+        def sent(tool, **tool_input):
+            message = hook.build_message(permission_input(tool_name=tool, tool_input=tool_input), RID, {})
+            self.assertLess(len(json.dumps(message)), 20000)
+            return message["cut"], message["text_length"]
+
+        long = "y" * 5000
+        self.assertEqual(sent("Write", file_path="/a", content=long), (False, 5000))
+        self.assertEqual(sent("Write", file_path="/a", content=""), (False, 0))
+        self.assertEqual(sent("Edit", file_path="/a", old_string=long, new_string=long), (False, None))
+        self.assertEqual(sent("MultiEdit", file_path="/a", edits=[{"new_string": long}]), (False, None))
+        self.assertEqual(sent("NotebookEdit", notebook_path="/a", new_source=long), (False, None))
+        # all that is shown, or that nobody knows, still counts
+        self.assertEqual(sent("Write", file_path="/" + long, content="x"), (True, 1))
+        self.assertEqual(sent("Write", file_path="/a", content="x", other=long), (True, 1))
+        self.assertEqual(sent("Bash", command="ls", content=long), (True, None))
+        self.assertEqual(sent("mcp__files__Write", content=long), (True, None))
+        self.assertEqual(sent("Write", file_path="/a", content=[long]), (False, None))
+
     def test_one_call_has_one_hash(self):
         a = hook.input_hash(permission_input(hook_event_name="PreToolUse", tool_use_id="toolu_1"))
         b = hook.input_hash(permission_input())

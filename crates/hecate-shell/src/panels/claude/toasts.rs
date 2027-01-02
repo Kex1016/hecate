@@ -87,11 +87,7 @@ impl Toasts {
                         session_id: r.session_id.clone(),
                         request_id: r.id.clone(),
                         repo: format::repo(&r.dir, &r.cwd),
-                        verb: if r.verb.is_empty() {
-                            "use".into()
-                        } else {
-                            r.verb.clone()
-                        },
+                        verb: format::does(r),
                         subject: if r.subject.is_empty() {
                             r.tool.clone()
                         } else {
@@ -242,6 +238,16 @@ mod tests {
             summary: "Fixed it.\nMore.".into(),
             ..Session::default()
         }
+    }
+
+    #[test]
+    fn a_toast_says_how_long_a_written_file_is() {
+        let mut r = request("a", "s");
+        r.verb = "write".into();
+        r.text_length = Some(5000);
+        let mut t = Toasts::default();
+        t.sync(&[], &[r], false, 0);
+        assert_eq!(t.entries[0].verb, "write 5000 characters to");
     }
 
     #[test]

@@ -585,7 +585,7 @@ fn session_card<'a>(
 
     if waiting {
         let intro = match c.request {
-            Some(r) => format!("wants to {}:", if r.verb.is_empty() { "use" } else { &r.verb }),
+            Some(r) => format::wants(r),
             None if !s.message.is_empty() => s.message.clone(),
             None => "is asking you something in its terminal.".into(),
         };
