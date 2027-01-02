@@ -118,8 +118,8 @@ pub fn marks(
             .as_deref()
             .map(names::clean)
             .unwrap_or_default();
-        let crossroads = casts.pid.is_some_and(|p| Some(p as i32) == pid) || exe == "crossroads";
-        if crossroads && named {
+        let portal = casts.pid.is_some_and(|p| Some(p as i32) == pid);
+        if portal && named {
             // named above, by app
             continue;
         }
@@ -136,7 +136,8 @@ pub fn marks(
             }
             continue;
         }
-        let name = if crossroads {
+        // while it says nothing its file's name is all there is
+        let name = if portal || (!named && exe == "crossroads") {
             "portal".to_owned()
         } else if exe.is_empty() {
             "an app".to_owned()
@@ -231,6 +232,22 @@ mod tests {
         assert_eq!(m.len(), 1, "{m:?}");
         assert_eq!(m[0].name, "wf-recorder");
         assert_eq!(m[0].what, "DP-1");
+    }
+
+    #[test]
+    fn a_program_named_like_crossroads_is_listed() {
+        let casts = casts::State {
+            status: crate::services::hub::Status::Ready,
+            casts: Vec::new(),
+            pid: Some(50),
+        };
+        let sessions = vec![
+            session(1, 50, "hecate-crossroads", out("DP-1"), false),
+            session(2, 90, "crossroads", out("DP-1"), false),
+        ];
+        let m = marks(&sessions, &casts, &[], 10, |_| false);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!(m[0].stop, Stop::Compositor(vec![2]));
     }
 
     #[test]
