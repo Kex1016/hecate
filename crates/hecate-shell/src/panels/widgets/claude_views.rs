@@ -318,6 +318,8 @@ fn sessions<'a>(v: &V<'a>, free: bool, clearing: bool) -> El<'a> {
                 format!("{} · {} {}", r.name, r.verb, r.subject),
             )
             .ink(Ink::Muted)
+            .width(Length::Fill)
+            .wrap()
             .into(),
         ]));
         kids.push(common::drawn(

@@ -327,6 +327,27 @@ fn the_panel_says_that_a_command_was_cut() {
     assert!(height(true) > height(false));
 }
 
+/// Two tools with the same values must not look the same.
+#[test]
+fn the_panel_names_the_tool_a_request_uses() {
+    let ctx = still();
+    let drawn = |tool: &str| {
+        let mut s = (*asked("one")).clone();
+        s.requests[0].verb = "use".into();
+        s.requests[0].subject = tool.into();
+        s.requests[0].detail = r#"{"id": 7}"#.into();
+        let mut p = ClaudeSessions {
+            open: true,
+            ..Default::default()
+        };
+        let _ = p.on_bridge(s.into(), &ctx);
+        let size = haiiro_iced::iced::Size::new(WIDTH, 900.);
+        haiiro_iced::testing::Ui::sized(p.window(&ctx), size).draw()
+    };
+    assert!(drawn("files: read") == drawn("files: read"));
+    assert!(drawn("files: read") != drawn("files: wipe"));
+}
+
 /// Eleven short lines fit in the characters, not in the block.
 #[test]
 fn a_command_of_many_lines_has_room_for_the_line_that_says_so() {

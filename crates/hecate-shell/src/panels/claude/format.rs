@@ -212,6 +212,18 @@ pub fn clock(epoch_secs: i64) -> String {
     }
 }
 
+/// `wants to run:`, the line over a request's command. Where the command is only what a tool is
+/// given, the line names the tool too.
+pub fn wants(r: &Request) -> String {
+    let verb = if r.verb.is_empty() { "use" } else { &r.verb };
+    let what = if r.subject.is_empty() { &r.tool } else { &r.subject };
+    if matches!(verb, "use" | "start") && !r.detail.is_empty() {
+        format!("wants to {verb} {what}:")
+    } else {
+        format!("wants to {verb}:")
+    }
+}
+
 /// How the session's name reads on a toast or card: `~/src/cakeos`.
 pub fn repo(dir: &str, cwd: &str) -> String {
     if dir.is_empty() {
@@ -224,6 +236,25 @@ pub fn repo(dir: &str, cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_is_named_over_its_values_only() {
+        let r = |verb: &str, subject: &str, detail: &str| {
+            wants(&Request {
+                verb: verb.into(),
+                subject: subject.into(),
+                tool: "a__tool".into(),
+                detail: detail.into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(r("use", "files: read", "{}"), "wants to use files: read:");
+        assert_eq!(r("", "", "{}"), "wants to use a__tool:");
+        assert_eq!(r("start", "Explore", "find it"), "wants to start Explore:");
+        // here the block under it says it
+        assert_eq!(r("use", "files: read", ""), "wants to use:");
+        assert_eq!(r("run", "nix build", "nix build .#x"), "wants to run:");
+    }
 
     fn s(id: &str, state: &str, updated: i64) -> Session {
         Session {

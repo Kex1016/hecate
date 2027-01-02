@@ -145,6 +145,42 @@ fn the_sessions_widget_shows_the_command_it_allows() {
     assert!(height(&cut) > height(&one), "it says that there was more");
 }
 
+/// Two tools with the same values must not look the same, however long their names are.
+#[test]
+fn the_sessions_widget_names_the_tool_a_request_uses() {
+    use crate::services::claude::bridge;
+    let ctx = Ctx::new(Arc::new(Config::default()));
+    let drawn = |tool: &str| {
+        let mut w = Widgets::default();
+        w.claude.bridge = Some(Arc::new(bridge::State {
+            sessions: vec![bridge::Session {
+                id: "s".into(),
+                state: "waiting".into(),
+                ..Default::default()
+            }],
+            requests: vec![bridge::Request {
+                id: "r".into(),
+                session_id: "s".into(),
+                name: "a-project-with-a-name".into(),
+                verb: "use".into(),
+                subject: format!("a server with a long name: {tool}"),
+                detail: r#"{"id": 7}"#.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        let v = V {
+            w: &w,
+            ctx: &ctx,
+            now: Local::at(0),
+        };
+        let view = views::view(&v, "claudeSessions", false, false).unwrap();
+        haiiro_iced::testing::Ui::sized(view, Size::new(460., 800.)).draw()
+    };
+    assert!(drawn("read") == drawn("read"));
+    assert!(drawn("read") != drawn("wipe"));
+}
+
 /// One came in after the question was asked: it was never looked at.
 #[test]
 fn clearing_the_rest_leaves_what_the_digest_never_saw() {

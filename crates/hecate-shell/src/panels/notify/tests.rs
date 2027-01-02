@@ -534,6 +534,21 @@ fn a_command_that_was_cut_can_only_be_looked_at() {
     assert_eq!(pad::press(&n, &ask), pad::Press::Look(None));
 }
 
+/// Two tools with the same values must not look the same.
+#[test]
+fn a_request_to_use_a_tool_names_it() {
+    let drawn = |tool: &str| {
+        let (ask, mut n) = asking(r#"{"id": 7}"#);
+        let r = &mut Arc::make_mut(&mut n.bridge).requests[0];
+        r.verb = "use".into();
+        r.subject = tool.into();
+        let size = iced::Size::new(1000., 900.);
+        haiiro_iced::testing::Ui::sized(pad::card(&n, &ask), size).draw()
+    };
+    assert!(drawn("files: read") == drawn("files: read"));
+    assert!(drawn("files: read") != drawn("files: wipe"));
+}
+
 #[test]
 fn a_no_is_never_the_gold_button() {
     assert!(refuses("Deny") && refuses("no") && !refuses("look") && !refuses("allow"));
