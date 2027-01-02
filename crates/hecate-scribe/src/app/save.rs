@@ -201,9 +201,14 @@ pub fn real_path(path: &Path) -> Option<PathBuf> {
 /// this user can't give.
 fn replace(target: &Path, bytes: &[u8], now: Option<&std::fs::Metadata>) -> Result<bool, SaveError> {
     let dir = target.parent().unwrap_or(Path::new("/"));
-    // the name may be as long as names get already, and the rest has to fit
+    // the name may be as long as names get already, and the rest has to fit; not cut inside a
+    // character, since FAT takes UTF-8 only
     let name = target.file_name().unwrap_or_default().as_bytes();
-    let name = OsStr::from_bytes(&name[..name.len().min(200)]);
+    let mut end = name.len().min(200);
+    while end < name.len() && end > 196 && name[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    let name = OsStr::from_bytes(&name[..end]);
     let mode = now.map_or(0o644, |m| m.mode() & 0o7777);
     let mut tmp = None;
     for n in 0..32 {
