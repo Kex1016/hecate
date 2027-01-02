@@ -529,7 +529,8 @@ async fn watch(io: &mut Io<Bluetooth>) -> zbus::Result<()> {
                 match incoming {
                     agent::Incoming::Ask { device, ask, reply } => {
                         let d = known.devices.get(&device);
-                        let open = known.adapters.values().any(|a| a.discoverable || a.pairable);
+                        // not `pairable`: BlueZ has it on by default, so it says nothing about the user
+                        let open = known.adapters.values().any(|a| a.discoverable);
                         let cx = agent::Context {
                             name: d.map(|d| d.name.clone()).unwrap_or_else(|| agent::address_of(&device)),
                             icon: d.map(|d| d.icon.clone()).unwrap_or_default(),

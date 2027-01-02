@@ -17,6 +17,9 @@ struct FakeAdapter {
     discoverable_timeout: u32,
 }
 
+/// BlueZ's default, and nothing in the shell turns it off.
+const PAIRABLE: bool = true;
+
 #[interface(name = "org.bluez.Adapter1")]
 impl FakeAdapter {
     #[zbus(property)]
@@ -26,6 +29,10 @@ impl FakeAdapter {
     #[zbus(property)]
     fn alias(&self) -> String {
         "hci0".into()
+    }
+    #[zbus(property)]
+    fn pairable(&self) -> bool {
+        PAIRABLE
     }
     #[zbus(property)]
     fn powered(&self) -> bool {
@@ -418,13 +425,11 @@ async fn follows_bluez() {
         .expect("pair refused");
     assert!(!s.device(pad).unwrap().paired && s.pairing.is_none());
 
-    // A pairing the device starts while the adapter is closed: refused without a dialog.
-    let r = ask_agent::<()>(
-        &conn,
-        "RequestAuthorization",
-        &(OwnedObjectPath::try_from(pad).unwrap(),),
-    )
-    .await;
+    // A pairing the device starts while the computer is hidden: refused without a dialog.
+    assert!(h.state().adapter().is_some_and(|a| a.pairable && !a.discoverable));
+    let body = (OwnedObjectPath::try_from(pad).unwrap(),);
+    let asked = ask_agent::<()>(&conn, "RequestAuthorization", &body);
+    let r = tokio::time::timeout(t, asked).await.expect("refused at once");
     assert!(r.unwrap_err().to_string().contains("org.bluez.Error.Rejected"));
     assert!(h.state().pairing.is_none());
 
