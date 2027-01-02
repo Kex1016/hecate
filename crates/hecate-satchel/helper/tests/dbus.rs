@@ -169,6 +169,25 @@ fn every_prompt_says_what_it_is_for() {
         assert!(!said.contains(['\n', '\u{202e}']), "{said}");
     });
 }
+
+#[test]
+fn a_name_as_long_as_names_get_is_copied() {
+    zbus::block_on(async {
+        let Some(r) = rig().await else { return };
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let src = base.join("src.txt");
+        std::fs::write(&src, "x").unwrap();
+        let h = HelperProxy::new(&r.client).await.unwrap();
+        let name = "n".repeat(255);
+        let f = std::fs::File::open(&src).unwrap();
+        h.copy(bytes(&base), name.as_bytes(), Fd::from(f.as_fd()), false)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(base.join(name)).unwrap(), b"x");
+    });
+}
+
 fn rustix_uid() -> u32 {
     // SAFETY: geteuid has no preconditions.
     unsafe extern "C" {

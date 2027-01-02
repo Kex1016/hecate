@@ -194,11 +194,13 @@ pub fn open_dir(dir: &Path) -> Result<OwnedFd> {
     .map_err(|e| Error::io(dir, e))
 }
 
+/// Keeps the start of `name`, which may already be as long as a name can be.
 fn temp_name(name: &OsStr) -> OsString {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     let mut t = OsString::from(".");
-    t.push(name);
+    let name = name.as_bytes();
+    t.push(OsStr::from_bytes(&name[..name.len().min(200)]));
     t.push(format!(
         ".satchel-{}-{}",
         std::process::id(),
