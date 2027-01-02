@@ -349,6 +349,7 @@ impl Shared {
             let kept = store.kept.clone();
             let mut out = f(&mut store);
             out.extend(store.drop_spent());
+            out.extend(store.drop_old());
             lock(&self.undelivered).retain(|id| store.get(*id).is_some_and(|n| n.popup));
             self.publish(&store);
             if persist {
@@ -503,10 +504,10 @@ async fn serve(io: &mut Io<Notifications>) -> zbus::Result<()> {
         .await?;
     let dbus = DBusProxy::new(&conn).await?;
     let mut acquired = dbus.receive_name_acquired().await?;
-    let mut lost = dbus.receive_name_lost().await?;
-    let reply = conn
-        .request_name_with_flags(BUS_NAME, RequestNameFlags::AllowReplacement.into())
-        .await?;
+    // Nobody may take the name while we have it: its owner reads every notification and can answer
+    // it, questions included.
+    let no_flags = std::iter::empty::<RequestNameFlags>().collect(); // zbus' default allows it
+    let reply = conn.request_name_with_flags(BUS_NAME, no_flags).await?;
     let ownership = match reply {
         RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => Ownership::Owned,
         _ => Ownership::Waiting,
@@ -540,11 +541,6 @@ async fn serve(io: &mut Io<Notifications>) -> zbus::Result<()> {
                 if signal.args().is_ok_and(|a| a.name() == BUS_NAME) {
                     tracing::info!("notifications: now serving {BUS_NAME}");
                     io.state.modify(|s| s.ownership = Ownership::Owned);
-                }
-            }
-            Some(signal) = lost.next() => {
-                if signal.args().is_ok_and(|a| a.name() == BUS_NAME) {
-                    io.state.modify(|s| s.ownership = Ownership::Waiting);
                 }
             }
             Ok(()) = config.changed() => {
@@ -807,6 +803,7 @@ pub(crate) fn incoming(
         transient: b("transient"),
         resident: b("resident"),
         claude_request: hints.contains_key("x-hecate-claude-request"),
+        request_id: word(s("x-hecate-claude-request").unwrap_or_default()),
         progress: hints.get("value").and_then(|v| progress_value(v)),
         expire_timeout: -1,
     }

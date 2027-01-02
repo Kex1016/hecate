@@ -91,10 +91,74 @@ pub fn wrap_lines(text: &str, cells: usize) -> Vec<String> {
 /// The most lines shown of a command that asks for an answer.
 const MAX_LINES: usize = 10;
 
+/// What a place leaves out of a command that asks for an answer. Whoever draws it has to say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    Nothing,
+    /// So many lines.
+    Lines(usize),
+    /// What was cut off before it got here, nobody knows how much.
+    Cut,
+    /// Blanks, so many that what they part may not be seen as one command.
+    Gaps,
+}
+
+impl Rest {
+    /// `+3 more lines`, for a line that says where to read it all; none when all of it is there.
+    fn words(self) -> Option<String> {
+        match self {
+            Rest::Nothing => None,
+            Rest::Lines(n) => Some(more_lines(n)),
+            Rest::Cut => Some("cut short".into()),
+            Rest::Gaps => Some("long gaps left out".into()),
+        }
+    }
+
+    pub fn in_the_terminal(self) -> Option<String> {
+        Some(format!(
+            "{}: answer in the terminal to see all of it",
+            self.words()?
+        ))
+    }
+
+    /// For a toast: the panel has room for more lines, but no more than the shell was given.
+    pub fn in_the_panel(self) -> Option<String> {
+        match self {
+            Rest::Lines(_) => Some(format!(
+                "{}, the panel shows more of it (Mod+Shift+/)",
+                self.words()?
+            )),
+            _ => self.in_the_terminal(),
+        }
+    }
+}
+
 /// What a place shows of a command: whole lines only, up to about `max` characters and never
-/// more than [`MAX_LINES`], and how many lines are not shown. Whoever draws it has to say so.
-pub fn shown(command: &str, max: usize, cells: usize) -> (Vec<String>, usize) {
-    shown_lines(command.trim(), max, MAX_LINES, cells)
+/// more than [`MAX_LINES`], and what it leaves out. `cut`: the command was cut on its way here.
+/// Blanks fall away when the lines are made, so a command that fits isn't always all there.
+pub fn shown(command: &str, cut: bool, max: usize, cells: usize) -> (Vec<String>, Rest) {
+    let (lines, more) = shown_lines(command.trim(), max, MAX_LINES, cells);
+    let rest = if cut {
+        Rest::Cut
+    } else if more > 0 {
+        Rest::Lines(more)
+    } else if long_gap(command) {
+        Rest::Gaps
+    } else {
+        Rest::Nothing
+    };
+    (lines, rest)
+}
+
+/// Blanks in a row that no indentation needs.
+const GAP: usize = 40;
+
+fn long_gap(text: &str) -> bool {
+    let mut run = 0;
+    text.chars().any(|c| {
+        run = if c.is_whitespace() { run + 1 } else { 0 };
+        run >= GAP
+    })
 }
 
 pub fn shown_lines(text: &str, max: usize, max_lines: usize, cells: usize) -> (Vec<String>, usize) {
@@ -221,21 +285,56 @@ mod tests {
     #[test]
     fn what_is_left_out_of_a_command_is_counted() {
         let ten = ["echo"; 10].join("\n");
-        assert_eq!(shown(&ten, 600, 76).1, 0);
-        let (lines, more) = shown(&format!("{ten}\nrm -rf x"), 600, 76);
-        assert_eq!((lines.len(), more), (10, 1));
-        let (lines, more) = shown(&"x".repeat(400), 240, 50);
-        assert_eq!((lines.len(), more), (5, 3));
-        let (lines, _) = shown(&"漢".repeat(60), 600, 50);
+        assert_eq!(shown(&ten, false, 600, 76).1, Rest::Nothing);
+        let (lines, more) = shown(&format!("{ten}\nrm -rf x"), false, 600, 76);
+        assert_eq!((lines.len(), more), (10, Rest::Lines(1)));
+        let (lines, more) = shown(&"x".repeat(400), false, 240, 50);
+        assert_eq!((lines.len(), more), (5, Rest::Lines(3)));
+        let (lines, _) = shown(&"漢".repeat(60), false, 600, 50);
         assert!(
             lines.iter().all(|l| haiiro_iced::text::cells(l) <= 50),
             "{lines:?}"
         );
-        assert_eq!(shown("", 600, 76), (vec![], 0));
+        assert_eq!(shown("", false, 600, 76), (vec![], Rest::Nothing));
         assert_eq!(
             (more_lines(1), more_lines(2)),
             ("+1 more line".into(), "+2 more lines".into())
         );
+    }
+
+    /// Padding falls away when the lines are made, and the end of the command with it if it was
+    /// cut: what is left looks like all of it.
+    #[test]
+    fn a_command_that_was_cut_or_has_long_gaps_is_not_all_there() {
+        let spaces = " ".repeat(3000);
+        let breaks = "\n".repeat(3000);
+        for padded in [
+            format!("echo hi{spaces}"),
+            breaks,
+            "echo hi".to_owned(),
+            ["echo"; 12].join("\n"),
+        ] {
+            assert_eq!(shown(&padded, true, 600, 76).1, Rest::Cut, "{:.20}", padded);
+        }
+        for (gap, n) in [
+            (" ", 200),
+            ("\n", 200),
+            (" \n", 30),
+            ("\u{a0}", 50),
+            ("\u{3000}", 50),
+        ] {
+            let gap = gap.repeat(n);
+            for c in [
+                format!("{gap}rm -rf x"),
+                format!("echo hi{gap}"),
+                format!("a{gap}; b"),
+            ] {
+                assert_ne!(shown(&c, false, 9000, 76).1, Rest::Nothing, "{c:?}");
+            }
+        }
+        let deep = "if x {\n\n                    echo  hi\n}";
+        assert_eq!(shown(deep, false, 600, 76).1, Rest::Nothing, "what people write");
+        assert!(Rest::Cut.in_the_panel().unwrap().contains("in the terminal"));
     }
 
     /// A rule for every project must not read as one for this repository.

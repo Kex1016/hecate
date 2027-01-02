@@ -20,7 +20,7 @@
 //! - Only bluetoothd may ask: a call from any other bus name is refused before it reaches the
 //!   dialog (the system bus policy should already stop it; root could still send one).
 //! - A pairing the device started (not this shell) is refused at once unless the adapter is
-//!   discoverable or pairable, that is, unless the user opened it for pairing.
+//!   discoverable, that is, unless the user opened it for pairing.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -457,7 +457,7 @@ pub(super) struct Context {
     pub icon: String,
     /// This shell asked to pair with it.
     pub ours: bool,
-    /// The user opened the adapter for pairing (discoverable or pairable).
+    /// The user opened the adapter for pairing (made it discoverable).
     pub open: bool,
 }
 

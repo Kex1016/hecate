@@ -154,6 +154,15 @@ def one_line(value, limit):
     return text(" ".join(value.split()), limit) if isinstance(value, str) else ""
 
 
+# Blanks in a row that no indentation needs, like `long_gap` in src/panels/claude/format.rs.
+GAP = re.compile(r"\s{40}")
+
+
+def shortened(value, limit):
+    """Whether `one_line` leaves out some of `value`: its end, or a gap long enough to hide in."""
+    return isinstance(value, str) and (len(" ".join(value.split())) > limit or bool(GAP.search(value)))
+
+
 def command_subject(command):
     """The few words that name a shell command: "nix build", "git push", "touch"."""
     stripped = command.strip() if isinstance(command, str) else ""
@@ -191,6 +200,11 @@ def describe(tool, tool_input, cwd="", home=""):
 
     "<dir> wants to <verb> <subject>" is the toast's line, `detail` the whole command, path
     or URL, and `activity` what the session shows while the call runs."""
+    return describe_call(tool, tool_input, cwd, home)[:4]
+
+
+def describe_call(tool, tool_input, cwd="", home=""):
+    """`describe`, and whether `detail` (or the name that stands in for it) was cut short."""
     data = tool_input if isinstance(tool_input, dict) else {}
     tool = tool if isinstance(tool, str) else ""
     path = data.get("file_path") or data.get("notebook_path") or data.get("path") or ""
@@ -201,38 +215,43 @@ def describe(tool, tool_input, cwd="", home=""):
     if tool in ("Bash", "PowerShell", "Monitor"):
         command = data.get("command") if isinstance(data.get("command"), str) else ""
         subject = command_subject(command)
-        return "run", subject, text(command), "running " + subject
+        return "run", subject, text(command), "running " + subject, len(command) > MAX_DETAIL
     if tool in ("Edit", "MultiEdit", "NotebookEdit"):
-        return "edit", name or "a file", text(rel), "editing " + (rel or "a file")
+        return "edit", name or "a file", text(rel), "editing " + (rel or "a file"), len(rel) > MAX_DETAIL
     if tool == "Write":
-        return "write", name or "a file", text(rel), "writing " + (rel or "a file")
+        return "write", name or "a file", text(rel), "writing " + (rel or "a file"), len(rel) > MAX_DETAIL
     if tool == "Read":
-        return "read", name or "a file", text(rel), "reading " + (rel or "a file")
+        return "read", name or "a file", text(rel), "reading " + (rel or "a file"), len(rel) > MAX_DETAIL
     if tool in ("Glob", "Grep"):
         pattern = one_line(data.get("pattern"), 60) or "files"
-        return "search", pattern, text((pattern + " in " + rel) if rel else pattern), "searching " + pattern
+        detail = (pattern + " in " + rel) if rel else pattern
+        cut = shortened(data.get("pattern"), 60) or len(detail) > MAX_DETAIL
+        return "search", pattern, text(detail), "searching " + pattern, cut
     if tool == "WebFetch":
         url = data.get("url") if isinstance(data.get("url"), str) else ""
         host = host_of(url) or "a page"
-        return "fetch", host, text(url), "fetching " + host
+        return "fetch", host, text(url), "fetching " + host, len(url) > MAX_DETAIL
     if tool == "WebSearch":
         query = one_line(data.get("query"), 200)
-        return "search", "the web", query, "searching the web"
+        return "search", "the web", query, "searching the web", shortened(data.get("query"), 200)
     if tool in ("Agent", "Task"):
         kind = one_line(data.get("subagent_type"), 40) or "an agent"
         about = one_line(data.get("description"), 200)
-        return "start", kind, about, "running " + kind + (": " + about if about else "")
+        cut = shortened(data.get("subagent_type"), 40) or shortened(data.get("description"), 200)
+        return "start", kind, about, "running " + kind + (": " + about if about else ""), cut
     if tool == "AskUserQuestion":
-        return "ask", "you a question", "", "asking a question"
+        return "ask", "you a question", "", "asking a question", False
     if tool == "ExitPlanMode":
-        return "leave", "plan mode", text(data.get("plan")), "presenting its plan"
+        plan = data.get("plan")
+        return "leave", "plan mode", text(plan), "presenting its plan", isinstance(plan, str) and len(plan) > MAX_DETAIL
+    detail = json.dumps(data, sort_keys=True, default=str) if data else ""
     if tool.startswith("mcp__"):
         parts = tool.split("__", 2)
         subject = (parts[1] + ": " + parts[2]) if len(parts) == 3 else tool
-        detail = text(json.dumps(data, sort_keys=True, default=str)) if data else ""
-        return "use", text(subject, 60), detail, "using " + text(subject, 60)
-    detail = text(json.dumps(data, sort_keys=True, default=str)) if data else ""
-    return "use", text(tool, 60) or "a tool", detail, "using " + (text(tool, 60) or "a tool")
+        cut = len(subject) > 60 or len(detail) > MAX_DETAIL
+        return "use", text(subject, 60), text(detail), "using " + text(subject, 60), cut
+    cut = len(tool) > 60 or len(detail) > MAX_DETAIL
+    return "use", text(tool, 60) or "a tool", text(detail), "using " + (text(tool, 60) or "a tool"), cut
 
 
 def always_entry_ok(entry):
@@ -353,6 +372,7 @@ class Store:
             "subject": r["subject"],
             "title": "%s wants to %s %s" % (brief(directory) or "claude", r["verb"], r["subject"]),
             "detail": r["detail"],
+            "detailCut": r["detail_cut"],
             "input": r["input"],
             "agentType": r["agent_type"],
             "createdAt": int(r["created"] * 1000),
@@ -584,7 +604,7 @@ class Store:
         hook_input = message["input"]
         client = message.get("client") or {}
         tool = text(hook_input.get("tool_name"), 200)
-        verb, subject, detail, activity = describe(tool, hook_input.get("tool_input"), s["cwd"], self.home)
+        verb, subject, detail, activity, cut = describe_call(tool, hook_input.get("tool_input"), s["cwd"], self.home)
         s["activity"] = text(activity, 200)
         s["tool"] = text(tool, 80)
         s["turn_started"] = s["turn_started"] or now
@@ -609,6 +629,7 @@ class Store:
             "verb": verb,
             "subject": subject,
             "detail": detail,
+            "detail_cut": cut or bool(message.get("cut")),
             "input": tool_input if isinstance(tool_input, dict) else {},
             "agent_type": text(hook_input.get("agent_type"), 80) if hook_input.get("agent_id") else "",
             "created": now,

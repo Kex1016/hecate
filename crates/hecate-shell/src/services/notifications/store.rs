@@ -14,6 +14,8 @@
 //!   `notifications.timeout` when the app left it to the server (-1). 0 never times out.
 //!   Urgent ones (critical, the `permission` category, Claude asking to allow something) never
 //!   time out, nor does one that is `pinned` (a reply is being typed in it). A timed-out popup stays in the history, except a transient one, which goes.
+//! - The history holds the newest [`HISTORY`] closed ones; what is on screen or waits for an
+//!   answer is never dropped.
 //! - The history is `$XDG_CACHE_HOME/quickshell/notifications/notifications.json`, written on
 //!   every add and remove, in the QML shell's format (hecate-mcp reads it too). The picture of
 //!   a notification is deleted with it.
@@ -29,6 +31,8 @@ use serde_json::Value;
 use super::rules::{self, Hush, Rules, Switch, Why};
 use crate::panels::widgets::time::Local;
 
+/// How many closed notifications the history holds; the oldest ones go first.
+const HISTORY: usize = 500;
 /// How many apps are remembered; the ones not heard of for longest go first.
 const APPS: usize = 100;
 
@@ -131,6 +135,8 @@ pub struct Notification {
     pub resident: bool,
     /// A Claude permission request (hint `x-hecate-claude-request`).
     pub claude_request: bool,
+    /// The session's request it says it is about, by that hint. Any program can say so.
+    pub request_id: String,
     /// Never times out (see [`is_urgent`]).
     pub urgent: bool,
     /// The `value` hint, 0 to 100: how far a copy or download has got.
@@ -155,6 +161,11 @@ impl Notification {
     /// The name its app's rule is under.
     pub fn key(&self) -> String {
         rules::key(&self.app_name)
+    }
+
+    /// On screen, or waiting for an answer.
+    fn open(&self) -> bool {
+        self.popup || (self.live && (self.urgent || self.claude_request))
     }
 
     /// A copy or download that is still going.
@@ -208,6 +219,7 @@ pub struct Incoming {
     pub transient: bool,
     pub resident: bool,
     pub claude_request: bool,
+    pub request_id: String,
     /// The `value` hint, 0 to 100.
     pub progress: Option<u8>,
     pub reply: Option<ReplyLine>,
@@ -281,11 +293,13 @@ pub struct Store {
 impl Store {
     pub fn new(list: Vec<Notification>) -> Store {
         let next_id = list.iter().map(|n| n.id).max().unwrap_or(0).saturating_add(1);
-        Store {
+        let mut store = Store {
             list,
             next_id: next_id.max(1),
             ..Default::default()
-        }
+        };
+        store.drop_old();
+        store
     }
 
     fn take_id(&mut self) -> u32 {
@@ -471,6 +485,7 @@ impl Store {
             transient: n.transient,
             resident: n.resident,
             claude_request: n.claude_request,
+            request_id: n.request_id,
             urgent,
             progress: n.progress,
             live: true,
@@ -598,6 +613,24 @@ impl Store {
                 out.push(Outgoing::Closed(id, CloseReason::Expired));
             }
         }
+        out
+    }
+
+    /// The history has an end: every change goes through all of it. What is still open stays.
+    pub fn drop_old(&mut self) -> Vec<Outgoing> {
+        let closed = self.list.iter().filter(|n| !n.open()).count();
+        let mut over = closed.saturating_sub(HISTORY);
+        let mut out = Vec::new();
+        self.list.retain(|n| {
+            if over == 0 || n.open() {
+                return true;
+            }
+            over -= 1;
+            if n.live {
+                out.push(Outgoing::Closed(n.id, CloseReason::Expired));
+            }
+            false
+        });
         out
     }
 

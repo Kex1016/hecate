@@ -148,14 +148,15 @@ pub struct Fakes {
 pub async fn fakes() -> Option<Fakes> {
     let bus = testing::bus()?;
     let (store, casts, keys) = (Store::default(), Casts::default(), Keys::default());
-    let a = testing::client(bus).await;
-    a.object_server().at(STORE_PATH, store.clone()).await.unwrap();
-    let b = testing::client(bus).await;
-    b.object_server()
-        .at(CROSSROADS_PATH, casts.clone())
-        .await
+    // Served from the start: objects added to an open connection may miss the first call.
+    let peer = || zbus::connection::Builder::address(bus.address.as_str()).unwrap();
+    let a = peer().serve_at(STORE_PATH, store.clone()).unwrap();
+    let a = a.build().await.unwrap();
+    let b = peer()
+        .serve_at(CROSSROADS_PATH, casts.clone())
+        .and_then(|b| b.serve_at(CROSSROADS_PATH, keys.clone()))
         .unwrap();
-    b.object_server().at(CROSSROADS_PATH, keys.clone()).await.unwrap();
+    let b = b.build().await.unwrap();
     let at = At {
         conn: testing::client(bus).await,
         store: a.unique_name().unwrap().to_string(),
