@@ -252,21 +252,24 @@ fn the_card_in_hand_stays_when_a_copy_comes_in() {
     assert_eq!(hand(&l), "b");
     l.inputs.clips.insert(0, "4\td".into());
     assert_eq!(hand(&l), "b");
-    // a Delete in what was typed edits that, and nothing else
-    let _ = l.update(Message::Input("vb".into()), &ctx());
-    let _ = l.update(Message::Input("b".into()), &ctx());
-    let held = hand(&l);
-    press_key(&mut l, Named::Delete);
-    assert_eq!(hand(&l), held);
-    let _ = l.update(Message::Input(String::new()), &ctx());
-    l.edited = false;
-    l.chosen = None;
-    press_key(&mut l, Named::ArrowRight);
-    press_key(&mut l, Named::ArrowRight);
-    assert_eq!(hand(&l), "b");
     // forgotten: the one before it is next in hand, as there is none after it
     press_key(&mut l, Named::Delete);
     assert_eq!(hand(&l), "c");
+}
+
+/// The field sees a Delete first: one that took a character forgets no card.
+#[test]
+fn a_delete_in_what_was_typed_forgets_no_copy() {
+    let mut l = launcher();
+    let _ = l.show("v xy".into());
+    l.inputs.clips = vec!["2\txc".into(), "1\txb".into()];
+    let _ = l.update(Message::Input("x".into()), &ctx());
+    assert_eq!((l.mode(), hand(&l)), (Mode::Clipboard, "xc".into()));
+    press_key(&mut l, Named::Delete);
+    assert_eq!(hand(&l), "xc");
+    // with nothing left to take in the field it is the card's
+    press_key(&mut l, Named::Delete);
+    assert_eq!(hand(&l), "xb");
 }
 
 /// Every mode, on every screen, with nothing and with answers: it lays out and draws.
