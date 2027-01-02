@@ -231,7 +231,11 @@ bridge.py to the shell:
 
 `state` is the whole list, sent after every change and before the events that came with it,
 so a handler of `permissionRequested` already finds the request in the list. The session and
-request objects are described field by field in `src/services/claude/parse/`. `outcome` is `allow`,
+request objects are described field by field in `src/services/claude/parse/`. A request that
+can be allowed for good has the whole rule in `alwaysLabel` and where it is written down in `alwaysWhere` (`session`,
+`localSettings`, `projectSettings` or `userSettings`); the button says which. An offer whose rules take more than 300
+characters is passed over, because nobody could read what they agree to. In everything that is shown beside an answer, characters that
+don't draw as themselves (controls, direction marks, zero-width ones) are spelled out, like `\u{202e}`. `outcome` is `allow`,
 `allowAlways` or `deny` (answered from the shell), `terminal` (answered there, or the hook went
 away), `handedBack` or `expired`.
 

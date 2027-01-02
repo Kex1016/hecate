@@ -59,6 +59,7 @@ MAX_SESSIONS = 200
 MAX_REQUESTS = 64
 MAX_SUMMARY = 400
 MAX_DETAIL = 2000
+MAX_RULES = 300  # a suggested rule list longer than this can't be shown whole, so it isn't offered
 MAX_CALLS = 64
 ENDED_TTL = 30 * 60  # seconds an exited session with a result stays listed
 SILENT_TTL = 12 * 3600  # seconds a session whose process is unknown may stay silent
@@ -92,6 +93,26 @@ def text(value, limit=MAX_DETAIL):
     if not isinstance(value, str):
         return ""
     return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+# Characters that draw as nothing or turn the text around them, like `visible` in
+# src/services/updates/text.rs: a command must read as what will run.
+HIDDEN = re.compile(
+    "[\x00-\x09\x0b-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+    "\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
+    "\U000e0000-\U000e0fff]"
+)
+
+
+def spelled(value):
+    """`value` for the screen: what would not show is spelled out (`\\u{202e}`), a tab is four spaces."""
+    return HIDDEN.sub(lambda m: "    " if m.group() == "\t" else "\\u{%x}" % ord(m.group()), value)
+
+
+def spell(fields, *names):
+    for name in names:
+        fields[name] = spelled(fields[name])
+    return fields
 
 
 def number(value):
@@ -225,7 +246,9 @@ def always_entry_ok(entry):
 
 
 def always_choice(suggestions, home=""):
-    """(index, label) of the allow rule "always" applies, or (-1, "") when none was offered."""
+    """(index, label) of the allow rules "always" applies, or (-1, "") when none was offered.
+
+    The label names every rule: a list too long to show whole is passed over."""
     if not isinstance(suggestions, list):
         return -1, ""
     for index, entry in enumerate(suggestions):
@@ -240,7 +263,9 @@ def always_choice(suggestions, home=""):
                 content = short if short.startswith("~") else content
             rules.append(rule["toolName"] + ("(" + content + ")" if isinstance(content, str) and content else ""))
         where = DESTINATIONS.get(entry.get("destination"), "")
-        return index, text((", ".join(rules) + " " + where).strip(), 200)
+        label = (", ".join(rules) + " " + where).strip()
+        if len(label) <= MAX_RULES:
+            return index, label
     return -1, ""
 
 
@@ -288,7 +313,7 @@ class Store:
         return out
 
     def public_session(self, s):
-        return {
+        return spell({
             "id": s["id"],
             "cwd": s["cwd"],
             "dir": tilde(s["cwd"], self.home),
@@ -297,9 +322,9 @@ class Store:
             "waitingFor": s["waiting_for"] if s["state"] == "waiting" else "",
             "activity": s["activity"] if s["state"] in ("working", "waiting") else "",
             "tool": s["tool"] if s["state"] in ("working", "waiting") else "",
-            "summary": s["summary"],
+            "summary": HIDDEN.sub("", s["summary"]),  # words to read, not to answer: an emoji's joiners just go
             "error": s["error"],
-            "message": s["message"],
+            "message": HIDDEN.sub("", s["message"]),
             "permissionMode": s["permission_mode"],
             "model": s["model"],
             "startedAt": int(s["started"] * 1000),
@@ -311,13 +336,13 @@ class Store:
             "subagents": s["subagents"],
             "ended": s["ended"] > 0,
             "requests": [r["id"] for r in self.requests.values() if r["session"] == s["id"]],
-        }
+        }, "dir", "name", "activity", "tool", "error", "model")
 
     def public_request(self, r):
         s = self.sessions.get(r["session"])
         cwd = s["cwd"] if s else r["cwd"]
         directory = tilde(cwd, self.home)
-        return {
+        return spell({
             "id": r["id"],
             "sessionId": r["session"],
             "cwd": cwd,
@@ -333,7 +358,8 @@ class Store:
             "createdAt": int(r["created"] * 1000),
             "canAlways": r["always"] >= 0,
             "alwaysLabel": r["always_label"],
-        }
+            "alwaysWhere": r["always_where"],
+        }, "dir", "name", "tool", "verb", "subject", "title", "detail", "agentType", "alwaysLabel")
 
     def snapshot(self):
         sessions = sorted(self.sessions.values(), key=lambda s: (STATE_ORDER.get(s["state"], 9), s["started"], s["id"]))
@@ -571,7 +597,9 @@ class Store:
         if message["id"] in self.requests or len(self.requests) >= MAX_REQUESTS:
             return ("pass", "too many requests")
         call_hash = text(client.get("input_hash"), 64)
-        index, label = always_choice(hook_input.get("permission_suggestions"), self.home)
+        suggestions = hook_input.get("permission_suggestions")
+        index, label = always_choice(suggestions, self.home)
+        where = suggestions[index].get("destination") if index >= 0 else ""
         tool_input = hook_input.get("tool_input")
         r = self.requests[message["id"]] = {
             "id": message["id"],
@@ -586,6 +614,7 @@ class Store:
             "created": now,
             "always": index,
             "always_label": label,
+            "always_where": where if isinstance(where, str) and where in DESTINATIONS else "",
             "input_hash": call_hash,
             "tool_use_id": s["calls"].get(call_hash, "") if call_hash else "",
         }

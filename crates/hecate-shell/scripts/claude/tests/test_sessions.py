@@ -138,6 +138,19 @@ class Describe(unittest.TestCase):
         self.assertEqual(sessions.always_choice(None, HOME), (-1, ""))
         self.assertEqual(sessions.always_choice([{"type": "setMode", "mode": "bypassPermissions"}], HOME), (-1, ""))
 
+    def test_always_never_offers_a_rule_it_would_have_to_cut(self):
+        long = dict(RULE, rules=[{"toolName": "Bash", "ruleContent": "x" * 200}, {"toolName": "Bash", "ruleContent": "rm:*"},
+                                 {"toolName": "Bash", "ruleContent": "y" * 200}])
+        self.assertEqual(sessions.always_choice([long], HOME), (-1, ""))
+        self.assertEqual(sessions.always_choice([long, RULE], HOME), (1, "Bash(nix build:*) in this repo"))
+        several = dict(RULE, rules=[{"toolName": "Bash", "ruleContent": "z" * 150}, {"toolName": "Bash", "ruleContent": "rm:*"}])
+        self.assertIn("Bash(rm:*)", sessions.always_choice([several], HOME)[1])
+
+    def test_hidden_characters_are_spelled_out(self):
+        self.assertEqual(sessions.spelled("a\u202eb\u200bc\rd\x1be"), "a\\u{202e}b\\u{200b}c\\u{d}d\\u{1b}e")
+        self.assertEqual(sessions.spelled("one\n\ttwo é 日本"), "one\n    two é 日本")
+        self.assertEqual(sessions.spelled("\U000e0041"), "\\u{e0041}")
+
     def test_terminal(self):
         find = lambda ancestors: sessions.find_terminal({"ancestors": ancestors})  # noqa: E731
         self.assertEqual(find([[400, "claude"], [300, "nu"], [200, "kitty"]])["pid"], 200)
@@ -195,6 +208,10 @@ class Lifecycle(Harness):
     def test_summary_is_capped(self):
         self.send("Stop", last_assistant_message="word " * 1000)
         self.assertLessEqual(len(self.session()["summary"]), sessions.MAX_SUMMARY)
+
+    def test_a_summary_loses_what_does_not_show(self):
+        self.send("Stop", last_assistant_message="done \u2714\ufe0f \u202eevil")
+        self.assertEqual(self.session()["summary"], "done \u2714 evil")
 
     def test_sessions_are_listed_waiting_first(self):
         self.send("Stop", session="done", last_assistant_message="ok")
@@ -299,6 +316,28 @@ class Requests(Harness):
         self.assertEqual((self.session()["state"], self.session()["activity"]), ("idle", ""))
         self.assertIn(("permissionResolved", "terminal"), self.events())
         self.assertFalse(self.store.rejected(rid))
+
+    def test_a_request_shows_what_it_hides(self):
+        _, (_, request) = self.ask("echo ok \u202e# ; rm x\r\u200b", session_title="a\u202eb")
+        self.assertEqual(request["detail"], "echo ok \\u{202e}# ; rm x\\u{d}\\u{200b}")
+        self.assertEqual(request["name"], "a\\u{202e}b")
+        hidden = {"type": "addRules", "behavior": "allow", "destination": "userSettings",
+                  "rules": [{"toolName": "Bash", "ruleContent": "a\u202e:*"}]}
+        _, (_, request) = self.ask("ls", permission_suggestions=[hidden], cwd="/tmp/a\u2066b")
+        self.assertEqual(request["alwaysLabel"], "Bash(a\\u{202e}:*) everywhere")
+        self.assertEqual(request["dir"], "/tmp/a\\u{2066}b")
+        self.assertIn("a\\u{2066}b", request["title"])
+        self.assertEqual(self.session()["cwd"], "/tmp/a\u2066b", "the path itself stays what it is")
+        self.assertEqual(self.session()["dir"], "/tmp/a\\u{2066}b")
+
+    def test_a_request_says_where_always_applies(self):
+        for where in ("session", "localSettings", "projectSettings", "userSettings"):
+            _, (_, request) = self.ask("ls", permission_suggestions=[MODE, dict(RULE, destination=where)])
+            self.assertEqual(request["alwaysWhere"], where)
+        _, (_, request) = self.ask("ls", permission_suggestions=[dict(RULE, destination=7)])
+        self.assertEqual(request["alwaysWhere"], "")
+        _, (_, request) = self.ask("ls", permission_suggestions=[MODE])
+        self.assertEqual(request["alwaysWhere"], "")
 
     def test_allow_once(self):
         rid, _ = self.ask(permission_suggestions=[RULE])

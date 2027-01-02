@@ -6,7 +6,7 @@
 //! by itself: allow, deny and "always in this repo" leave only from a press the person made,
 //! and there is no IPC target or shortcut that answers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use iced::{Alignment, Element, Length, Subscription, Task, event};
 use super::format;
 use super::tint::{self, Target, Tint};
 use super::toasts::{self, Kind, Toasts};
-use crate::core::arm::Held;
+use crate::core::arm::Arm;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{
     Anchor, KeyboardInteractivity, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey,
@@ -46,9 +46,13 @@ const CARD_GAP: f32 = 12.;
 pub static TOASTS_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Room around each toast for the pixelate margin.
 const PAD: f32 = 12.;
-/// A key answers only this long after the request on screen changed, so a keystroke meant for
-/// one command cannot answer the next one.
-const ARM_MS: u64 = 600;
+
+/// Where an answer's button was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Panel,
+    Toast,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -67,7 +71,7 @@ pub enum Message {
     KeyUp(Physical),
     Select(String),
     /// A press on a button: the session, the request on screen when it happened, the answer.
-    Answer(String, String, Decision),
+    Answer(String, String, Decision, Place),
     Go(String),
     Diff(String),
     Dismiss(String),
@@ -75,7 +79,10 @@ pub enum Message {
     Closed,
     Tick,
     Renew,
-    Armed(u64),
+    /// The panel drew this question.
+    Drawn(u64),
+    /// A toast was first drawn where it is now.
+    ToastDrawn(String, u64),
     /// A toast's look button: the terminal, else the panel.
     Look(String),
     ToastDismiss(String),
@@ -92,12 +99,16 @@ pub struct ClaudeSessions {
     usage: Arc<usage::State>,
     usage_handle: Option<Handle<Usage>>,
     selected: String,
-    armed: bool,
-    /// A held letter answers one request, not the next one too.
-    held: Held,
-    arm_generation: u64,
-    /// The request the selected session waits on, to notice it changing.
-    shown_request: String,
+    /// Nothing in the panel answers until what it asks has been on screen for a moment, and a
+    /// held letter answers one request, not the next one too.
+    arm: Arm,
+    /// Counts the questions the panel asked.
+    asked: u64,
+    /// The request the letters answer and the requests on the cards, to notice a change: a card
+    /// that comes or goes moves the buttons of the others.
+    shown: (String, Vec<String>),
+    /// The same wait for each toast on screen, top to bottom.
+    waits: Vec<Wait>,
     now_ms: i64,
     tick: usize,
     toasts: Toasts,
@@ -106,6 +117,15 @@ pub struct ClaudeSessions {
     /// Answers given, for the tests.
     #[cfg(test)]
     sent: Vec<bridge::Command>,
+}
+
+/// A toast's own wait. It starts again when something above the toast comes or goes, since that
+/// moves its buttons.
+#[derive(Default)]
+struct Wait {
+    key: String,
+    asked: u64,
+    arm: Arm,
 }
 
 /// A session with the request it waits on.
@@ -150,35 +170,60 @@ impl ClaudeSessions {
             self.mapped = true;
             self.now_ms = super::now_ms();
             self.usage_handle = Some(Handle::get());
-            self.refresh_arm()
+            // a request that was there long before the panel is new to whoever is typing now
+            self.refresh_arm();
+            self.ask_again();
+        }
+        Task::none()
+    }
+
+    /// The wait before an answer starts over, once the panel has drawn again.
+    fn ask_again(&mut self) {
+        self.arm.start();
+        self.asked += 1;
+    }
+
+    /// Nothing answers before the requests on screen have stood still for a moment.
+    fn refresh_arm(&mut self) {
+        let id = |c: Card<'_>| c.request.map(|r| r.id.clone());
+        let now = (
+            self.selected_card().and_then(id).unwrap_or_default(),
+            self.cards().into_iter().filter_map(id).collect(),
+        );
+        if now != self.shown {
+            self.shown = now;
+            self.ask_again();
+        }
+    }
+
+    /// Starts the wait of each toast that is new or has moved. Under a fullscreen window there
+    /// are none, so they all wait again when it goes.
+    fn settle_toasts(&mut self, ctx: &Ctx) {
+        let keys: Vec<String> = if hidden(ctx) {
+            vec![]
         } else {
-            Task::none()
+            self.toasts.visible().iter().map(|e| e.key.clone()).collect()
+        };
+        let same = self
+            .waits
+            .iter()
+            .zip(&keys)
+            .take_while(|(w, k)| w.key == **k)
+            .count();
+        let mut old: HashMap<String, Wait> = self.waits.drain(same..).map(|w| (w.key.clone(), w)).collect();
+        for key in keys.into_iter().skip(same) {
+            let mut w = old.remove(&key).unwrap_or_default();
+            w.key = key;
+            w.asked += 1;
+            w.arm.start();
+            self.waits.push(w);
         }
     }
 
-    /// Keys answer only once the request on screen has stood still for a moment.
-    fn refresh_arm(&mut self) -> Task<Message> {
-        let now = self
-            .selected_card()
-            .and_then(|c| c.request)
-            .map(|r| r.id.clone())
-            .unwrap_or_default();
-        if now == self.shown_request {
-            return Task::none();
-        }
-        self.shown_request = now;
-        self.armed = false;
-        self.arm_generation += 1;
-        let generation = self.arm_generation;
-        Task::perform(common::sleep(Duration::from_millis(ARM_MS)), move |_| {
-            Message::Armed(generation)
-        })
-    }
-
-    fn move_selection(&mut self, delta: isize) -> Task<Message> {
+    fn move_selection(&mut self, delta: isize) {
         let cards = self.cards();
         if cards.is_empty() {
-            return Task::none();
+            return;
         }
         let at = cards
             .iter()
@@ -192,7 +237,7 @@ impl ClaudeSessions {
             .unwrap_or(0) as isize;
         let n = cards.len() as isize;
         self.selected = cards[((at + delta).rem_euclid(n)) as usize].session.id.clone();
-        self.refresh_arm()
+        self.refresh_arm();
     }
 
     /// The compositor window of a session's terminal, when the hook knew its id (or its
@@ -311,7 +356,8 @@ impl ClaudeSessions {
         self.looks_seen = state.looks;
         self.bridge = state;
         self.sync_toasts();
-        let mut tasks = vec![self.refresh_arm(), self.retint(ctx)];
+        self.refresh_arm();
+        let mut tasks = vec![self.retint(ctx)];
         if looked {
             tasks.push(self.look(&look, ctx));
         }
@@ -343,8 +389,12 @@ impl ClaudeSessions {
         self.open = false;
     }
 
-    /// `fresh`: pressed anew, not the repeat of a held key.
-    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, fresh: bool, ctx: &Ctx) -> Task<Message> {
+    /// `may`: the key may answer. One that is pressed too early starts the wait over, so
+    /// somebody who is typing as the question comes up doesn't answer it.
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, may: bool, ctx: &Ctx) -> Task<Message> {
+        if !self.arm.ready() {
+            self.ask_again();
+        }
         if captured || mods.control() || mods.alt() || mods.logo() {
             return Task::none();
         }
@@ -358,13 +408,13 @@ impl ClaudeSessions {
             })
             .unwrap_or_default();
         let selected = self.selected_card().map(|c| c.session.id.clone());
-        let answers = self.armed && fresh && !sid.is_empty();
+        let answers = may && !sid.is_empty();
         match key {
             Key::Named(Named::Escape) => {
                 self.open = false;
             }
-            Key::Named(Named::ArrowUp) => return self.move_selection(-1),
-            Key::Named(Named::ArrowDown) => return self.move_selection(1),
+            Key::Named(Named::ArrowUp) => self.move_selection(-1),
+            Key::Named(Named::ArrowDown) => self.move_selection(1),
             Key::Named(Named::Enter) => {
                 if let Some(id) = selected {
                     return self.go_to_terminal(&id, ctx).unwrap_or_else(Task::none);
@@ -452,18 +502,29 @@ fn state_word(c: &Card<'_>) -> (String, Ink) {
     }
 }
 
-/// Lines of a command for a code block, at most ten.
-fn code_lines(command: &str, cells: usize) -> Vec<Vec<haiiro_iced::text::Seg>> {
-    format::wrap_lines(command, cells)
-        .into_iter()
-        .take(10)
-        .map(|l| vec![seg(l, Ink::Text)])
-        .collect()
+/// Lines of a command for a code block.
+pub fn code_lines(lines: Vec<String>) -> Vec<Vec<haiiro_iced::text::Seg>> {
+    lines.into_iter().map(|l| vec![seg(l, Ink::Text)]).collect()
 }
 
-/// Characters that fit a command line in a toast and in the panel.
-const TOAST_CELLS: usize = 50;
+/// A fullscreen window on the focused output hides the toasts.
+fn hidden(ctx: &Ctx) -> bool {
+    crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref())
+}
+
+/// Cells that fit a command line in a toast and in the panel.
+pub const TOAST_CELLS: usize = 50;
 const PANEL_CELLS: usize = 76;
+/// About how many characters of a command a toast shows.
+const TOAST_CHARS: usize = 240;
+/// Cells of body text across a toast.
+const TOAST_TEXT: usize = 47;
+
+/// The rule an "always" button writes down, drawn whole: it is what the button agrees to.
+fn always_rule<'a>(label: &str) -> Element<'a, Message> {
+    let words = format::wrap_lines(&format!("always = {label}"), TOAST_TEXT).join("\n");
+    caption(words).ink(Ink::Muted).wrap().width(Length::Fill).into()
+}
 
 fn session_card<'a>(
     c: Card<'a>,
@@ -535,12 +596,13 @@ fn session_card<'a>(
                 .find(|x| !x.is_empty())
                 .cloned()
                 .unwrap_or_default();
-            let (shown, more) = format::clip(&source, 600);
-            body = body.push(code_block(code_lines(&shown, PANEL_CELLS)));
+            let (shown, more) = format::shown(&source, 600, PANEL_CELLS);
+            body = body.push(code_block(code_lines(shown)));
             if more > 0 {
                 body = body.push(
                     caption(format!(
-                        "+{more} more characters: answer in the terminal to see all of it"
+                        "{}: answer in the terminal to see all of it",
+                        format::more_lines(more)
                     ))
                     .ink(Ink::Gold)
                     .wrap()
@@ -550,34 +612,26 @@ fn session_card<'a>(
         }
         let mut buttons = Row::new().spacing(8);
         if c.request.is_some() {
-            buttons = buttons.push(InkButton::new("allow once").gold().on_press(Message::Answer(
-                sid.clone(),
-                rid.clone(),
-                Decision::Allow,
-            )));
-            if c.request.is_some_and(|r| r.can_always) {
+            let answer = |d| Message::Answer(sid.clone(), rid.clone(), d, Place::Panel);
+            buttons = buttons.push(
+                InkButton::new("allow once")
+                    .gold()
+                    .on_press(answer(Decision::Allow)),
+            );
+            if let Some(r) = c.request.filter(|r| r.can_always) {
                 buttons = buttons.push(
-                    InkButton::new("always in this repo")
+                    InkButton::new(format::always_words(&r.always_where))
                         .pine()
-                        .on_press(Message::Answer(sid.clone(), rid.clone(), Decision::Always)),
+                        .on_press(answer(Decision::Always)),
                 );
             }
-            buttons = buttons.push(InkButton::new("deny").love().on_press(Message::Answer(
-                sid.clone(),
-                rid.clone(),
-                Decision::Deny,
-            )));
+            buttons = buttons.push(InkButton::new("deny").love().on_press(answer(Decision::Deny)));
         }
         let go = InkButton::new("go to terminal").on_press(Message::Go(sid.clone()));
         buttons = buttons.push(if c.request.is_some() { go.flat() } else { go.gold() });
         body = body.push(buttons);
         if let Some(r) = c.request.filter(|r| r.can_always && !r.always_label.is_empty()) {
-            body = body.push(
-                caption(format!("always = {}", r.always_label))
-                    .ink(Ink::Muted)
-                    .truncate()
-                    .width(Length::Fill),
-            );
+            body = body.push(always_rule(&r.always_label));
         }
     } else if state == "working" {
         let activity = if s.activity.is_empty() {
@@ -718,7 +772,8 @@ impl ClaudeSessions {
     }
 
     fn panel_view<'a>(&'a self, ctx: &'a Ctx) -> Element<'a, Message> {
-        let window = Pixelate::new(opaque(self.window(ctx)), self.open)
+        let window = common::drawn(self.window(ctx), self.asked, Message::Drawn(self.asked));
+        let window = Pixelate::new(opaque(window), self.open)
             .reduced_motion(common::reduced_motion(ctx))
             .on_closed(Message::Closed);
         stack([
@@ -741,45 +796,42 @@ impl ClaudeSessions {
         let key = e.key.clone();
         match e.kind {
             Kind::Permission => {
-                let (cmd, more) = format::clip(&e.command, 240);
+                let (cmd, more) = toast_command(e);
                 let mut t = Toast::new("claude").urgency(Urgency::Needed).title_segs([
                     seg(e.repo.clone(), Ink::Foam),
                     seg(format!(" wants to {} ", e.verb), Ink::Text),
                     seg(e.subject.clone(), Ink::Gold),
                 ]);
-                if !cmd.is_empty() && cmd != e.subject {
-                    t = t.push(code_block(code_lines(&cmd, TOAST_CELLS)));
+                if !cmd.is_empty() {
+                    t = t.push(code_block(code_lines(cmd)));
                 }
                 if more > 0 {
                     t = t.push(
                         caption(format!(
-                            "+{more} more characters, see the whole command in the panel (Mod+Shift+/)"
+                            "{}, the panel shows more of it (Mod+Shift+/)",
+                            format::more_lines(more)
                         ))
                         .ink(Ink::Gold)
                         .wrap()
                         .width(Length::Fill),
                     );
                 }
-                let (s, r) = (e.session_id.clone(), e.request_id.clone());
-                t = t.action(InkButton::new("allow").gold().on_press(Message::Answer(
-                    s.clone(),
-                    r.clone(),
-                    Decision::Allow,
-                )));
+                if e.can_always && !e.always_label.is_empty() {
+                    t = t.push(always_rule(&e.always_label));
+                }
+                let answer = |d| Message::Answer(e.session_id.clone(), e.request_id.clone(), d, Place::Toast);
+                t = t.action(InkButton::new("allow").gold().on_press(answer(Decision::Allow)));
                 if e.can_always {
                     t = t.action(
-                        InkButton::new("always in this repo")
+                        InkButton::new(format::always_words(&e.always_where))
                             .pine()
-                            .on_press(Message::Answer(s.clone(), r.clone(), Decision::Always)),
+                            .on_press(answer(Decision::Always)),
                     );
                 }
-                t.action(InkButton::new("deny").love().on_press(Message::Answer(
-                    s.clone(),
-                    r,
-                    Decision::Deny,
-                )))
-                .action(InkButton::new("look").muted().on_press(Message::Look(s)))
-                .into()
+                let look = Message::Look(e.session_id.clone());
+                t.action(InkButton::new("deny").love().on_press(answer(Decision::Deny)))
+                    .action(InkButton::new("look").muted().on_press(look))
+                    .into()
             }
             Kind::Done => {
                 let failed = !e.error.is_empty();
@@ -812,7 +864,9 @@ impl ClaudeSessions {
         let reduced = common::reduced_motion(ctx);
         let list = self.toasts.visible();
         let items = list.iter().enumerate().map(|(i, e)| {
-            let toast = Pixelate::new(self.toast(e), e.shown)
+            let asked = self.waits.iter().find(|w| w.key == e.key).map_or(0, |w| w.asked);
+            let toast = common::drawn(self.toast(e), asked, Message::ToastDrawn(e.key.clone(), asked));
+            let toast = Pixelate::new(toast, e.shown)
                 .index(i)
                 .reduced_motion(reduced)
                 .on_closed(Message::ToastClosed(e.key.clone()));
@@ -836,18 +890,31 @@ impl ClaudeSessions {
     }
 }
 
+/// The lines a toast shows of its command, none when the title says it all, and how many it
+/// leaves out.
+fn toast_command(e: &toasts::Entry) -> (Vec<String>, usize) {
+    if e.command.trim() == e.subject {
+        return (vec![], 0);
+    }
+    format::shown(&e.command, TOAST_CHARS, TOAST_CELLS)
+}
+
 /// How tall a toast draws: the frame (40px), the title, the command, the buttons.
 pub fn toast_height(e: &toasts::Entry) -> f32 {
     let mut h = 40. + 18.;
     match e.kind {
         Kind::Permission => {
-            let (cmd, more) = format::clip(&e.command, 240);
-            if !cmd.is_empty() && cmd != e.subject {
+            let (cmd, more) = toast_command(e);
+            if !cmd.is_empty() {
                 // the title wraps in 380px (47 cells); a command block is 14px lines
-                h += format::wrap_lines(&cmd, TOAST_CELLS).len().clamp(1, 10) as f32 * 16. + 12. + 8.;
+                h += cmd.len() as f32 * 18. + 12. + 8.;
             }
             if more > 0 {
                 h += 2. * 18. + 6.;
+            }
+            if e.can_always && !e.always_label.is_empty() {
+                let rule = format::wrap_lines(&format!("always = {}", e.always_label), TOAST_TEXT);
+                h += rule.len() as f32 * 18. + 6.;
             }
             // the title can wrap to a second line
             let title = e.repo.chars().count() + e.verb.chars().count() + e.subject.chars().count() + 12;
@@ -865,6 +932,70 @@ pub fn toast_height(e: &toasts::Entry) -> f32 {
         }
     }
     h
+}
+
+impl ClaudeSessions {
+    fn handle(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
+        match message {
+            Message::Bridge(s) => return self.on_bridge(s, ctx),
+            Message::Usage(u) => self.usage = u,
+            Message::Key(key, mods, captured, physical, repeat) => {
+                let may = self.arm.press(&physical, repeat);
+                return self.key(key, mods, captured, may, ctx);
+            }
+            Message::KeyUp(physical) => self.arm.release(&physical),
+            Message::Select(id) => {
+                self.selected = id;
+                self.refresh_arm();
+            }
+            Message::Answer(session, request, decision, place) => {
+                let may = match place {
+                    Place::Panel => self.open && self.arm.may_click(),
+                    Place::Toast => {
+                        let key = toasts::request_key(&request);
+                        self.waits.iter().any(|w| w.key == key && w.arm.may_click())
+                    }
+                };
+                if may {
+                    self.answer(&session, &request, decision);
+                }
+            }
+            Message::Go(id) => return self.go_to_terminal(&id, ctx).unwrap_or_else(Task::none),
+            Message::Diff(id) => self.show_diff(&id, ctx),
+            Message::Dismiss(id) => Handle::<Bridge>::get().send(bridge::Command::Dismiss(id)),
+            Message::Close => self.open = false,
+            Message::Closed => {
+                if !self.open {
+                    self.mapped = false;
+                    self.usage_handle = None;
+                }
+            }
+            Message::Tick => {
+                self.now_ms = super::now_ms();
+                self.tick = self.tick.wrapping_add(1);
+                if self.silent() {
+                    self.toasts.silence();
+                }
+                self.toasts.expire(self.now_ms);
+            }
+            Message::Renew => return send_tint(self.tint.renew()),
+            Message::Drawn(asked) => {
+                if self.open && asked == self.asked {
+                    self.arm.drawn();
+                }
+            }
+            Message::ToastDrawn(key, asked) => {
+                if let Some(w) = self.waits.iter_mut().find(|w| w.key == key && w.asked == asked) {
+                    w.arm.drawn();
+                }
+            }
+            Message::Look(id) => return self.look(&id, ctx),
+            Message::ToastDismiss(key) => self.toasts.close(&key),
+            Message::ToastClosed(key) => self.toasts.drop_entry(&key),
+            Message::Done => {}
+        }
+        Task::none()
+    }
 }
 
 impl Panel for ClaudeSessions {
@@ -894,9 +1025,8 @@ impl Panel for ClaudeSessions {
                 .namespace("claudeSessions"),
             );
         }
-        // a fullscreen window on this output hides the toasts; the bar's count says what waits
-        let hidden =
-            crate::panels::notify::fullscreen_on(&ctx.compositor, ctx.compositor.focused_output.as_deref());
+        // the bar's count says what waits meanwhile
+        let hidden = hidden(ctx);
         TOASTS_HEIGHT.store(
             if self.toasts.any() && !hidden {
                 self.toasts_height().ceil() as u32 + 8
@@ -942,53 +1072,13 @@ impl Panel for ClaudeSessions {
     }
 
     fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
-        match message {
-            Message::Bridge(s) => return self.on_bridge(s, ctx),
-            Message::Usage(u) => self.usage = u,
-            Message::Key(key, mods, captured, physical, repeat) => {
-                let fresh = self.held.press(&physical, repeat);
-                return self.key(key, mods, captured, fresh, ctx);
-            }
-            Message::KeyUp(physical) => self.held.release(&physical),
-            Message::Select(id) => {
-                self.selected = id;
-                return self.refresh_arm();
-            }
-            Message::Answer(session, request, decision) => self.answer(&session, &request, decision),
-            Message::Go(id) => return self.go_to_terminal(&id, ctx).unwrap_or_else(Task::none),
-            Message::Diff(id) => self.show_diff(&id, ctx),
-            Message::Dismiss(id) => Handle::<Bridge>::get().send(bridge::Command::Dismiss(id)),
-            Message::Close => self.open = false,
-            Message::Closed => {
-                if !self.open {
-                    self.mapped = false;
-                    self.usage_handle = None;
-                }
-            }
-            Message::Tick => {
-                self.now_ms = super::now_ms();
-                self.tick = self.tick.wrapping_add(1);
-                if self.silent() {
-                    self.toasts.silence();
-                }
-                self.toasts.expire(self.now_ms);
-            }
-            Message::Renew => return send_tint(self.tint.renew()),
-            Message::Armed(generation) => {
-                if generation == self.arm_generation {
-                    self.armed = true;
-                }
-            }
-            Message::Look(id) => return self.look(&id, ctx),
-            Message::ToastDismiss(key) => self.toasts.close(&key),
-            Message::ToastClosed(key) => self.toasts.drop_entry(&key),
-            Message::Done => {}
-        }
-        Task::none()
+        let task = self.handle(message, ctx);
+        self.settle_toasts(ctx);
+        task
     }
 
     fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
-        match event {
+        let task = match event {
             Event::Enabled(false) => {
                 self.open = false;
                 self.mapped = false;
@@ -999,7 +1089,9 @@ impl Panel for ClaudeSessions {
             // a terminal's window came or went, or hecate connected
             Event::Compositor(_) => self.retint(ctx),
             _ => Task::none(),
-        }
+        };
+        self.settle_toasts(ctx);
+        task
     }
 
     fn subscription(&self, ctx: &Ctx) -> Subscription<Message> {
