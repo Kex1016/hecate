@@ -317,8 +317,11 @@ impl Run<'_> {
                 Ok(r) => r,
                 Err(e) => return self.fail((Error::io(hecate_satchel::core::vfs::Op::List, src, e), false)),
             };
-            for e in entries.flatten() {
-                self.copy(&e.path(), &dst, &e.file_name())?;
+            for e in entries {
+                match e {
+                    Ok(e) => self.copy(&e.path(), &dst, &e.file_name())?,
+                    Err(e) => self.fail((Error::io(hecate_satchel::core::vfs::Op::List, src, e), false))?,
+                }
             }
             self.task.progress().add_file();
             return Ok(());
