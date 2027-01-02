@@ -127,6 +127,11 @@ impl Mpv {
         for (k, v) in [
             ("vo", "libmpv"),
             ("config", "no"),
+            // A file that is a playlist, whatever its name says, fetches nothing, and nothing
+            // else runs for it: callers hand over one file each.
+            ("access-references", "no"),
+            ("ytdl", "no"),
+            ("load-scripts", "no"),
             ("terminal", "no"),
             ("input-default-bindings", "no"),
             ("input-vo-keyboard", "no"),
@@ -413,5 +418,47 @@ impl From<&str> for Value {
 impl From<String> for Value {
     fn from(s: String) -> Self {
         Value::String(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    /// Whether playing `text` as `clip.mp4` with `options` asks the address in it for anything.
+    fn fetches(text: &str, options: &[(&str, &str)]) -> bool {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/beacon", server.local_addr().unwrap());
+        let d = tempfile::tempdir().unwrap();
+        let clip = d.path().join("clip.mp4");
+        std::fs::write(&clip, text.replace("URL", &url)).unwrap();
+        let mut all = vec![("audio", "no"), ("hwdec", "no")];
+        all.extend_from_slice(options);
+        let mpv = Mpv::new(&all).unwrap();
+        mpv.command(&["loadfile", clip.to_str().unwrap()]).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if server.accept().is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn a_media_file_that_is_a_playlist_fetches_nothing() {
+        if let Err(e) = ffi::api() {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        for text in ["#EXTM3U\nURL\n", "[playlist]\nFile1=URL\n", "# mpv EDL v0\nURL\n"] {
+            // the file does what it says when it may
+            assert!(fetches(text, &[("access-references", "yes")]), "{text}");
+            assert!(!fetches(text, &[]), "{text}");
+        }
     }
 }

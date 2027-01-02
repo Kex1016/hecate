@@ -38,7 +38,6 @@ mod tests {
     fn every_action_asks_for_an_admin() {
         // no action may be open to an unprivileged user
         assert!(!POLICY.contains(">yes<"));
-        assert!(!POLICY.contains(">no<") || POLICY.contains("auth_admin"));
         for defaults in POLICY.split("<defaults>").skip(1) {
             let d = defaults.split("</defaults>").next().unwrap();
             assert_eq!(d.matches("auth_admin").count(), 3, "{d}");

@@ -189,8 +189,7 @@ impl Drop for Utf8Locale {
 /// What libarchive said went wrong.
 #[derive(Debug, Clone)]
 pub struct LibError {
-    /// libarchive's status (`ARCHIVE_FAILED`, `ARCHIVE_FATAL`), for debugging.
-    #[allow(dead_code)]
+    /// libarchive's status. From reading data, `ARCHIVE_WARN` is damage in that entry alone.
     pub code: c_int,
     pub message: String,
 }
@@ -383,8 +382,9 @@ impl Reader {
         if n >= 0 {
             Ok(n as usize)
         } else if n as c_int == ARCHIVE_WARN {
-            // a warning with no data this time (libarchive reports it once); read on
-            Ok(0)
+            // Not a lesser error here: the 7z and LHa readers say a wrong checksum this way, once,
+            // and hold back the bytes of this call. The next entry can still be read.
+            Err(self.error(ARCHIVE_WARN))
         } else {
             Err(self.error(n as c_int))
         }

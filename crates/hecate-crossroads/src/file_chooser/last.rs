@@ -53,8 +53,6 @@ fn now() -> u64 {
 
 /// Remember `folder` for `app_id` (written whole through a temporary file, 0600).
 pub fn set(path: &Path, app_id: &str, folder: &Path) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let Some(folder) = uri::from_path(folder) else {
         return Ok(());
     };
@@ -67,18 +65,7 @@ pub fn set(path: &Path, app_id: &str, folder: &Path) -> std::io::Result<()> {
             None => break,
         };
     }
-    let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent"))?;
-    std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("json.tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(&serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    crate::restore::write_private(path, &serde_json::to_vec_pretty(&file)?)
 }
 
 #[cfg(test)]

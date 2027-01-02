@@ -208,10 +208,7 @@ pub fn extras(
     let mut pool = REMOTE_KEYS.iter().filter(|k| !taken(k));
     for m in mounts {
         let Some(k) = pool.next() else { break };
-        let label = m
-            .host
-            .clone()
-            .unwrap_or_else(|| m.name.to_string_lossy().into_owned());
+        let label = m.host.clone().unwrap_or_else(|| super::fmt::name(&m.name));
         add(
             &mut hints,
             k,

@@ -436,10 +436,13 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
+    // two writes at once each have their own
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = dir.join(format!(
-        ".{}.{}",
+        ".{}.{}-{}",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp"),
-        std::process::id()
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let mut f = std::fs::OpenOptions::new()
         .write(true)

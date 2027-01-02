@@ -3,7 +3,7 @@
 //! cancelled or failed task leaves nothing, and the archive never contains itself.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -167,22 +167,44 @@ pub(crate) fn add_tree(
         task.ctx.progress.set_current(src);
         let mut left = size;
         let mut buf = vec![0u8; 256 * 1024];
+        // why the file ended early: the header promised `size` bytes, so zeros take the rest
+        let mut short = None;
         while left > 0 {
             task.ctx.checkpoint()?;
             let want = buf.len().min(left as usize);
-            let n = match f.read(&mut buf[..want]) {
-                Ok(0) => {
-                    // it shrank: the header promised `size` bytes
-                    buf[..want].fill(0);
-                    want
+            let n = if short.is_some() {
+                0
+            } else {
+                match f.read(&mut buf[..want]) {
+                    Ok(0) => {
+                        short = Some(Error::Other(format!(
+                            "{} got shorter while it was added: what is missing is zeros",
+                            src.display()
+                        )));
+                        0
+                    }
+                    Ok(n) => n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        short = Some(Error::Other(format!(
+                            "{} can't be read to its end: what is missing is zeros ({e})",
+                            src.display()
+                        )));
+                        0
+                    }
                 }
-                Ok(n) => n,
-                Err(e) => return Err(Error::io(Op::Read, src, e)),
+            };
+            let n = if n == 0 {
+                buf[..want].fill(0);
+                want
+            } else {
+                n
             };
             w.data(&buf[..n]).map_err(|e| werr(shown, e))?;
             left -= n as u64;
             task.ctx.progress.add_bytes(n as u64);
         }
+        failed.extend(short);
         task.ctx.progress.add_file();
     } else {
         failed.push(Error::unsupported(src, NOT_ADDED));
@@ -192,11 +214,7 @@ pub(crate) fn add_tree(
 
 impl CustomJob for Compress {
     fn title(&self) -> String {
-        let name = self
-            .dest
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = self.dest.file_name().map(names::shown).unwrap_or_default();
         format!("compress into {name}")
     }
 

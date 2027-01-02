@@ -136,6 +136,8 @@ pub enum Problem {
     InTheWay,
     /// More output than [`Limits`] allows: an archive bomb, or a huge archive.
     Bomb,
+    /// An entry with more folders in its path than any real one has.
+    TooDeep,
     /// rar, iso, deb, rpm: read only.
     ReadOnlyFormat,
     /// An archive inside an archive: read only.
@@ -156,6 +158,7 @@ const NOT_UTF8_7Z: &str = "not added: 7z stores UTF-8 names only";
 const NOT_ADDED: &str = "not added: devices, pipes and sockets don't go in archives";
 const IN_THE_WAY: &str = "not extracted: a link or file is in the way";
 const BOMB: &str = "stopped: it unpacks to far more than its own size (an archive bomb?)";
+const TOO_DEEP: &str = "not opened: it has a path of more than two thousand folders";
 const READ_ONLY_FORMAT: &str = "this kind of archive can't be changed";
 const NESTED: &str = "an archive inside an archive can't be changed";
 const CHANGED_MEANWHILE: &str = "the archive changed while it was being rewritten";
@@ -176,6 +179,7 @@ pub fn problem(e: &Error) -> Option<Problem> {
         NOT_UTF8_7Z => Problem::NameNotStorable,
         IN_THE_WAY => Problem::InTheWay,
         BOMB => Problem::Bomb,
+        TOO_DEEP => Problem::TooDeep,
         READ_ONLY_FORMAT => Problem::ReadOnlyFormat,
         NESTED => Problem::Nested,
         CHANGED_MEANWHILE => Problem::ChangedMeanwhile,
@@ -193,6 +197,10 @@ pub fn io_problem(e: &io::Error) -> Option<Problem> {
 
 /// libarchive's error, as the engine's.
 pub(crate) fn lib_error(path: &Path, e: LibError) -> Error {
+    if e.code == ffi::ARCHIVE_WARN {
+        // this entry only: not a failed read, which ends the whole task
+        return Error::Other(format!("{} is damaged: {}", path.display(), e.message));
+    }
     let m = e.message.as_str();
     let what = if m.contains("Passphrase required") || m.contains("needs passphrase") {
         NEEDS_PASSWORD
@@ -423,14 +431,14 @@ impl Archives {
         Ok((ix, opened))
     }
 
-    /// Reads every header once, building the index; `seen` gets each new node as it's made
-    /// and may stop the scan (then nothing is kept).
+    /// Reads every header once, building the index; `seen` gets each new node as it's made,
+    /// after the folder it is in, and may stop the scan (then nothing is kept).
     fn scan(
         &self,
         archive: &Loc,
         opened: &Opened,
         cancel: &Cancel,
-        seen: &mut dyn FnMut(&Index, &Path, NodeId) -> bool,
+        seen: &mut dyn FnMut(&Index, NodeId, NodeId) -> bool,
     ) -> Result<Arc<Index>> {
         let mut r = self.reader(archive, opened, false)?;
         let mut ix = Index::new(opened.root.clone());
@@ -444,10 +452,15 @@ impl Archives {
             if ordinal >= max_entries {
                 return Err(Error::unsupported(&opened.path, BOMB));
             }
-            let (_, created) = ix.insert(&h, ordinal);
+            let created = ix
+                .insert(&h, ordinal)
+                .map_err(|_| Error::unsupported(&opened.path, TOO_DEEP))?;
             ordinal += 1;
-            for (p, id) in created {
-                if !seen(&ix, &p, id) {
+            if ix.implied > max_entries {
+                return Err(Error::unsupported(&opened.path, BOMB));
+            }
+            for (parent, id) in created {
+                if !seen(&ix, parent, id) {
                     return Err(Error::Cancelled);
                 }
             }
@@ -597,16 +610,20 @@ impl Backend for Archives {
 
         // first visit: rows go out as their headers come
         let mut out = Vec::with_capacity(BATCH);
-        let mut links: Vec<(PathBuf, Entry)> = Vec::new();
+        let mut links: Vec<(NodeId, Entry)> = Vec::new();
         let mut stopped = false;
-        let ix = self.scan(archive, &opened, cancel, &mut |ix, path, id| {
-            if path.parent() != Some(&target) {
+        let mut shown_folder = None;
+        let ix = self.scan(archive, &opened, cancel, &mut |ix, parent, id| {
+            if shown_folder.is_none() {
+                shown_folder = ix.lookup(&target);
+            }
+            if shown_folder != Some(parent) {
                 return true;
             }
             let entry = ix.node(id).entry.clone();
             if entry.kind == Kind::Symlink {
                 // what it points at is known at the end
-                links.push((path.to_path_buf(), entry));
+                links.push((id, entry));
                 return true;
             }
             out.push(entry);
@@ -624,8 +641,8 @@ impl Backend for Archives {
         if ix.children(id).is_none() {
             return Err(not_dir());
         }
-        for (p, mut e) in links {
-            ix.resolved(&p, &mut e);
+        for (id, mut e) in links {
+            e.target_kind = ix.node(id).entry.target_kind;
             out.push(e);
         }
         if !out.is_empty() {

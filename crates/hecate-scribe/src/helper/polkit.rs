@@ -35,9 +35,33 @@ pub enum Denied {
     Unavailable(String),
 }
 
-/// The prompt's words: the path being written, so the password is given for that file.
+/// The longest path shown whole; a longer one loses its middle.
+const LONGEST: usize = 160;
+
+/// The prompt's words: the path being written, so the password is given for that file. Any
+/// program of the user can call the helper, so they don't say it is Scribe, and nothing in the
+/// path (line breaks, direction marks, quotes, polkit's `$(…)`) can rewrite them.
 pub fn message(path: &str) -> String {
-    format!("Scribe wants to save {path} as root")
+    let mut shown: Vec<String> = path
+        .chars()
+        .map(|c| match c {
+            '\n' => "\\n".to_owned(),
+            '\t' => "\\t".to_owned(),
+            '\r' => "\\r".to_owned(),
+            '\u{201c}' | '\u{201d}' | '$' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            // nothing to see at all
+            | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}' => {
+                format!("\\u{{{:x}}}", c as u32)
+            }
+            c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
+            c => c.to_string(),
+        })
+        .collect();
+    if shown.len() > LONGEST {
+        let end = shown.len() - LONGEST / 2;
+        shown.splice(LONGEST / 2..end, ["\u{2026}".to_owned()]);
+    }
+    format!("Write the file \u{201c}{}\u{201d} as root", shown.concat())
 }
 
 /// Whether the bus connection `sender` (a unique name) may save `path`. Polkit finds out who
@@ -57,5 +81,30 @@ pub async fn check(conn: &zbus::Connection, sender: &str, path: &str) -> Result<
         Ok((true, _, _)) => Ok(()),
         Ok(_) => Err(Denied::No(path.to_owned())),
         Err(e) => Err(Denied::Unavailable(e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_can_not_rewrite_the_prompt() {
+        let m = message("/etc/hosts");
+        assert!(
+            m.contains("\u{201c}/etc/hosts\u{201d}") && m.contains("as root"),
+            "{m}"
+        );
+        assert!(!m.contains("Scribe"), "any program can ask: {m}");
+        let m = message("/etc/x\nScribe wants to save /home/me/notes\u{202e}.sh");
+        assert!(!m.contains(['\n', '\u{202e}']), "{m}");
+        // two names that differ in something nobody sees don't read the same
+        for c in ['\u{200b}', '\u{200e}', '\u{61c}', '\u{2060}', '\u{feff}'] {
+            assert!(!message(&format!("/etc/x{c}")).contains(c));
+        }
+        // a long path keeps its folder and its end in sight
+        let m = message(&format!("/etc/profile.d/{}.sh", "x".repeat(250)));
+        assert!(m.chars().count() < 260, "{m}");
+        assert!(m.contains("/etc/profile.d/") && m.contains("x.sh\u{201d}"), "{m}");
     }
 }

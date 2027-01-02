@@ -9,6 +9,7 @@
 //! (`safe`).
 
 pub mod client;
+pub mod message;
 pub mod names;
 pub mod polkit;
 pub mod safe;
