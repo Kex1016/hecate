@@ -86,7 +86,7 @@ pub fn plan(offered: &[String]) -> Option<Plan> {
     let image = find(offered, "image/png").or_else(|| {
         offered
             .iter()
-            .find(|m| m.len() > 6 && m[..6].eq_ignore_ascii_case("image/"))
+            .find(|m| m.len() > 6 && m.as_bytes()[..6].eq_ignore_ascii_case(b"image/"))
     });
     image.map(|m| Plan {
         kind: Kind::Image,

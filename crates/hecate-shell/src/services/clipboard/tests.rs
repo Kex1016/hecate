@@ -161,6 +161,8 @@ fn a_damaged_or_hostile_index_costs_the_history_not_the_service() {
 #[test]
 fn types_are_chosen_files_then_text_then_image() {
     let p = |offered: &[&str]| select::plan(&strings(offered));
+    // a name is the program's own text, cut nowhere
+    assert!(p(&["abcde€x"]).is_none());
     assert_eq!(
         p(&[
             "text/plain",
