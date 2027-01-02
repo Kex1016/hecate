@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nucleo_matcher::{Matcher, chars};
 
@@ -12,8 +12,8 @@ use super::rank::{self, Typing};
 use super::words::parts;
 use super::{Did, Event, Key, Lookup};
 use crate::suggest::{
-    Act, Arguments, Enter, Hello, Kind, List, Look, MOST_ROWS, ParameterKind, Popover, Reply, Row, Settings,
-    Signature, Source, Suggestion, TELL_AGAIN, Told, Typed, When,
+    Act, Arguments, Enter, Hello, Kind, List, Look, MOST_ROWS, ParameterKind, Past, Popover, Ran, Reply, Row,
+    Settings, Signature, Source, Suggestion, TELL_AGAIN, Told, Typed, When,
 };
 
 /// How long a question waits for the shell to tell its line.
@@ -133,12 +133,21 @@ impl State {
 
     pub fn ran(&mut self, line: Option<String>) {
         self.close(Shut::No);
-        self.now = None;
+        let told = self.now.take();
         self.taking = None;
         self.on_way = 0;
-        if let Some(line) = line {
-            self.history.add(&line);
-        }
+        self.history.add(line.map(|line| Past {
+            line,
+            ran: Ran {
+                when: Some(SystemTime::now()),
+                folder: told.map(|told| Ran::folder(&told.folder)),
+                ..Ran::default()
+            },
+        }));
+    }
+
+    pub fn ended(&mut self, took: Duration, status: Option<i32>) {
+        self.history.ended(took, status);
     }
 
     pub fn hide(&mut self) {
@@ -223,7 +232,9 @@ impl State {
         }
 
         let end = told.pos() == told.line().len() && !told.line().trim().is_empty();
-        let rest = end.then(|| self.history.rests(told.before()).next()).flatten();
+        let rest = end
+            .then(|| self.history.rests(told.before()).next().map(|(rest, _)| rest))
+            .flatten();
         self.now = Some(told);
         self.refresh();
         if same {
@@ -652,7 +663,7 @@ fn gather(
     if lines && told.pos() == told.line().len() {
         let typing = Typing::new(&before[under..]);
         let mut left = rank::MOST_LINES;
-        for rest in history.rests(before) {
+        for (rest, ran) in history.rests(before) {
             let text = format!("{}{}", &before[under..], &*rest);
             if rows
                 .iter()
@@ -660,8 +671,9 @@ fn gather(
             {
                 continue;
             }
-            let suggestion =
+            let mut suggestion =
                 Suggestion::new(&text, Kind::History, under..told.pos()).about("A line you ran before.");
+            suggestion.ran = (*ran != Ran::default()).then(|| Box::new(ran.clone()));
             let lit = typing.find(matcher, &suggestion.label).map_or(vec![], |f| f.1);
             rows.push((typing.rank(&suggestion, 0, None), Row { suggestion, lit }));
             left -= 1;
