@@ -15,17 +15,25 @@ fn main() -> iced::Result {
 }
 ```
 
-`app()` loads the fonts and sets IBM VGA 16px as the default face. Fonts are found in
+`app()` loads the fonts and sets Cantrip 16px as the default face. Bold
+and italic are cuts of their own in the same 8x16 cell (`Line::bold`, `Line::italic`,
+`fonts::MONO_ITALIC`, `fonts::MONO_BOLD_ITALIC`); nothing is synthesised, and bold keeps its ink. Fonts are found in
 `$HAIIRO_FONTS_DIR`, the same variable at build time, `$XDG_DATA_DIRS/fonts`, and last the
 repository's `resources/fonts/haiiro` (for development; Nix should set
 `HAIIRO_FONTS_DIR` from `haiiro-fonts`).
+
+What Cantrip lacks (Greek, Cyrillic, Japanese, ≤ and so on) is drawn from Unifont in every cut, upright and
+regular, one or two cells a letter, so `text::cells` counts right whatever fonts the system has. `fonts::load`
+sets that up for the whole program, for iced's own widgets too. Scripts whose letters join
+(Arabic, Hindi and so on) come from their Noto fonts, off the grid. Newer emoji (😀) take the system's colour
+font; signs Unifont has itself (✅, ⭐, ❤) are drawn in the text's colour.
 
 ## Parts
 
 | Module | Parts |
 | --- | --- |
 | `tokens` | palette, `Ink`, `Role`, every size and timing token |
-| `text` | `text`/`body`/`label`/`caption`/`display`/`free`, `Line` (ink, bold, wrap, truncate, shadows), `rich`, `Seg` |
+| `text` | `text`/`body`/`label`/`caption`/`display`/`free`, `Line` (ink, bold, italic, wrap, truncate, shadows), `rich`, `Seg` |
 | `frame` | `Frame` (the double-frame window: label, tone, foot hints), `hint` |
 | `button`, `chip` | `InkButton`, `button_row`, `ink_block`; `chip`, `Toggle`, `badge`, `status_badge`, `keycap` |
 | `choice` | `segmented`, `spin`, `tab_bar`, `Select` (overlay list) |

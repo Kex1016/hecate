@@ -5,11 +5,11 @@
 ColorScheme=Haiiro
 TerminalApplication=kitty -1
 XftSubPixel=none
-fixed=IBM VGA 8x16,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
-font=IBM VGA 8x16,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
-menuFont=IBM VGA 8x16,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
-smallestReadableFont=IBM VGA 8x16,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
-toolBarFont=IBM VGA 8x16,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+fixed=Cantrip,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+font=Cantrip,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Cantrip,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Cantrip,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Cantrip,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
 
 [ColorEffects:Disabled]
 ChangeSelectionColor=

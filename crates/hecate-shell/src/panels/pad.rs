@@ -28,7 +28,7 @@ use crate::services::gamepad::{self, Gamepad};
 pub const BAR: f32 = 64.;
 /// A pad row's height (pad.css `.prow`).
 pub const ROW: f32 = 64.;
-/// Text in pad rows: IBM VGA 8x16 at 24px (pad.css `.md`).
+/// Text in pad rows: Cantrip at 24px (pad.css `.md`).
 pub const MD: f32 = 24.;
 /// Meta text and hints: 16px.
 pub const SM: f32 = 16.;

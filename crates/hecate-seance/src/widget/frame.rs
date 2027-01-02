@@ -14,7 +14,7 @@ use crate::vt;
 /// A colour as `0xrrggbb`, the way [`haiiro_iced::tokens::palette`] writes them.
 pub type Rgb = u32;
 
-/// Pixels of a cell before zoom: the VGA face's own grid.
+/// Pixels of a cell before zoom: Cantrip's own grid.
 pub(super) const CELL: (u16, u16) = (8, 16);
 
 /// How large the text is: the pixel face has three sizes, 16, 32 and 48.
@@ -214,7 +214,7 @@ pub(super) struct Look {
     pub deco: Deco,
 }
 
-/// The lines on a cell, and how its glyph is.
+/// The lines on a cell, and how wide its glyph is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Deco {
     pub bits: u8,
@@ -230,7 +230,6 @@ impl Deco {
     pub const DASHED: u8 = 16;
     pub const STRUCK: u8 = 32;
     pub const OVER: u8 = 64;
-    pub const LEANS: u8 = 128;
 
     pub fn has(self, bit: u8) -> bool {
         self.bits & bit != 0

@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(width("kitty", ""), Some(5 * 8));
         assert_eq!(width("", "untitled"), Some(8 * 8));
         assert_eq!(width("", " \n "), None);
-        // Wide glyphs from the fallback face take two cells; the VGA face has ő itself.
+        // Wide glyphs from the fallback face take two cells; Cantrip has ő itself.
         assert_eq!(width("foot", "日本語"), Some((6 + 6) * 8));
         assert_eq!(width("foot", "őrület"), Some((6 + 6) * 8));
         // A zero-width joiner sequence and a variation selector take no room.
@@ -389,16 +389,16 @@ mod tests {
             ]
         };
         assert_eq!(at(0, 0), [0x1f, 0x1d, 0x2e], "padding is the band colour");
-        // The VGA "I": a serif on row 2, two pixels in from each side of its cell.
-        assert_eq!(at(NOTCH_PAD_X + 2, NOTCH_PAD_Y + 2), [0xe0, 0xde, 0xf4]);
-        assert_eq!(at(NOTCH_PAD_X, NOTCH_PAD_Y + 2), [0x1f, 0x1d, 0x2e]);
-        assert_eq!(at(NOTCH_PAD_X + 2, NOTCH_PAD_Y + 1), [0x1f, 0x1d, 0x2e]);
+        // Cantrip's "I": a serif on row 3, one pixel in from the left of its cell.
+        assert_eq!(at(NOTCH_PAD_X + 1, NOTCH_PAD_Y + 3), [0xe0, 0xde, 0xf4]);
+        assert_eq!(at(NOTCH_PAD_X, NOTCH_PAD_Y + 3), [0x1f, 0x1d, 0x2e]);
+        assert_eq!(at(NOTCH_PAD_X + 1, NOTCH_PAD_Y + 2), [0x1f, 0x1d, 0x2e]);
         // Twice the size is the same picture with every pixel doubled.
         let (buf2, w2, h2) = rasterize_line(&line, fg, bg, 2);
         assert_eq!((w2, h2), (2 * w, 2 * h));
         for (x, y) in [
             (0, 0),
-            (NOTCH_PAD_X + 2, NOTCH_PAD_Y + 2),
+            (NOTCH_PAD_X + 1, NOTCH_PAD_Y + 3),
             (NOTCH_PAD_X + 3, NOTCH_PAD_Y + 5),
         ] {
             let o = (2 * y * w2 + 2 * x) * 4;

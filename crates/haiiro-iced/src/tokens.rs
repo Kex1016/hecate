@@ -209,9 +209,9 @@ pub enum Role {
     /// 16px, everything.
     #[default]
     Body,
-    /// 32px: the VGA face at 2x. Big readouts, names.
+    /// 32px: the mono face at 2x. Big readouts, names.
     Nav,
-    /// 48px: the VGA face at 3x. The one line a full-screen panel asks for.
+    /// 48px: the mono face at 3x. The one line a full-screen panel asks for.
     Ask,
     /// 20px: a key stat's value.
     ValueLg,
@@ -284,7 +284,7 @@ impl Role {
         line_box(self.size())
     }
 
-    /// 1ch of the VGA face at this size.
+    /// 1ch of the mono face at this size.
     pub fn ch(self) -> f32 {
         self.size() / 2.
     }
@@ -297,7 +297,7 @@ pub fn line_box(size: f32) -> f32 {
 
 /// Line height of every style.
 pub const LINE_HEIGHT: f32 = 1.15;
-/// 1ch at the body size: the VGA face is 8 pixels wide.
+/// 1ch at the body size: the mono face is 8 pixels wide.
 pub const CH: f32 = 8.;
 /// The body line box (16px at 1.15).
 pub const LINE: f32 = 18.;

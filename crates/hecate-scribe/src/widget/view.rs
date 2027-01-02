@@ -1,4 +1,4 @@
-//! The iced widget: draws an [`Editor`] on the haiiro cell grid (IBM VGA 8x16, 20px rows) and
+//! The iced widget: draws an [`Editor`] on the haiiro cell grid (Cantrip, 20px rows) and
 //! turns keys, clicks, drags and the wheel into [`Input`]s for the host to hand back.
 //!
 //! What it draws follows the approved Scribe boards: line numbers in 5 cells and a 2-cell gap
@@ -17,15 +17,28 @@ use haiiro_iced::iced::advanced::mouse::{Click, click};
 use haiiro_iced::iced::advanced::renderer::{self, Renderer as _};
 use haiiro_iced::iced::advanced::widget::{Tree, Widget, tree};
 use haiiro_iced::iced::advanced::{Clipboard, Layout, Shell};
-use haiiro_iced::iced::{Color, Element, Event, Length, Point, Rectangle, Size, keyboard, mouse, window};
+use haiiro_iced::iced::{
+    Color, Element, Event, Font, Length, Point, Rectangle, Size, keyboard, mouse, window,
+};
 use haiiro_iced::swipe::{Swipe, Swiped};
 use haiiro_iced::tokens::{self, Ink, hex, palette};
 
 use super::editor::{Editor, Input, MarkKind, Mode, Row};
+use super::highlight::Span;
 use super::keys::{self, Whitespace};
 use super::layout::Kind;
 
-/// Width of a cell: the VGA face is 8px wide at 16px.
+/// The face a stretch of text asks for.
+fn cut(span: &Span) -> Font {
+    match (span.bold, span.italic) {
+        (false, false) => fonts::MONO,
+        (true, false) => fonts::MONO_BOLD,
+        (false, true) => fonts::MONO_ITALIC,
+        (true, true) => fonts::MONO_BOLD_ITALIC,
+    }
+}
+
+/// Width of a cell: Cantrip is 8px wide at 16px.
 pub const CELL: f32 = tokens::CH;
 /// Height of a row (the boards' `.code` line height).
 pub const ROW: f32 = 20.;
@@ -437,16 +450,16 @@ impl<'a, M> Scribe<'a, M> {
 
             let text = doc.line_text(row.line);
             let spans = e.spans(row.line);
-            let colour_at = |byte: usize| -> (Color, bool) {
+            let style_at = |byte: usize| -> (Color, bool, Font) {
                 if let Some(sp) = &spans {
                     let k = sp.partition_point(|s| s.end <= byte);
                     if let Some(s) = sp.get(k)
                         && s.start <= byte
                     {
-                        return (hex(s.color), s.underline);
+                        return (hex(s.color), s.underline, cut(s));
                     }
                 }
-                (Ink::Text.color(), false)
+                (Ink::Text.color(), false, fonts::MONO)
             };
             let first_col = self.first_col(row);
             let trailing = row.layout.trailing_from();
@@ -465,9 +478,10 @@ impl<'a, M> Scribe<'a, M> {
             let mut run = String::new();
             let mut run_x = 0.;
             let mut run_fg = Color::TRANSPARENT;
-            let flush = |r: &mut Renderer, run: &mut String, x: f32, fg: Color| {
+            let mut run_font = fonts::MONO;
+            let flush = |r: &mut Renderer, run: &mut String, x: f32, fg: Color, font: Font| {
                 if !run.trim().is_empty() {
-                    draw::line(r, run, Point::new(x, y + y_text), fonts::MONO, SIZE, fg, b);
+                    draw::line(r, run, Point::new(x, y + y_text), font, SIZE, fg, b);
                 }
                 run.clear();
             };
@@ -482,7 +496,7 @@ impl<'a, M> Scribe<'a, M> {
                 let x = tx + (c.col.saturating_sub(first_col)) as f32 * CELL;
                 let w = c.width.min(cols) as f32 * CELL;
                 let abs = s + c.ch;
-                let (syn, underline) = colour_at(c.byte);
+                let (syn, underline, font) = style_at(c.byte);
                 let mut p = Paint { fg: syn, bg: None };
                 if let Some((sel, false)) = &selection
                     && sel.contains(&abs)
@@ -526,22 +540,25 @@ impl<'a, M> Scribe<'a, M> {
                     Kind::Control => Some(("·".into(), Ink::Love.color())),
                 };
                 match glyph {
-                    Some((g, fg)) if fg == run_fg && !run.is_empty() && c.kind != Kind::Tab => {
+                    Some((g, fg))
+                        if fg == run_fg && font == run_font && !run.is_empty() && c.kind != Kind::Tab =>
+                    {
                         run.push_str(&g)
                     }
                     Some((g, fg)) => {
-                        flush(r, &mut run, run_x, run_fg);
+                        flush(r, &mut run, run_x, run_fg, run_font);
                         run = g;
                         run_x = x;
                         run_fg = fg;
+                        run_font = font;
                         if c.kind == Kind::Tab {
-                            flush(r, &mut run, run_x, run_fg);
+                            flush(r, &mut run, run_x, run_fg, run_font);
                         }
                     }
-                    None => flush(r, &mut run, run_x, run_fg),
+                    None => flush(r, &mut run, run_x, run_fg, run_font),
                 }
             }
-            flush(r, &mut run, run_x, run_fg);
+            flush(r, &mut run, run_x, run_fg, run_font);
 
             // A charwise selection that takes the line break shows one cell for it.
             if let Some((sel, false)) = &selection {
@@ -591,5 +608,44 @@ impl<'a, M> Scribe<'a, M> {
 impl<'a, M: 'a> From<Scribe<'a, M>> for Element<'a, M, haiiro_iced::iced::Theme, Renderer> {
     fn from(s: Scribe<'a, M>) -> Self {
         Element::new(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use haiiro_iced::testing::{glyphs, with_wider_fonts};
+
+    use super::super::layout::LineLayout;
+    use super::*;
+
+    /// A run is drawn in one go, so each of its letters has to come out in the column it was
+    /// given: in comments, which are italic, as in the rest.
+    #[test]
+    fn letters_cantrip_lacks_stay_in_their_columns() {
+        if !with_wider_fonts() {
+            return;
+        }
+        let text = "// Коммент λ 日本語: x ≤ y ≥ z ≈ ẞ ⠿ őŻ end";
+        let cells = LineLayout::new(text, 4).cells;
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let font = cut(&Span {
+                start: 0,
+                end: text.len(),
+                color: 0,
+                underline: false,
+                bold,
+                italic,
+            });
+            let drawn = glyphs(text, font, SIZE);
+            assert_eq!(drawn.len(), cells.len());
+            for (cell, glyph) in cells.iter().zip(drawn) {
+                let letter = &text[cell.byte..cell.byte + cell.bytes];
+                assert!(
+                    [fonts::MONO_FAMILY, fonts::FALLBACK[0]].contains(&glyph.family.as_str()),
+                    "{letter} in {font:?}: {glyph:?}"
+                );
+                assert_eq!(glyph.x, cell.col as f32 * CELL, "{letter} in {font:?}");
+            }
+        }
     }
 }

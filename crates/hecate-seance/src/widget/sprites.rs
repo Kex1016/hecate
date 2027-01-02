@@ -1,6 +1,6 @@
-//! Lines, blocks and dots that have to meet between cells. The VGA face has the oldest of them; these
-//! are drawn to match it, bit for bit where it has them too. Only its upper and lower half aren't halves,
-//! which pictures are made of, and its low blocks don't reach the bottom.
+//! Lines, blocks and dots that have to meet between cells. They are bits like every glyph here, so they
+//! meet at each size, and they are there without a font. Cantrip has the lines and blocks too, for what is
+//! drawn outside a terminal, and there they have to be these, bit for bit, in all four cuts.
 
 /// The rows of a cell; the topmost bit is the leftmost pixel.
 pub(super) type Bits = [u8; 16];

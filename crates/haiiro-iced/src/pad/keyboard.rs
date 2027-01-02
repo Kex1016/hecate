@@ -58,7 +58,7 @@ use super::tap::{Face, tap_key};
 use crate::deco::deco;
 use crate::draw;
 use crate::press::Message;
-use crate::text::{body, caption, text};
+use crate::text::{Line, body, caption, text};
 use crate::tokens::{Ink, Role};
 
 /// Rows of each half.
@@ -818,22 +818,20 @@ fn label_size(label: &str, width: f32) -> f32 {
     }
 }
 
-/// Whether the lit key's label is bold: the bold font is twice as wide, so a word keeps the normal one.
-fn lit_bold(label: &str, width: f32) -> bool {
-    let letters = label.chars().count();
-    letters == 1 || letters as f32 * label_size(label, width) <= width - FRAME
-}
-
-fn key<'a, M: 'a>(label: &'static str, width: f32, lit: Option<Half>) -> Element<'a, M> {
+/// A key's label; the lit key's is bold, in its half's ink.
+fn face(label: &str, width: f32, lit: Option<Half>) -> Line {
     let face = text(Role::Body, label)
         .size(label_size(label, width))
         .center()
         .width(Length::Fill);
-    let face = match lit {
-        Some(h) if lit_bold(label, width) => face.bold().ink(half_ink(h)),
-        Some(h) => face.ink(half_ink(h)),
+    match lit {
+        Some(h) => face.bold().ink(half_ink(h)),
         None => face.ink(Ink::Text),
-    };
+    }
+}
+
+fn key<'a, M: 'a>(label: &'static str, width: f32, lit: Option<Half>) -> Element<'a, M> {
+    let face = face(label, width, lit);
     deco(container(face).center(Length::Fill))
         .width(width)
         .height(KEY_H)
@@ -1114,6 +1112,7 @@ const TOUCH_CENTRE_KEY: f32 = 52.;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fonts;
 
     /// Taps give the same keys the pad does, a capital is one letter long, and enter and close
     /// close it.
@@ -1526,7 +1525,7 @@ mod tests {
             let width = width as f32;
             let fit = Fit::within(width, true);
             for label in LAYOUT.iter().flatten().flatten() {
-                let letter = label_size(label, fit.key_w) / if lit_bold(label, fit.key_w) { 1. } else { 2. };
+                let letter = label_size(label, fit.key_w) / 2.;
                 let long = label.chars().count() as f32 * letter;
                 assert!(long <= fit.key_w - FRAME, "{label} at {width}: {fit:?}");
             }
@@ -1545,7 +1544,16 @@ mod tests {
         assert!(Fit::within(560., false).sides);
         // as large as it can be
         assert_eq!(label_size("home", KEY_W), 24.);
-        assert!(lit_bold("^C", KEY_W) && !lit_bold("home", KEY_W));
+    }
+
+    #[test]
+    fn the_lit_key_is_bold_whatever_its_word() {
+        for label in ["e", "^C", "home", "pgup"] {
+            for width in [WORD_KEY_W, KEY_W] {
+                assert_eq!(face(label, width, Some(Half::Left)).font(), fonts::MONO_BOLD);
+                assert_eq!(face(label, width, None).font(), fonts::MONO);
+            }
+        }
     }
 
     // apply

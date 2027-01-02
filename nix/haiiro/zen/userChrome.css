@@ -22,8 +22,8 @@
   --ink-track: rgba(224, 222, 244, 0.14);
   --veil-heavy: rgba(25, 23, 36, 0.55);
 
-  --font-mono: "IBM VGA 8x16", Unifont, "Unifont Upper", monospace;
-  --font-display: "Jacquard 24", "IBM VGA 8x16", Unifont, serif;
+  --font-mono: "Cantrip", Unifont, "Unifont Upper", monospace;
+  --font-display: "Jacquard 24", "Cantrip", Unifont, serif;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -223,7 +223,7 @@ toolbarbutton {
   font-weight: 400;
 }
 
-/* The bold face is the 2x VGA, double width: chrome text stays regular. */
+/* Chrome text stays regular: only real emphasis is bold. */
 * {
   font-weight: 400 !important;
 }
@@ -425,7 +425,7 @@ toolbarbutton:hover,
   color: var(--color-foam) !important;
 }
 
-/* Emphasis is colour here, not the double width bold face. */
+/* Emphasis is colour here, not the bold cut. */
 .urlbarView strong,
 .urlbarView-action,
 .urlbarView-prettyName,

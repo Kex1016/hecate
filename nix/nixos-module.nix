@@ -42,7 +42,7 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Install the haiiro fonts system-wide (IBM VGA 8x16, Jacquard 24, GNU Unifont as the
+        Install the haiiro fonts system-wide (Cantrip, Jacquard 24, GNU Unifont as the
         glyph fallback) with their fontconfig fallback order, so the login screen and every
         program can use the shell's faces.
       '';

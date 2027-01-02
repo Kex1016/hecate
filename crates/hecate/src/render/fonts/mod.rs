@@ -1,10 +1,10 @@
-//! The bitmap faces of the window label: IBM VGA 8x16 first, then GNU Unifont for what it
+//! The bitmap faces of the window label: Cantrip regular first, then GNU Unifont for what it
 //! lacks. Both sit on the same 8x16 grid (Unifont's wide glyphs take two cells), so a line can
 //! mix them. `README.md` here has the sources and licences, `gen.py` rebuilds the data.
 
 use std::sync::LazyLock;
 
-static VGA: &[u8] = include_bytes!("vga8x16.bin");
+static CANTRIP: &[u8] = include_bytes!("cantrip8x16.bin");
 static UNIFONT_INDEX: &[u8] = include_bytes!("unifont.idx");
 static UNIFONT_CELLS: &[u8] = include_bytes!("unifont.png");
 
@@ -60,7 +60,7 @@ pub fn lookup(c: char) -> Lookup {
         0x3000 => return Lookup::Glyph(Glyph::blank(16)),
         _ => {}
     }
-    if let Some(g) = vga(cp) {
+    if let Some(g) = cantrip(cp) {
         return Lookup::Glyph(g);
     }
     match UNIFONT.as_ref().and_then(|u| u.glyph(cp)) {
@@ -69,11 +69,11 @@ pub fn lookup(c: char) -> Lookup {
     }
 }
 
-/// `vga8x16.bin`: records of a little-endian code point and 16 rows, sorted by code point.
-fn vga(cp: u32) -> Option<Glyph> {
+/// `cantrip8x16.bin`: records of a little-endian code point and 16 rows, sorted by code point.
+fn cantrip(cp: u32) -> Option<Glyph> {
     const RECORD: usize = 4 + HEIGHT;
-    let count = VGA.len() / RECORD;
-    let at = |i: usize| u32::from_le_bytes(VGA[i * RECORD..i * RECORD + 4].try_into().unwrap());
+    let count = CANTRIP.len() / RECORD;
+    let at = |i: usize| u32::from_le_bytes(CANTRIP[i * RECORD..i * RECORD + 4].try_into().unwrap());
     let (mut lo, mut hi) = (0, count);
     while lo < hi {
         let mid = (lo + hi) / 2;
@@ -86,7 +86,7 @@ fn vga(cp: u32) -> Option<Glyph> {
     if lo == count || at(lo) != cp {
         return None;
     }
-    let bits = &VGA[lo * RECORD + 4..(lo + 1) * RECORD];
+    let bits = &CANTRIP[lo * RECORD + 4..(lo + 1) * RECORD];
     let mut rows = [0u16; HEIGHT];
     for (row, b) in rows.iter_mut().zip(bits) {
         *row = (*b as u16) << 8;
@@ -100,7 +100,7 @@ fn vga(cp: u32) -> Option<Glyph> {
 
 const WIDE: u8 = 1;
 const COMBINING: u8 = 2;
-/// Unifont's baseline is this many rows below the VGA face's.
+/// Unifont's baseline is this many rows below Cantrip's.
 const BASELINE_SHIFT: usize = 2;
 
 /// A run of consecutive code points of one kind, and the cell its first glyph starts at.
@@ -119,7 +119,7 @@ struct Unifont {
 }
 
 /// Decoded on first use: some tens of milliseconds, once, and only when a title has a
-/// character the VGA face lacks.
+/// character Cantrip lacks.
 static UNIFONT: LazyLock<Option<Unifont>> = LazyLock::new(|| {
     Unifont::load()
         .map_err(|e| tracing::warn!("error decoding the fallback font: {e:#}"))
@@ -187,7 +187,7 @@ impl Unifont {
                 *row |= self.cells[(cell + 1) * HEIGHT + r] as u16;
             }
         }
-        // Letters move up onto the VGA baseline when they have the room above. Wide glyphs
+        // Letters move up onto the Cantrip baseline when they have the room above. Wide glyphs
         // (CJK, emoji) fill their box and stay, as do marks, which go by their base.
         if !wide && !combining {
             let free = rows.iter().take(BASELINE_SHIFT).take_while(|r| **r == 0).count();
@@ -213,32 +213,38 @@ mod tests {
     }
 
     #[test]
-    fn vga_has_latin_and_box_drawing() {
-        // "A" in the VGA face: the top of the letter is a 2-pixel point on row 2.
-        let a = glyph('A');
+    fn cantrip_has_latin_and_box_drawing() {
+        // "a" as drawn in Cantrip: its top bar is on row 5.
+        let a = glyph('a');
         assert_eq!((a.width, a.overlay), (8, None));
-        assert_eq!(a.rows[0], 0);
-        assert_eq!(a.rows[2], 0b0001_0000 << 8);
-        assert_eq!(a.rows[3], 0b0011_1000 << 8);
+        assert_eq!(a.rows[4], 0);
+        assert_eq!(a.rows[5], 0b0111_1100 << 8);
         // Full block fills the cell.
         assert!(glyph('█').rows.iter().all(|r| *r == 0xFF00));
-        for c in "kitty: ~/src/wl-hex őű Ж λ €…".chars() {
-            assert_eq!(glyph(c).width, 8, "{c:?} comes from the VGA face");
-            assert!(vga(c as u32).is_some() || c == ' ', "{c:?}");
+        // Hungarian, Polish and their neighbours, and what a terminal draws with.
+        for c in "kitty: ~/src/őű ŐŰ ąćęłńśźż ĄĆĘŁŃŚŹŻ čřšž șț €…─│".chars()
+        {
+            assert_eq!(glyph(c).width, 8, "{c:?}");
+            assert!(cantrip(c as u32).is_some() || c == ' ', "{c:?} is in Cantrip");
         }
     }
 
     #[test]
     fn unifont_fills_in() {
         for c in "日本語한국어😀".chars() {
-            assert!(vga(c as u32).is_none());
+            assert!(cantrip(c as u32).is_none());
             let g = glyph(c);
             assert_eq!(g.width, 16, "{c:?}");
             assert!(g.rows.iter().any(|r| *r != 0), "{c:?} has pixels");
             assert!(g.rows.iter().any(|r| r & 0xFF != 0), "{c:?} uses its right half");
         }
-        // A narrow letter the VGA face lacks moves up onto the VGA baseline: it ends on
-        // row 11, as "e" does there.
+        // Cantrip has no Greek or Cyrillic.
+        for c in "λΩЖя".chars() {
+            assert!(cantrip(c as u32).is_none());
+            assert_eq!(glyph(c).width, 8, "{c:?}");
+        }
+        // A narrow letter Cantrip lacks moves up onto its baseline: it ends on row 11,
+        // as "e" does there.
         let a = glyph('ա');
         assert_eq!(a.width, 8);
         assert!(a.rows[11] != 0 && a.rows[12] == 0);

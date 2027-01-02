@@ -13,7 +13,7 @@ use super::engine::{Core, Guest};
 use super::frame::{
     CELL, Cursor, CursorShape, Deco, Frame, Line, Look, Picture, Rgb, Scroll, Size, mix, rgb,
 };
-use super::glyphs::{Glyphs, Room};
+use super::glyphs::{Cut, Glyphs, Room};
 use super::pictures::Pictures;
 use super::term::Limits;
 use crate::vt::mode::Mode;
@@ -407,7 +407,9 @@ impl Paint {
                     }
                     Over::Text { back, ink, .. } => {
                         *look = Look {
-                            glyph: letters.next().map_or(0, |c| glyphs.letter(c, Room::One)),
+                            glyph: letters
+                                .next()
+                                .map_or(0, |c| glyphs.letter(c, Cut::Regular, Room::One)),
                             ink: *ink,
                             back: Some(*back),
                             ..Look::default()
@@ -441,7 +443,7 @@ fn read_row(
     // most cells look like the one before them
     let mut last: Option<(StyleId, Style, Option<Rgb>, Option<Rgb>)> = None;
     // a wide glyph that waits for the next cell to say whether there is room
-    let mut waits: Option<(usize, char)> = None;
+    let mut waits: Option<(usize, char, Cut)> = None;
     while let Some(cell) = cells.next() {
         let raw = cell.raw_cell()?;
         let tag = raw.content_tag()?;
@@ -450,11 +452,11 @@ fn read_row(
             _ => '\0',
         };
         let wide = raw.wide()?;
-        if let Some((at, c)) = waits.take()
+        if let Some((at, c, cut)) = waits.take()
             && c != '\0'
         {
             let free = wide == CellWide::Narrow && matches!(self::free(tag, raw.codepoint()), Some(true));
-            out[at].glyph = glyphs.letter(c, if free { Room::Two } else { Room::One });
+            out[at].glyph = glyphs.letter(c, cut, if free { Room::Two } else { Room::One });
         }
         let mut look = Look {
             ink: tones.ink,
@@ -463,6 +465,7 @@ fn read_row(
         };
         look.deco.wide = wide == CellWide::Wide;
         let mut hidden = false;
+        let mut cut = Cut::Regular;
         let backed = !matches!(tag, CellContentTag::Codepoint | CellContentTag::CodepointGrapheme);
         if raw.has_styling()? {
             let id = raw.style_id()?;
@@ -476,6 +479,7 @@ fn read_row(
                 }
             };
             hidden = style.invisible;
+            cut = Cut::of(style.bold, style.italic);
             wear(&mut look, &style, ink, back, tones);
         } else if backed {
             look.back = cell.bg_color()?.map(rgb);
@@ -495,17 +499,17 @@ fn read_row(
             if tag == CellContentTag::CodepointGrapheme {
                 text.clear();
                 cell.graphemes_utf8(&mut text)?;
-                look.glyph = glyphs.cluster(&text, room);
+                look.glyph = glyphs.cluster(&text, cut, room);
             } else if room == Room::One && glyphs.is_broad(c) {
-                waits = Some((out.len(), c));
+                waits = Some((out.len(), c, cut));
             } else {
-                look.glyph = glyphs.letter(c, room);
+                look.glyph = glyphs.letter(c, cut, room);
             }
         }
         out.push(look);
     }
-    if let Some((at, c)) = waits {
-        out[at].glyph = glyphs.letter(c, Room::One);
+    if let Some((at, c, cut)) = waits {
+        out[at].glyph = glyphs.letter(c, cut, Room::One);
     }
     Ok(())
 }
@@ -518,22 +522,9 @@ fn free(tag: CellContentTag, c: super::VtResult<char>) -> Option<bool> {
 fn wear(look: &mut Look, style: &Style, ink: Option<Rgb>, back: Option<Rgb>, tones: &Tones) {
     look.back = back;
     look.ink = ink.unwrap_or(tones.ink);
-    if style.bold {
-        // There is one weight, so bold is a brighter ink.
-        look.ink = match ink {
-            None => 0xff_ffff,
-            Some(ink) => mix(0xff_ffff, ink, 0.35),
-        };
-    }
     if style.inverse {
         let behind = look.back.unwrap_or(tones.back);
-        // brighter text on what was text would only be a paler block
-        let front = if style.bold {
-            ink.unwrap_or(tones.ink)
-        } else {
-            look.ink
-        };
-        look.back = Some(front);
+        look.back = Some(look.ink);
         look.ink = behind;
     }
     if style.faint {
@@ -551,11 +542,7 @@ fn wear(look: &mut Look, style: &Style, ink: Option<Rgb>, back: Option<Rgb>, ton
         Underline::Dashed => Deco::DASHED,
         _ => Deco::UNDER,
     };
-    for (on, bit) in [
-        (style.strikethrough, Deco::STRUCK),
-        (style.overline, Deco::OVER),
-        (style.italic, Deco::LEANS),
-    ] {
+    for (on, bit) in [(style.strikethrough, Deco::STRUCK), (style.overline, Deco::OVER)] {
         if on {
             bits |= bit;
         }
@@ -595,7 +582,7 @@ impl Unsent {
             let room = if cells == 2 { Room::Two } else { Room::One };
             let at = looks.len();
             looks.resize(at + cells, look);
-            looks[at].glyph = glyphs.cluster(&text[from..to], room);
+            looks[at].glyph = glyphs.cluster(&text[from..to], Cut::Regular, room);
             if part.is_some_and(|part| part.contains(&from)) {
                 if inside.is_empty() {
                     inside.start = at as u16;
@@ -627,9 +614,8 @@ fn backs(looks: &[Look]) -> Vec<(u16, u16, Rgb)> {
 
 /// The text of a row as one picture, each pixel of the faces `factor` pixels wide and high.
 fn ink(looks: &[Look], glyphs: &Glyphs, factor: u16) -> Option<Handle> {
-    const LINES: u8 = !Deco::LEANS;
     let (cw, ch) = (usize::from(CELL.0), usize::from(CELL.1));
-    if looks.iter().all(|l| l.glyph == 0 && l.deco.bits & LINES == 0) {
+    if looks.iter().all(|l| l.glyph == 0 && l.deco.bits == 0) {
         return None;
     }
     let factor = usize::from(factor.max(1));
@@ -651,16 +637,13 @@ fn ink(looks: &[Look], glyphs: &Glyphs, factor: u16) -> Option<Handle> {
             let x = n * cw;
             if look.glyph != 0 {
                 let mut bits = u32::from(glyphs.mask(look.glyph)[y]) << 16;
-                if y < 7 && look.deco.has(Deco::LEANS) {
-                    bits >>= 1;
-                }
                 while bits != 0 {
                     let at = bits.leading_zeros();
                     bits &= !(0x8000_0000 >> at);
                     dot(x + at as usize, look.ink);
                 }
             }
-            if look.deco.bits & LINES != 0 {
+            if look.deco.bits != 0 {
                 for i in (0..cw).filter(|i| look.deco.at(*i, y)) {
                     dot(x + i, look.line);
                 }
