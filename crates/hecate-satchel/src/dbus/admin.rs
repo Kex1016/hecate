@@ -1,7 +1,7 @@
 //! Admin operations (plan part 8, "Admin"): what lands in a folder Satchel's user can't write,
 //! or changes root's files, goes through `hecate-satchel-helper` on the system bus, which asks
-//! polkit (and so the user's password) once per verb and batch. Each run is a task like any
-//! other, shown "as root" in the task list.
+//! polkit (and so the user's password) once per task, for the files of that task. Each run is a
+//! task like any other, shown "as root" in the task list.
 //!
 //! [`needs_root`] looks at a job before it is queued: if the folder it writes is not writable,
 //! or the files it changes are not the user's, the UI asks "do it as root?" and queues an
@@ -30,6 +30,7 @@ use hecate_satchel::core::vfs::{Entry, Error};
 use hecate_satchel_helper::client::{HelperProxyBlocking, Kind, kind, message};
 use hecate_satchel_helper::safe::{Real, managed};
 use hecate_satchel_helper::service::KEEP;
+use hecate_satchel_helper::task::Change;
 use zbus::zvariant::Fd;
 
 /// A job, as root.
@@ -249,6 +250,54 @@ struct Run<'a> {
     made: HashSet<(u64, u64)>,
     /// In a move: what was copied, as it was before, and where to. Nothing else is taken away.
     copied: Option<HashMap<PathBuf, (Entry, PathBuf)>>,
+    /// What the task will do, until the password for all of it was asked for.
+    ahead: Vec<Change>,
+}
+
+/// What `op` will do, as far as it can be told before it starts. What this turns out not to
+/// cover asks for a password of its own. The folders come without links, as the helper gets them.
+fn changes(op: &AdminOp) -> Vec<Change> {
+    let at = |p: &PathBuf| split(p).ok().map(|(dir, name)| dir.join(name));
+    // the names that are taken, or will be by then
+    let mut taken = HashSet::new();
+    let mut put = |source: &PathBuf, dest: &Path| {
+        let to = dest.canonicalize().ok()?.join(source.file_name()?);
+        let again = !taken.insert(to.clone());
+        (!lands_inside(source, &to)).then(|| (again || to.symlink_metadata().is_ok(), to))
+    };
+    match op {
+        AdminOp::Copy { sources, dest } => sources
+            .iter()
+            .filter_map(|s| put(s, dest).map(|(replace, to)| Change::Write { to, replace }))
+            .collect(),
+        AdminOp::Move { sources, dest } => sources
+            .iter()
+            .filter_map(|s| {
+                let (replace, to) = put(s, dest)?;
+                let from = at(s).filter(|_| !same(s, &to))?;
+                Some(Change::Move { from, to, replace })
+            })
+            .collect(),
+        AdminOp::Delete { paths } => {
+            let paths = paths.iter().filter_map(at);
+            paths.map(|at| Change::Delete { at }).collect()
+        }
+        AdminOp::Chmod { paths, spec } => paths
+            .iter()
+            .filter_map(|p| {
+                let m = p.symlink_metadata().ok()?;
+                let mode = spec.apply(m.mode(), m.is_dir());
+                Some(Change::Chmod { at: at(p)?, mode })
+            })
+            .collect(),
+        AdminOp::Chown { paths, uid, gid } => {
+            let (uid, gid) = (uid.unwrap_or(KEEP), gid.unwrap_or(KEEP));
+            let paths = paths.iter().filter_map(at);
+            paths.map(|at| Change::Chown { at, uid, gid }).collect()
+        }
+        // one call, which asks for itself
+        AdminOp::Mkdir { .. } | AdminOp::CreateFile { .. } | AdminOp::Rename { .. } => vec![],
+    }
 }
 
 /// Whether both names are of one file or folder, whatever path leads to each.
@@ -259,7 +308,17 @@ fn same(a: &Path, b: &Path) -> bool {
     )
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    /// The helper, for a change. The first one asks for the password for the whole task, and not
+    /// sooner: the answers to the questions may leave nothing to do.
+    fn helper(&mut self) -> Result<HelperProxyBlocking<'a>, Error> {
+        let ahead: Vec<_> = self.ahead.drain(..).map(|c| c.wire()).collect();
+        if !ahead.is_empty() {
+            self.h.begin(&ahead).map_err(|e| err(e, Path::new("")).0)?;
+        }
+        Ok(self.h.clone())
+    }
+
     /// Ends the task (`Err`) or notes a failure and goes on.
     fn fail(&mut self, (e, fatal): (Error, bool)) -> Result<(), Error> {
         if fatal {
@@ -350,7 +409,7 @@ impl Run<'_> {
             // a link to a folder is not one: it may lead back to the source
             let exists_as_dir = replace && dst.symlink_metadata().is_ok_and(|m| m.is_dir());
             if !exists_as_dir {
-                if let Err(e) = self.h.make_dir(b(dir), n(&name), meta.mode() & 0o777) {
+                if let Err(e) = self.helper()?.make_dir(b(dir), n(&name), meta.mode() & 0o777) {
                     return self.fail(err(e, &dst));
                 }
                 if let Ok(m) = dst.symlink_metadata() {
@@ -390,7 +449,10 @@ impl Run<'_> {
             Ok(f) => f,
             Err(e) => return self.fail((Error::io(hecate_satchel::core::vfs::Op::Read, src, e), false)),
         };
-        match self.h.copy(b(dir), n(&name), Fd::from(file.as_fd()), replace) {
+        match self
+            .helper()?
+            .copy(b(dir), n(&name), Fd::from(file.as_fd()), replace)
+        {
             Ok(bytes) => {
                 self.task.progress().add_bytes(bytes);
                 self.task.progress().add_file();
@@ -440,7 +502,7 @@ impl Run<'_> {
         self.task.ctx.checkpoint()?;
         self.task.progress().set_current(p);
         let (dir, name) = split(p)?;
-        match self.h.remove(b(&dir), n(&name)) {
+        match self.helper()?.remove(b(&dir), n(&name)) {
             Ok(_) => {
                 self.task.progress().add_file();
                 Ok(())
@@ -485,7 +547,10 @@ impl Run<'_> {
                         continue;
                     }
                     if to.symlink_metadata().is_err() {
-                        match self.h.rename(b(&sdir), n(&sname), b(&dest), n(name), false) {
+                        match self
+                            .helper()?
+                            .rename(b(&sdir), n(&sname), b(&dest), n(name), false)
+                        {
                             Ok(()) => {
                                 self.task.progress().add_file();
                                 continue;
@@ -514,7 +579,7 @@ impl Run<'_> {
                             }
                             .map_err(|e| (Error::io(hecate_satchel::core::vfs::Op::Remove, s, e), false))
                         } else {
-                            self.h
+                            self.helper()?
                                 .remove(b(&sdir), n(&sname))
                                 .map(|_| ())
                                 .map_err(|e| err(e, s))
@@ -527,7 +592,7 @@ impl Run<'_> {
             }
             AdminOp::Mkdir { path } => {
                 let (dir, name) = split(path)?;
-                if let Err(e) = self.h.make_dir(b(&dir), n(&name), 0o755) {
+                if let Err(e) = self.helper()?.make_dir(b(&dir), n(&name), 0o755) {
                     self.fail(err(e, path))?;
                 }
             }
@@ -539,14 +604,14 @@ impl Run<'_> {
                 f.write_all(data)
                     .and_then(|_| f.rewind())
                     .map_err(|e| Error::Other(format!("a buffer for {}: {e}", path.display())))?;
-                if let Err(e) = self.h.copy(b(&dir), n(&name), Fd::from(f.as_fd()), false) {
+                if let Err(e) = self.helper()?.copy(b(&dir), n(&name), Fd::from(f.as_fd()), false) {
                     self.fail(err(e, path))?;
                 }
             }
             AdminOp::Rename { from, to } => {
                 let (fd, fname) = split(from)?;
                 let (td, tname) = split(to)?;
-                if let Err(e) = self.h.rename(b(&fd), n(&fname), b(&td), n(&tname), false) {
+                if let Err(e) = self.helper()?.rename(b(&fd), n(&fname), b(&td), n(&tname), false) {
                     self.fail(err(e, to))?;
                 }
             }
@@ -565,7 +630,7 @@ impl Run<'_> {
                     let Ok(m) = p.symlink_metadata() else { continue };
                     let (dir, name) = split(p)?;
                     let mode = spec.apply(m.mode(), m.is_dir());
-                    if let Err(e) = self.h.chmod(b(&dir), n(&name), mode) {
+                    if let Err(e) = self.helper()?.chmod(b(&dir), n(&name), mode) {
                         self.fail(err(e, p))?;
                     }
                 }
@@ -574,9 +639,9 @@ impl Run<'_> {
                 for p in paths {
                     self.task.ctx.checkpoint()?;
                     let (dir, name) = split(p)?;
-                    if let Err(e) = self
-                        .h
-                        .chown(b(&dir), n(&name), uid.unwrap_or(KEEP), gid.unwrap_or(KEEP))
+                    if let Err(e) =
+                        self.helper()?
+                            .chown(b(&dir), n(&name), uid.unwrap_or(KEEP), gid.unwrap_or(KEEP))
                     {
                         self.fail(err(e, p))?;
                     }
@@ -643,6 +708,7 @@ impl CustomJob for AdminJob {
             rest: [None, None],
             made: HashSet::new(),
             copied: None,
+            ahead: changes(&self.op),
         };
         let end = r.run(&self.op);
         Outcome {
@@ -714,6 +780,14 @@ mod tests {
         op: AdminOp,
         answer: impl Fn(&Conflict) -> Choice + Send + Sync + 'static,
     ) -> Option<Ran> {
+        Some(run_asking(op, answer)?.0)
+    }
+
+    /// The same, with what each password prompt said.
+    fn run_asking(
+        op: AdminOp,
+        answer: impl Fn(&Conflict) -> Choice + Send + Sync + 'static,
+    ) -> Option<(Ran, Vec<String>)> {
         use hecate_satchel::core::tasks::{Scheduler, TaskEvent};
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -733,11 +807,20 @@ mod tests {
         });
         sched.submit(Job::Custom(Box::new(AdminJob { op })));
         let f = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-        Some((
+        let ran = (
             f.info,
             f.failed.iter().map(|e| e.to_string()).collect(),
             f.fatal.map(|e| e.to_string()),
-        ))
+        );
+        // the yes ends with the task
+        let over = || rig.idle.expired(std::time::Duration::ZERO);
+        let wait = std::time::Duration::from_millis(20);
+        assert!((0..200).any(|_| over() || {
+            std::thread::sleep(wait);
+            false
+        }));
+        let said = rig.said.lock().unwrap().clone();
+        Some((ran, said))
     }
 
     fn run_as_root(op: AdminOp) -> Option<Ran> {
@@ -773,6 +856,117 @@ mod tests {
             sources: vec![source],
             dest,
         }
+    }
+
+    fn files(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
+        std::fs::create_dir_all(dir).unwrap();
+        for n in names {
+            std::fs::write(dir.join(n), "new").unwrap();
+        }
+        names.iter().map(|n| dir.join(n)).collect()
+    }
+
+    /// One password per task, whatever the task has to do on the way.
+    #[test]
+    fn a_task_asks_for_the_password_once() {
+        let (_t, base) = base();
+        let from = base.join("from");
+        let to = base.join("to");
+        let mut sources = files(&from, &["a", "b", "c.txt"]);
+        files(&from.join("d/deep"), &["x", "y"]);
+        sources.push(from.join("d"));
+        files(&to, &["a", "c.txt"]);
+        files(&to.join("d/deep"), &["x"]);
+        let copy = AdminOp::Copy {
+            sources: sources.clone(),
+            dest: to.clone(),
+        };
+        let paths = vec![to.join("a"), to.join("b")];
+        for (what, op, choice) in [
+            ("overwrite", copy.clone(), Choice::Overwrite),
+            ("keep both", copy, Choice::KeepBoth),
+            (
+                "in place",
+                AdminOp::Copy {
+                    sources: paths.clone(),
+                    dest: to.clone(),
+                },
+                Choice::Cancel,
+            ),
+            (
+                "chmod",
+                AdminOp::Chmod {
+                    paths: paths.clone(),
+                    spec: ModeSpec::Set(0o600),
+                },
+                Choice::Cancel,
+            ),
+            (
+                "chown",
+                AdminOp::Chown {
+                    paths: paths.clone(),
+                    uid: Some(rustix::process::geteuid().as_raw()),
+                    gid: None,
+                },
+                Choice::Cancel,
+            ),
+            ("delete", AdminOp::Delete { paths }, Choice::Cancel),
+            (
+                "move",
+                AdminOp::Move {
+                    sources,
+                    dest: to.clone(),
+                },
+                Choice::Overwrite,
+            ),
+        ] {
+            let Some(((_, failed, fatal), said)) = run_asking(op, move |_| choice) else {
+                return;
+            };
+            assert_eq!((failed, fatal), (vec![], None), "{what}");
+            assert_eq!(said.len(), 1, "{what}: {said:#?}");
+        }
+        assert!(to.join("c (1).txt").exists() && to.join("d (1)/deep/y").exists());
+        assert!(to.join("a (1)").exists() && to.join("b (1)").exists());
+        assert_eq!(tree(&from), []);
+    }
+
+    /// Two sources of one name: the second meets the first.
+    #[test]
+    fn two_sources_of_one_name_ask_for_the_password_once() {
+        let (_t, base) = base();
+        let to = base.join("to");
+        std::fs::create_dir(&to).unwrap();
+        let mut sources = files(&base.join("1"), &["same"]);
+        sources.extend(files(&base.join("2"), &["same"]));
+        let op = AdminOp::Copy { sources, dest: to };
+        let Some(((_, failed, _), said)) = run_asking(op, |_| Choice::Overwrite) else {
+            return;
+        };
+        assert_eq!(failed, Vec::<String>::new());
+        assert_eq!(said.len(), 1, "{said:#?}");
+    }
+
+    /// What needs nothing from root asks for nothing.
+    #[test]
+    fn a_task_with_nothing_to_do_asks_for_no_password() {
+        let (_t, base) = base();
+        let sources = files(&base, &["a"]);
+        let op = AdminOp::Move {
+            sources: sources.clone(),
+            dest: base.clone(),
+        };
+        let Some((_, said)) = run_asking(op, |_| Choice::Overwrite) else {
+            return;
+        };
+        assert_eq!(said, Vec::<String>::new());
+        let other = files(&base.join("other"), &["a"]);
+        let op = AdminOp::Copy {
+            sources: other,
+            dest: base.clone(),
+        };
+        let (_, said) = run_asking(op, |_| Choice::Skip).unwrap();
+        assert_eq!(said, Vec::<String>::new());
     }
 
     /// Cut and pasted where it already is, by its own path or another one.

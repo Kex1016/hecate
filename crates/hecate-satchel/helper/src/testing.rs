@@ -124,6 +124,7 @@ pub struct Rig {
     _helper: Connection,
     _polkit: Connection,
     pub client: Connection,
+    pub idle: Arc<crate::Idle>,
     pub asked: Asked,
     pub said: Said,
     pub deny: Arc<Mutex<HashSet<String>>>,
@@ -150,12 +151,10 @@ pub async fn rig() -> Option<Rig> {
         .build()
         .await
         .unwrap();
-    let helper = crate::serve(
-        Builder::address(bus.address.as_str()).unwrap(),
-        Arc::new(crate::Idle::new()),
-    )
-    .await
-    .unwrap();
+    let idle = Arc::new(crate::Idle::new());
+    let helper = crate::serve(Builder::address(bus.address.as_str()).unwrap(), idle.clone())
+        .await
+        .unwrap();
     let client = Builder::address(bus.address.as_str())
         .unwrap()
         .build()
@@ -166,6 +165,7 @@ pub async fn rig() -> Option<Rig> {
         _helper: helper,
         _polkit: polkit,
         client,
+        idle,
         asked,
         said,
         deny,
