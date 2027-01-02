@@ -2,9 +2,10 @@
 //! (gold), a rose line saying what kind of question it is, the choices, and two answers.
 
 use haiiro_iced::iced;
-use haiiro_iced::{Frame, Ink, InkButton, ListRow, SettingRow, Toggle, hr, seg};
+use haiiro_iced::{Frame, Ink, InkButton, ListRow, Role, Seg, SettingRow, Toggle, hr, seg};
+use iced::advanced::text::{LineHeight, Wrapping};
 use iced::widget::image::FilterMethod;
-use iced::widget::{Space, column, container, image, row};
+use iced::widget::{Space, column, container, image, rich_text, row, span};
 use iced::{Element, Length};
 
 use super::chord::words;
@@ -13,31 +14,39 @@ use super::{Message, PREVIEW};
 use crate::core::panel::Ctx;
 use crate::panels::common;
 
-fn say<'a>(words: impl Into<String>, ink: Ink) -> Element<'a, Message> {
-    haiiro_iced::body(words)
-        .ink(ink)
-        .wrap()
+/// Words that wrap, inside a word too where it is longer than the line: an address or a name a
+/// program chose can't run out of the frame.
+fn wrapped<'a>(role: Role, segs: impl IntoIterator<Item = Seg>) -> Element<'a, Message> {
+    let spans: Vec<_> = segs
+        .into_iter()
+        .map(|s| span::<(), iced::Font>(s.text).color_maybe(s.ink.map(Ink::color)))
+        .collect();
+    rich_text(spans)
+        .font(haiiro_iced::fonts::MONO)
+        .size(role.size())
+        .line_height(LineHeight::Absolute(iced::Pixels(role.line_box())))
+        .wrapping(Wrapping::WordOrGlyph)
         .width(Length::Fill)
         .into()
 }
 
+fn say<'a>(words: impl Into<String>, ink: Ink) -> Element<'a, Message> {
+    wrapped(Role::Body, [seg(words.into(), ink)])
+}
+
 fn note<'a>(words: impl Into<String>) -> Element<'a, Message> {
-    haiiro_iced::caption(words)
-        .ink(Ink::Subtle)
-        .wrap()
-        .width(Length::Fill)
-        .into()
+    wrapped(Role::Caption, [seg(words.into(), Ink::Subtle)])
 }
 
 /// "zen wants to use the camera." with an optional subtle line under it.
 fn who<'a>(app: &str, verb: &str, what: &str, sub: &str) -> Element<'a, Message> {
-    let mut c = column![haiiro_iced::rich([
+    let line = [
         seg(app.to_owned(), Ink::Iris),
         seg(format!(" {verb} "), Ink::Text),
         seg(what.to_owned(), Ink::Gold),
         seg(".", Ink::Text),
-    ])]
-    .spacing(2.);
+    ];
+    let mut c = column![wrapped(Role::Body, line)].spacing(2.);
     if !sub.is_empty() {
         c = c.push(note(sub.to_owned()));
     }
@@ -45,11 +54,14 @@ fn who<'a>(app: &str, verb: &str, what: &str, sub: &str) -> Element<'a, Message>
 }
 
 fn info<'a>(head: impl Into<String>, rest: impl Into<String>, ink: Ink) -> Element<'a, Message> {
-    let line = haiiro_iced::rich([
-        seg(head.into(), ink),
-        seg("  ", Ink::Text),
-        seg(rest.into(), Ink::Subtle),
-    ]);
+    let line = wrapped(
+        Role::Body,
+        [
+            seg(head.into(), ink),
+            seg("  ", Ink::Text),
+            seg(rest.into(), Ink::Subtle),
+        ],
+    );
     haiiro_iced::deco(container(line).padding([4., 12.]).width(Length::Fill))
         .under(move |r, b| {
             haiiro_iced::draw::rect(r, b, Ink::Surface.color());
@@ -168,12 +180,12 @@ fn list_max(screen: f32) -> f32 {
 
 fn access<'a>(q: &'a Question, a: &'a Access) -> Parts<'a> {
     let mut body = column![say("A program asks for something only you can give.", Ink::Rose)].spacing(12.);
-    let mut what = column![haiiro_iced::rich([
+    let asks = [
         seg(q.app.name.clone(), Ink::Iris),
         seg(" asks: ", Ink::Text),
         seg(a.title.clone(), Ink::Gold),
-    ])]
-    .spacing(2.);
+    ];
+    let mut what = column![wrapped(Role::Body, asks)].spacing(2.);
     if !a.subtitle.is_empty() {
         what = what.push(note(a.subtitle.clone()));
     }
@@ -217,20 +229,24 @@ fn chooser<'a>(q: &'a Question, c: &'a Chooser, tallest: f32) -> Parts<'a> {
         .map(|(_, e)| e.to_lowercase())
         .filter(|e| e.len() <= 8)
         .unwrap_or_else(|| c.content_type.clone());
-    let what = if c.filename.is_empty() {
-        c.uri.clone()
+    // an address says its host first: the long part after or before it is the program's to choose
+    let (what, address) = if !c.filename.is_empty() {
+        (&c.filename, "")
+    } else if !c.host.is_empty() {
+        (&c.host, c.uri.as_str())
     } else {
-        c.filename.clone()
+        (&c.uri, "")
     };
-    let mut body = column![
-        say("Which program should open this?", Ink::Rose),
-        haiiro_iced::rich([
-            seg(what, Ink::Iris),
-            seg(format!("  {}", c.content_type), Ink::Subtle),
-            seg(format!(" · {} asks", q.app.name), Ink::Subtle),
-        ]),
-    ]
-    .spacing(12.);
+    let line = [
+        seg(what.clone(), Ink::Iris),
+        seg(format!("  {}", c.content_type), Ink::Subtle),
+        seg(format!(" · {} asks", q.app.name), Ink::Subtle),
+    ];
+    let mut thing = column![wrapped(Role::Body, line)].spacing(2.);
+    if !address.is_empty() {
+        thing = thing.push(note(address));
+    }
+    let mut body = column![say("Which program should open this?", Ink::Rose), thing].spacing(12.);
     if c.apps.is_empty() {
         body = body.push(say("No installed program says it opens this.", Ink::Muted));
     } else {
@@ -341,16 +357,16 @@ fn shortcuts<'a>(q: &'a Question, s: &'a Shortcuts) -> Parts<'a> {
             ("free", Ink::Foam)
         };
         let desc = if r.description.is_empty() {
-            r.id.clone()
+            super::question::cut(&r.id, 160)
         } else {
             r.description.to_lowercase()
         };
         let line = row![
             cell(
-                haiiro_iced::body(desc).ink(if r.key.is_empty() { Ink::Subtle } else { Ink::Text }),
+                say(desc, if r.key.is_empty() { Ink::Subtle } else { Ink::Text }),
                 220.
             ),
-            cell(haiiro_iced::body(words(&r.asked)).ink(Ink::Subtle), 140.),
+            cell(say(words(&r.asked), Ink::Subtle), 140.),
             cell(haiiro_iced::press(given).on_press(Message::Listen(i)), 160.),
             container(haiiro_iced::body(state).ink(ink)).align_right(Length::Fill),
         ]
