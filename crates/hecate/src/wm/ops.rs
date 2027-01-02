@@ -502,7 +502,8 @@ impl State {
     /// target never gets it.
     ///
     /// While the session is locked only a lock surface gets the keyboard, whoever asks: what is
-    /// typed there is a password.
+    /// typed there is a password. A keyboard grab gets the keys without having the focus, so
+    /// `handle_key` takes those off (`end_keyboard_grabs_under_lock`).
     pub(crate) fn set_keyboard_focus(&mut self, target: Option<WlSurface>, serial: Serial) {
         if self.hecate.wm.is_locked()
             && let Some(target) = &target

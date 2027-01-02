@@ -418,6 +418,9 @@ impl State {
         let raw_code = keycode.raw();
         let inhibited = self.shortcuts_inhibited();
         let locked = self.hecate.wm.is_locked();
+        if locked {
+            self.end_keyboard_grabs_under_lock();
+        }
         // What is typed on the lock screen or into an exclusive-keyboard layer surface (the
         // polkit dialog) is a password: `hecate msg keys` gets nothing for it.
         // A key pressed then stays private until its release, which can come after the unlock

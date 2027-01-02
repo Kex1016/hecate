@@ -1,9 +1,12 @@
-//! xdg_popup grabs never take the keyboard from the lock screen or the polkit dialog (R4 #1).
+//! Grabs (xdg_popup, focus, input method) never take the keyboard from the lock screen or the polkit dialog (R4 #1).
 
 use smithay::backend::input::{InputTime, KeyState};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2;
 
 use super::client::{ClientId, KeyboardEvent, LayerConfigureProps};
 use super::fixture::Fixture;
@@ -806,4 +809,115 @@ fn a_pen_outside_ends_a_focus_grab_and_a_pen_inside_does_not() {
             "a pen at {at:?}"
         );
     }
+}
+
+/// A client registers as the input method.
+fn input_method(f: &mut Fixture) -> (ClientId, ZwpInputMethodV2) {
+    let id = f.add_client();
+    f.double_roundtrip(id);
+    let state = &f.client(id).state;
+    let manager: ZwpInputMethodManagerV2 = state.bind();
+    let seat = state.seats.keys().next().unwrap().clone();
+    let method = manager.get_input_method(&seat, &state.qh, ());
+    f.double_roundtrip(id);
+    (id, method)
+}
+
+fn input_method_grab(
+    f: &mut Fixture,
+    id: ClientId,
+    method: &ZwpInputMethodV2,
+) -> ZwpInputMethodKeyboardGrabV2 {
+    let grab = method.grab_keyboard(&f.client(id).state.qh, ());
+    f.double_roundtrip(id);
+    grab
+}
+
+/// The keys `id` got as the input method since the last call.
+fn input_method_keys(f: &mut Fixture, id: ClientId) -> usize {
+    f.double_roundtrip(id);
+    std::mem::take(&mut f.client(id).state.input_method_keys)
+}
+
+fn unlock(f: &mut Fixture, locker: ClientId) {
+    f.client(locker).unlock_session();
+    f.double_roundtrip(locker);
+    assert!(!f.hecate().hecate.wm.is_locked());
+}
+
+#[test]
+fn an_input_method_grab_while_locked_gets_no_keys_until_the_unlock() {
+    let (mut f, app, window) = app();
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 3);
+    f.double_roundtrip(locker);
+    assert_eq!(
+        input_method_keys(&mut f, im),
+        0,
+        "no key reaches the input method"
+    );
+    assert_eq!(
+        key_events(&mut f, locker, &lock_surface),
+        6,
+        "every key reaches the lock"
+    );
+
+    // Asked for again: no better.
+    let _again = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 1);
+    f.double_roundtrip(locker);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, locker, &lock_surface), 2);
+
+    unlock(&mut f, locker);
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    assert_eq!(input_method_keys(&mut f, im), 4, "it works again");
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+/// An input method that keeps one grab for as long as it runs.
+#[test]
+fn an_input_method_grab_from_before_the_lock_works_again_after_it() {
+    let (mut f, app, window) = app();
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 1);
+    assert_eq!(input_method_keys(&mut f, im), 2);
+
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    type_keys(&mut f, 3);
+    f.double_roundtrip(locker);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, locker, &lock_surface), 6);
+
+    unlock(&mut f, locker);
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    assert_eq!(input_method_keys(&mut f, im), 4);
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+/// fcitx5 lets go of its grab when the text field loses the keyboard, and takes a new one later.
+#[test]
+fn an_input_method_that_let_go_under_the_lock_is_not_given_the_keys_after_it() {
+    let (mut f, app, window) = app();
+    let (im, method) = input_method(&mut f);
+    let grab = input_method_grab(&mut f, im, &method);
+    let locker = lock(&mut f);
+    grab.release();
+    f.double_roundtrip(im);
+    unlock(&mut f, locker);
+    type_keys(&mut f, 1);
+    f.double_roundtrip(app);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, app, &window), 2, "the window has them");
+
+    let _grab = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 1);
+    assert_eq!(input_method_keys(&mut f, im), 2);
 }

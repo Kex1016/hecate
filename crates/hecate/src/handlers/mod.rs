@@ -490,6 +490,7 @@ impl SessionLockHandler for State {
         self.overview_locked();
         self.snap_locked();
         self.window_menu_locked();
+        self.pause_input_method();
         // A menu open when the lock comes on (an idle lock, Mod+L) holds a popup grab, which
         // ignores `set_focus`: end it and dismiss its popups, or it keeps the keyboard.
         self.end_grabs(None);
@@ -509,6 +510,7 @@ impl SessionLockHandler for State {
         self.hecate.session_lock_owner = None;
         self.hecate.wm.unlock();
         self.focus_topmost();
+        self.resume_input_method();
         // What is under the pointer gets it back, without waiting for it to move.
         let pos = self.hecate.seat.get_pointer().unwrap().current_location();
         self.warp_pointer(pos);

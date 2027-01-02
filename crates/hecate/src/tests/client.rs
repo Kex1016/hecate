@@ -119,6 +119,9 @@ use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_keyboard_grab_v2::{
+    self, ZwpInputMethodKeyboardGrabV2,
+};
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2;
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2;
@@ -190,6 +193,8 @@ pub struct State {
     pub locked_pointers: Vec<(ZwpLockedPointerV1, Vec<bool>)>,
     /// Grabs that received `cleared`, once per event.
     pub focus_grabs_cleared: Vec<HyprlandFocusGrabV1>,
+    /// Keys an input method's keyboard grab was sent.
+    pub input_method_keys: usize,
     pub session_events: Vec<(XdgSessionV1, xdg_session_v1::Event)>,
     /// Restored windows, and how many configures there were in all before that.
     pub toplevels_restored: Vec<(XdgToplevelSessionV1, usize)>,
@@ -718,6 +723,7 @@ impl Client {
             pointer_constraints: None,
             locked_pointers: Vec::new(),
             focus_grabs_cleared: Vec::new(),
+            input_method_keys: 0,
             session_events: Vec::new(),
             toplevels_restored: Vec::new(),
             output_source_manager: None,
@@ -1981,6 +1987,21 @@ wayland_client::delegate_noop!(State: ignore ZwpTextInputV3);
 wayland_client::delegate_noop!(State: ZwpInputMethodManagerV2);
 wayland_client::delegate_noop!(State: ignore ZwpInputMethodV2);
 wayland_client::delegate_noop!(State: ignore ZwpInputPopupSurfaceV2);
+
+impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &ZwpInputMethodKeyboardGrabV2,
+        event: zwp_input_method_keyboard_grab_v2::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        if let zwp_input_method_keyboard_grab_v2::Event::Key { .. } = event {
+            state.input_method_keys += 1;
+        }
+    }
+}
 
 impl Dispatch<WlDataDevice, ()> for State {
     fn event(

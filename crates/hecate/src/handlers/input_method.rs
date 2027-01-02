@@ -5,8 +5,10 @@ use smithay::desktop::{
     layer_map_for_output, utils::bbox_from_surface_tree,
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, Size};
-use smithay::wayland::input_method::{InputMethodHandler, PopupSurface};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
+use smithay::wayland::input_method::{
+    InputMethodHandler, InputMethodKeyboardGrab, InputMethodSeat as _, PopupSurface,
+};
 
 use crate::state::State;
 use crate::wm::Wm;
@@ -48,6 +50,38 @@ impl InputMethodHandler for State {
 }
 
 impl State {
+    /// Nothing but the lock screen gets the keys while the session is locked: what is typed there
+    /// is a password. smithay grants an input method its keyboard grab without asking hecate,
+    /// so `handle_key` calls this before each key.
+    pub(crate) fn end_keyboard_grabs_under_lock(&mut self) {
+        self.pause_input_method();
+        if self.hecate.seat.get_keyboard().unwrap().is_grabbed() {
+            self.end_grabs(None);
+        }
+    }
+
+    /// Take the keyboard grab off the input method until
+    /// [`resume_input_method`](Self::resume_input_method).
+    pub(super) fn pause_input_method(&mut self) {
+        let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        let grab = keyboard.with_grab(|_, g| g.downcast_ref::<InputMethodKeyboardGrab>().cloned());
+        if let Some(Some(grab)) = grab {
+            self.hecate.paused_input_method = Some(grab);
+            keyboard.unset_grab(self);
+        }
+    }
+
+    /// After the unlock an input method that still has its grab gets the keys again.
+    pub(super) fn resume_input_method(&mut self) {
+        let Some(grab) = self.hecate.paused_input_method.take() else {
+            return;
+        };
+        let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        if self.hecate.seat.input_method().keyboard_grabbed() && !keyboard.is_grabbed() {
+            keyboard.set_grab(self, grab, SERIAL_COUNTER.next_serial());
+        }
+    }
+
     /// Put an input method's popup at the text cursor of the surface being typed into. Runs
     /// when the cursor moves and when the popup commits, which is when its size is known.
     pub(super) fn place_input_method_popup(&self, popup: &PopupSurface) {
