@@ -1173,9 +1173,13 @@ mod tests {
                 blockers::UNHEARD
             ]
         );
+    }
 
-        // nobody was known to keep it: still no go
-        let _ = s.set_open(false);
+    /// Nobody was known to keep the session when the menu opened: still no go.
+    #[test]
+    fn no_answer_to_query_end_asks_without_a_known_app_too() {
+        let ctx = ctx();
+        let mut s = Session::default();
         let _ = s.set_open(true);
         let _ = s.update(Message::Warnings(false, false), &ctx);
         let _ = s.update(Message::Blockers(Some(vec![])), &ctx);
