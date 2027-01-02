@@ -329,7 +329,7 @@ fn an_action_leaves_only_the_capture_it_takes() {
 
 #[test]
 fn search_names_where_the_picture_goes() {
-    assert!(Action::Search.note().contains(actions::SEARCH_HOST));
+    assert!(Action::Search.note().contains(actions::SEARCH_AT));
 }
 
 #[test]

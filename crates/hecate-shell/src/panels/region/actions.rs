@@ -1,6 +1,9 @@
 //! What the tools do with a region: the commands of `ScreenshotAction`, `RegionSelection`
 //! and `RegionSelector`, run on the capture.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
 use super::geometry::Rect;
 use crate::panels::launcher::apps;
 
@@ -68,38 +71,69 @@ pub fn edit(path: &str, px: &Rect, satty: bool) -> String {
     format!("{{ {} png:-; rm -f {}; }} | {tool} -f -", crop(path, px), q(path))
 }
 
-/// Where search puts the picture, for the image search to fetch: a public host that keeps a
-/// file for some hours. `Action::note` names it.
-pub const SEARCH_HOST: &str = "uguu.se";
+/// Who search sends the picture to. `Action::note` names it.
+pub const SEARCH_AT: &str = "google lens";
 
-/// search: upload the region and print its address. `$1` is the capture, `$2` the crop, `$3`
-/// the host.
+/// search: the region as a PNG in base64. `$1` is the capture, `$2` the crop.
 const SEARCH: &str = r#"set -o pipefail
 trap 'rm -f "$1"' EXIT
-magick "png:$1" -crop "$2" +repage png:- |
-    curl -sf --connect-timeout 10 --max-time 120 -F 'files[]=@-;filename=region.png' "https://$3/upload" |
-    jq -r '.files[0].url'"#;
+magick "png:$1" -crop "$2" +repage png:- | base64 -w0"#;
 
-/// The image search for the region, to open in the browser; nothing when the upload failed.
-pub async fn search(path: String, px: Rect, engine: String) -> Option<String> {
-    let (ok, out) = run_args(SEARCH, &[&path, &px.crop(), SEARCH_HOST]).await;
-    search_page(&engine, ok, &out)
-}
-
-fn search_page(engine: &str, ok: bool, out: &str) -> Option<String> {
-    let picture = out.trim();
-    (ok && picture.starts_with("https://")).then(|| format!("{engine}{picture}"))
-}
-
-/// Open the search, as the user's own browser with their own `PATH`, or say that there is none.
-pub fn searched(page: Option<String>) {
-    match page {
-        Some(url) => apps::open(&url),
-        None => notify(
-            "Image search failed",
-            &format!("could not upload the region to {SEARCH_HOST}"),
-        ),
+/// The page that hands the region to Google Lens, to open in the browser; nothing when the crop
+/// failed. The browser sends the picture itself: Lens shows a search only to whoever uploaded
+/// it, and so no other host gets to see it. The page lies next to the capture, where only the
+/// user can read it.
+pub async fn search(path: String, px: Rect) -> Option<PathBuf> {
+    let (ok, picture) = run_args(SEARCH, &[&path, &px.crop()]).await;
+    let page = PathBuf::from(format!("{path}.html"));
+    let html = search_page(&picture).filter(|_| ok)?;
+    match std::fs::write(&page, html) {
+        Ok(()) => Some(page),
+        Err(e) => {
+            tracing::warn!("region: {}: {e}", page.display());
+            None
+        }
     }
+}
+
+fn search_page(picture: &str) -> Option<String> {
+    let base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+    if picture.is_empty() || !picture.chars().all(base64) {
+        return None;
+    }
+    Some(format!(
+        r#"<!doctype html>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark light">
+<title>region search</title>
+<p>Sending the region to Google Lens…</p>
+<form method="post" enctype="multipart/form-data"><input type="file" name="encoded_image" hidden></form>
+<script>
+const bytes = Uint8Array.from(atob("{picture}"), c => c.charCodeAt(0));
+const files = new DataTransfer();
+files.items.add(new File([bytes], "region.png", {{ type: "image/png" }}));
+const form = document.forms[0];
+form.encoded_image.files = files.files;
+form.action = "https://lens.google.com/v3/upload?ep=ccm&s=&st=" + Date.now();
+form.submit();
+</script>
+"#
+    ))
+}
+
+/// How long the browser has to open the page before it is removed.
+const SEARCH_PAGE_LASTS: Duration = Duration::from_secs(60);
+
+/// Open the search's page in the user's own browser with their own `PATH`, or say that there is none.
+pub fn searched(page: Option<PathBuf>) {
+    let Some(page) = page else {
+        return notify("Image search failed", "could not crop the capture");
+    };
+    apps::open(&page.display().to_string());
+    crate::services::hub::runtime().spawn(async move {
+        tokio::time::sleep(SEARCH_PAGE_LASTS).await;
+        let _ = tokio::fs::remove_file(page).await;
+    });
 }
 
 /// A notification of the tool's, sent with the shell's own `notify-send`.
@@ -348,49 +382,31 @@ mod tests {
     }
 
     #[test]
-    fn a_search_finds_the_uploaded_picture_and_runs_nothing_from_the_config() {
-        let b = Bench::new(
-            "search",
-            &[
-                ("magick", "echo crop"),
-                ("curl", "cat > uploaded; echo answer"),
-                ("jq", "cat > /dev/null; echo https://a.uguu.se/x.png"),
-            ],
-        );
-        let (ok, out) = b.run(SEARCH, &[&b.cap(), &PX.crop(), SEARCH_HOST]);
-        let engine = "https://lens/$(touch ran)\"?url=";
-        assert_eq!(
-            search_page(engine, ok, &out),
-            Some(format!("{engine}https://a.uguu.se/x.png"))
-        );
-        assert_eq!(std::fs::read_to_string(b.0.join("uploaded")).unwrap(), "crop\n");
-        assert!(b.log("curl").contains("--max-time"));
-        assert!(b.log("curl").contains("https://uguu.se/upload"));
+    fn a_search_gives_the_browser_the_region_and_leaves_no_capture() {
+        let b = Bench::new("search", &[("magick", "printf crop")]);
+        let (ok, out) = b.run(SEARCH, &[&b.cap(), &PX.crop()]);
+        assert!(ok);
+        assert!(b.log("magick").contains("3x4+1+2"));
+        let page = search_page(&out).unwrap();
+        assert!(page.contains(r#"atob("Y3JvcA==")"#), "{page}");
+        // the only place the picture goes
+        let hosts: Vec<_> = page.match_indices("://").collect();
+        assert_eq!(hosts.len(), 1);
+        assert!(page.contains("https://lens.google.com/v3/upload?"));
         assert_eq!(b.left("capture"), 0);
     }
 
     #[test]
-    fn a_failed_upload_has_no_page_to_open() {
-        for (magick, curl) in [
-            ("exit 1", "cat > /dev/null; echo '{}'"),
-            ("echo crop", "cat > /dev/null; exit 7"),
-            ("echo crop", "cat > /dev/null; echo '{}'"),
-        ] {
-            let b = Bench::new(
-                "search-fails",
-                &[
-                    ("magick", magick),
-                    ("curl", curl),
-                    ("jq", "cat > /dev/null; echo null"),
-                ],
-            );
-            let (ok, out) = b.run(SEARCH, &[&b.cap(), &PX.crop(), SEARCH_HOST]);
-            assert_eq!(
-                search_page("https://lens/?url=", ok, &out),
-                None,
-                "{magick} / {curl}"
-            );
-            assert_eq!(b.left("capture"), 0);
-        }
+    fn a_failed_crop_has_no_page_to_open() {
+        let b = Bench::new("search-fails", &[("magick", "exit 1")]);
+        let (ok, out) = b.run(SEARCH, &[&b.cap(), &PX.crop()]);
+        assert!(!ok);
+        assert_eq!(search_page(&out), None);
+        assert_eq!(
+            search_page("\");alert(1)//"),
+            None,
+            "only base64 goes into the page"
+        );
+        assert_eq!(b.left("capture"), 0);
     }
 }
