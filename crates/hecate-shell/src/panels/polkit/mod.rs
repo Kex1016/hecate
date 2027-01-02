@@ -22,6 +22,7 @@ use crate::panels::common;
 use crate::panels::lock::secret::Secret;
 use crate::services::Handle;
 use crate::services::polkit::{Command, Polkit as Agent, Request, State};
+use crate::services::updates::text::plain;
 use haiiro_iced::tokens::BAR_HEIGHT;
 
 pub const FIELD: &str = "polkit-field";
@@ -204,7 +205,7 @@ pub fn prompt_label(request: &Request) -> String {
     } else {
         "password"
     };
-    text.to_lowercase()
+    plain(text, 60).to_lowercase()
 }
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
@@ -296,13 +297,17 @@ impl Panel for Polkit {
     }
 }
 
+/// The most of what somebody else wrote that is drawn, in characters.
+const SAID: usize = 400;
+
 fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     let ready = p.ready();
     let user = req
         .users
         .get(req.user)
         .map_or_else(common::user, |u| u.name.clone());
-    let message = req.clean_message();
+    // the program that asks, its policy file and PAM's modules write these
+    let message = plain(req.clean_message(), SAID);
     let mut body = column![
         haiiro_iced::body("Something asks for more than you usually give it.")
             .ink(Ink::Rose)
@@ -319,7 +324,7 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
         );
     }
     if !req.action_id.is_empty() {
-        body = body.push(haiiro_iced::label(req.action_id.as_str()).ink(Ink::Muted));
+        body = body.push(haiiro_iced::label(plain(&req.action_id, 120)).ink(Ink::Muted));
     }
     let mut field = TextInput::new(p.typed.as_str())
         .id(FIELD)
@@ -333,7 +338,7 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     }
     if let Some(info) = &req.info {
         body = body.push(
-            haiiro_iced::body(info.as_str())
+            haiiro_iced::body(plain(info, SAID))
                 .ink(Ink::Muted)
                 .wrap()
                 .width(Length::Fill),
@@ -343,6 +348,9 @@ fn dialog<'a>(p: &'a Polkit, req: &'a Request) -> Element<'a, Message> {
     let mut answers = column![field].spacing(12.);
     if p.refused {
         answers = answers.push(haiiro_iced::body("Wrong password. Try again.").ink(Ink::Love));
+    } else if !ready && let Some(why) = &req.error {
+        let why = haiiro_iced::body(plain(why, SAID));
+        answers = answers.push(why.ink(Ink::Love).wrap().width(Length::Fill));
     }
     answers = answers.push(
         row![
@@ -478,6 +486,13 @@ mod tests {
 
     #[test]
     fn prompt_labels() {
+        let mut odd = request(1, true, 0);
+        odd.prompt.as_mut().unwrap().text = format!("Pass\u{202e}word\n\u{200b}{}", "x".repeat(500));
+        let label = prompt_label(&odd);
+        assert!(
+            label.starts_with("password x") && label.chars().count() == 60,
+            "{label}"
+        );
         let mut r = request(1, true, 0);
         assert_eq!(prompt_label(&r), "password");
         r.prompt = Some(Prompt {
