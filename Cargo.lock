@@ -3964,16 +3964,20 @@ name = "hecate-seance"
 version = "1.0.0"
 dependencies = [
  "futures",
+ "gix",
  "haiiro-iced",
  "hecate-ipc",
  "hecate-keys",
+ "httparse",
  "iced_runtime",
  "libc",
  "libghostty-vt",
  "notify",
+ "nucleo-matcher",
  "regex",
  "rustc-hash 2.1.4",
  "rustix 1.1.5",
+ "serde",
  "serde_json",
  "swash",
  "tempfile",
@@ -4114,6 +4118,12 @@ name = "hexf-parse"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
+
+[[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "iced"
@@ -6010,6 +6020,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nucleo-matcher"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85"
+dependencies = [
+ "memchr",
+ "unicode-segmentation",
 ]
 
 [[package]]

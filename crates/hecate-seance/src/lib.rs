@@ -10,4 +10,5 @@ pub use libghostty_vt as vt;
 
 pub mod foot;
 pub mod input;
+pub mod suggest;
 pub mod widget;

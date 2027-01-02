@@ -13,6 +13,8 @@
   dbus,
   imagemagick,
   gitMinimal,
+  nushell,
+  carapace,
 }:
 {
   clippy = craneLib.cargoClippy (
@@ -49,10 +51,13 @@
       src = common.lintSrc;
       # The D-Bus services' tests start a private bus, and the wallpaper tests run `magick`;
       # without them they return early. The Repos widget's tests run git, and fail without it.
+      # Seance's suggestions are tested against nushell and carapace.
       nativeBuildInputs = common.workspaceArgs.nativeBuildInputs ++ [
         dbus
         imagemagick
         gitMinimal
+        nushell
+        carapace
       ];
       cargoArtifacts = common.workspaceArtifacts;
       # Software EGL for the headless render tests.
