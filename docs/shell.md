@@ -347,6 +347,10 @@ not every minute.
 
 ### Notifications
 
+The shell keeps `org.freedesktop.Notifications` for as long as the service runs, so another daemon
+(mako, dunst) can't replace it: switch `notify` off first. One that was there before the shell keeps
+the name, and the shell takes over when it ends.
+
 `services/notifications` keeps the list, `rules.rs` decides. Settings › notifications writes the
 `notifications` section of the shell's config:
 

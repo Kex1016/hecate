@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::StreamExt;
+use zbus::fdo::RequestNameFlags;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::rules::{FOREVER, Hours, OnLock, Switch, Why};
@@ -891,6 +892,17 @@ async fn serves_the_bus() {
     );
 
     let conn = testing::client(bus).await;
+    // and keeps it: whoever has the name reads every notification and can answer it
+    let taken = conn
+        .request_name_with_flags(
+            BUS_NAME,
+            RequestNameFlags::ReplaceExisting | RequestNameFlags::DoNotQueue,
+        )
+        .await;
+    assert!(
+        matches!(taken, Err(zbus::Error::NameTaken)),
+        "another program took the name: {taken:?}"
+    );
     let c = ClientProxy::new(&conn).await.unwrap();
     assert!(
         c.get_capabilities()
