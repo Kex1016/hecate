@@ -9,6 +9,7 @@
 
 pub mod apps;
 mod art;
+mod calc;
 mod deck;
 pub mod matching;
 pub mod pad;
@@ -31,6 +32,7 @@ use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKe
 use crate::ipc::Checked;
 use crate::panels::common;
 use crate::panels::pad as pp;
+use crate::panels::quick::support;
 use apps::App;
 use haiiro_iced::pad as kit;
 use matching::Mode;
@@ -43,6 +45,10 @@ pub const FIELD: &str = "launcher-field";
 pub const LIST: &str = "launcher-list";
 /// A copied picture on its card is decoded to at most this many pixels.
 const THUMB: (u32, u32) = (320, 320);
+/// `trans` asks a server.
+const TRANSLATE_LIMIT: Duration = Duration::from_secs(30);
+/// The file search stops itself after 3 s.
+const FILES_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -250,7 +256,9 @@ impl Launcher {
         let mut tasks = vec![];
         let wants_math = mode == Mode::Calc || (mode == Mode::Search && matching::looks_like_math(&t));
         if wants_math && !t.is_empty() && self.inputs.math.as_ref().is_none_or(|(f, _)| *f != t) {
-            tasks.push(Task::perform(qalc(t.clone()), |(e, r)| Message::Math(e, r)));
+            tasks.push(Task::perform(calc::result(t.clone()), |(e, r)| {
+                Message::Math(e, r)
+            }));
         }
         if mode == Mode::Translate
             && !t.is_empty()
@@ -819,7 +827,7 @@ impl Launcher {
                 let source = self.text().trim().to_owned();
                 self.inputs.translating = true;
                 let argv = translate_argv(ctx, &source);
-                Task::perform(output(argv), move |out| {
+                Task::perform(output(argv, TRANSLATE_LIMIT), move |out| {
                     Message::Translated(source.clone(), out.trim().to_owned())
                 })
             }
@@ -892,31 +900,16 @@ fn later(delay: Duration, msg: Message) -> Task<Message> {
     Task::perform(common::sleep(delay), move |_| msg.clone())
 }
 
-/// A command's stdout, or empty.
-async fn output(argv: Vec<String>) -> String {
-    let fut = async move {
-        let (program, args) = argv.split_first()?;
-        let out = tokio::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .ok()?;
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+/// A command's stdout, or empty. After `limit` it is ended.
+async fn output(argv: Vec<String>, limit: Duration) -> String {
+    let Some((program, args)) = argv.split_first() else {
+        return String::new();
     };
-    crate::services::hub::runtime()
-        .spawn(fut)
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    support::read(cmd, limit)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
-async fn qalc(expr: String) -> (String, String) {
-    let out = output(vec!["qalc".into(), "-t".into(), expr.clone()]).await;
-    (expr, out.trim().to_owned())
+        .map_or_else(String::new, |(_, out)| out)
 }
 
 fn load_apps() -> Task<Message> {
@@ -1000,7 +993,7 @@ async fn find_files(needle: String, limit: usize) -> (String, Vec<FileHit>) {
         "launcher-files".into(),
         needle.clone(),
         limit.to_string(),
-    ])
+    ], FILES_LIMIT)
     .await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
