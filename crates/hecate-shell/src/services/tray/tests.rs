@@ -178,23 +178,19 @@ impl FakeMenu {
 }
 
 async fn fake_item(bus: &testing::Bus, log: Arc<Log>, stuck: bool) -> zbus::Connection {
-    let conn = testing::client(bus).await;
-    conn.object_server()
-        .at(
-            "/StatusNotifierItem",
-            FakeItem {
-                log: log.clone(),
-                status: "Active".into(),
-                stuck,
-            },
-        )
+    let item = FakeItem {
+        log: log.clone(),
+        status: "Active".into(),
+        stuck,
+    };
+    // Served from the start: objects added to an open connection may miss the first call.
+    zbus::connection::Builder::address(bus.address.as_str())
+        .and_then(|b| b.serve_at("/StatusNotifierItem", item))
+        .and_then(|b| b.serve_at("/MenuBar", FakeMenu { log, revision: 1 }))
+        .unwrap()
+        .build()
         .await
-        .unwrap();
-    conn.object_server()
-        .at("/MenuBar", FakeMenu { log, revision: 1 })
-        .await
-        .unwrap();
-    conn
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
