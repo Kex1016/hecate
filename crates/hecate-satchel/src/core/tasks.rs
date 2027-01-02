@@ -491,6 +491,8 @@ impl Scheduler {
             let inner = inner.clone();
             thread::Builder::new()
                 .name(format!("satchel-task-{i}"))
+                // copying and deleting folders goes one call deeper per level
+                .stack_size(16 * 1024 * 1024)
                 .spawn(move || worker(inner))
                 .expect("spawn worker");
         }

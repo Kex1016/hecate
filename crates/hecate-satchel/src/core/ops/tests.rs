@@ -431,3 +431,44 @@ fn eacces_on_one_file_goes_on_with_the_rest() {
     );
     assert_eq!(std::fs::read_dir(dst.join("src")).unwrap().count(), 3);
 }
+
+/// The destination is inside the source, which only the disk can tell.
+#[test]
+fn a_folder_is_not_copied_into_itself_through_a_link() {
+    for (mode, merge) in [(Mode::Copy, false), (Mode::Copy, true), (Mode::Move, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("A");
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        std::fs::write(a.join("f"), b"x").unwrap();
+        if merge {
+            std::fs::create_dir(a.join("A")).unwrap();
+        }
+        for (link, target) in [("to-it", "A"), ("below-it", "A/sub")] {
+            let link = dir.path().join(link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            let before = snapshot(dir.path());
+            let ctx = Ctx::new();
+            let mut ask = |_: &Conflict| Resolution::always(Choice::Merge);
+            let report = Transfer::new(&ctx, mode, CopyOpts::default(), &mut ask)
+                .into_dir(std::slice::from_ref(&a), &link);
+            assert!(report.fatal.is_none() && report.done.is_empty(), "{report:?}");
+            assert_eq!(report.failed.len(), 1);
+            let said = report.failed[0].to_string();
+            assert!(said.contains("can't go inside itself"), "{said}");
+            assert_eq!(snapshot(dir.path()), before);
+        }
+    }
+}
+
+/// Beside the source through a link is not inside it.
+#[test]
+fn a_folder_copied_next_to_itself_through_a_link_is_numbered() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("here/A")).unwrap();
+    std::os::unix::fs::symlink("here", dir.path().join("link")).unwrap();
+    let ctx = Ctx::new();
+    let report = Transfer::new(&ctx, Mode::Copy, CopyOpts::default(), &mut never)
+        .into_dir(&[dir.path().join("here/A")], &dir.path().join("link"));
+    assert!(report.is_clean(), "{report:?}");
+    assert!(dir.path().join("here/A (1)").is_dir());
+}

@@ -11,7 +11,9 @@
 //! removed only once everything in it has moved, so a move that stops halfway leaves every file
 //! whole in exactly one place.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::copy::{copied_mode_of, copy_file, copy_special, copy_symlink};
@@ -122,6 +124,29 @@ pub struct Transfer<'a> {
     sticky_file: Option<Choice>,
     sticky_dir: Option<Choice>,
     report: TransferReport,
+    /// The folders made, by device and inode: met again as a source, the walk is inside its own
+    /// copy (a bind mount hides that from the check before it).
+    made: HashSet<(u64, u64)>,
+}
+
+const INSIDE_ITSELF: &str = "a folder can't go inside itself";
+
+/// Whether the folder `dst` is to be made in is `src` or below it, by the disk's own account
+/// and not the paths': a symlink may lead there.
+fn lands_inside(src: &Path, dst: &Path) -> bool {
+    let Ok(s) = std::fs::symlink_metadata(src) else {
+        return false;
+    };
+    if !s.is_dir() {
+        return false;
+    }
+    let Some(Ok(parent)) = dst.parent().map(Path::canonicalize) else {
+        return false;
+    };
+    parent
+        .ancestors()
+        .filter_map(|p| std::fs::symlink_metadata(p).ok())
+        .any(|m| (m.dev(), m.ino()) == (s.dev(), s.ino()))
 }
 
 /// What [`measure`] counted.
@@ -138,7 +163,6 @@ pub struct Measured {
 
 /// Files and bytes under `paths` (symlinks not followed), for progress totals.
 pub fn measure(ctx: &Ctx, paths: &[PathBuf]) -> Result<Measured> {
-    use std::os::unix::fs::MetadataExt;
     fn walk(ctx: &Ctx, p: &Path, acc: &mut Measured) -> Result<()> {
         ctx.cancel.check()?;
         let Ok(meta) = std::fs::symlink_metadata(p) else {
@@ -183,6 +207,7 @@ impl<'a> Transfer<'a> {
             sticky_file: None,
             sticky_dir: None,
             report: TransferReport::default(),
+            made: HashSet::new(),
         }
     }
 
@@ -199,10 +224,8 @@ impl<'a> Transfer<'a> {
     pub fn pairs(mut self, pairs: &[(PathBuf, PathBuf)]) -> TransferReport {
         for (src, dst) in pairs {
             let (ns, nd) = (normalize(src), normalize(dst));
-            if nd != ns && nd.starts_with(&ns) {
-                self.report
-                    .failed
-                    .push(Error::unsupported(src, "a folder can't go inside itself"));
+            if nd != ns && (nd.starts_with(&ns) || lands_inside(src, dst)) {
+                self.report.failed.push(Error::unsupported(src, INSIDE_ITSELF));
                 continue;
             }
             match self.item(src, dst, false) {
@@ -260,6 +283,9 @@ impl<'a> Transfer<'a> {
             Ok(s) => s,
             Err(e) => return self.fail(e),
         };
+        if s.kind == Kind::Dir && self.made.contains(&(s.dev, s.ino)) {
+            return self.fail(Error::unsupported(src, INSIDE_ITSELF));
+        }
         let mut dst = dst.to_path_buf();
         let mut replace = Replace::Never;
         let mut merge = false;
@@ -431,6 +457,9 @@ impl<'a> Transfer<'a> {
             // private while it fills; the source's mode comes at the end
             if let Err(e) = mkdir(self.ctx, dst, 0o700) {
                 return self.fail(e);
+            }
+            if let Ok(m) = std::fs::symlink_metadata(dst) {
+                self.made.insert((m.dev(), m.ino()));
             }
         }
         let mark = self.report.done.len();
