@@ -39,13 +39,26 @@ def shift(g, dx):
             if g[y][x] and 0 <= x+dx < W: out[y][x+dx] = 1
     return out
 
+def mark_rows(g):
+    """The rows of a mark that stands free above its letter: the ink above the first empty row,
+    where that row is among the top five and has ink under it. Empty when nothing stands free."""
+    ink = [any(r) for r in g]
+    for y in range(1, 5):
+        if not ink[y] and any(ink[:y]) and any(ink[y+1:]):
+            return [r for r in range(y) if ink[r]]
+    return []
+
 def italic(g, steps):
-    """Slant: each row moves right by steps(y). A stroke that would leave the cell keeps its
-    width and moves one pixel less, where the gap before it leaves room for that; otherwise it
-    is cut at the edge."""
+    """Slant: each row moves right by steps(y). A mark that would leave the cell moves less, all
+    of its rows by the same amount, so an acute stays a slope and a diaeresis keeps both dots.
+    Elsewhere a stroke that would leave the cell keeps its width and moves one pixel less, where
+    the gap before it leaves room for that; otherwise it is cut at the edge."""
     out = [[0]*W for _ in range(H)]
+    mark = mark_rows(g)
+    over = max((max(x for x in range(W) if g[y][x]) + steps(y) - (W - 1) for y in mark), default=0)
     for y in range(H):
         dx = steps(y)
+        if y in mark and over > 0: dx = max(0, dx - over)
         rs = runs(g[y])
         for i, (s, e) in enumerate(rs):
             d = dx
@@ -231,6 +244,7 @@ FIXED = set('←→↑↓↔■□●○▶◀▲▼★♪♥♦☼✓✗') | se
 MARKS = {'lacute','cacute','ldieresis','cdieresis','lhungar','chungar','ldot','cdot','lcaron','ccaron','lring','cring','ogonek',
          'lgrave','cgrave','lcirc','ccirc','ltilde','ctilde','lmacron','cmacron','lbreve','cbreve','cedilla','commabelow','commaabove'}
 SAME = set('%©®¼½¾™ªº¹²³œæ…@¤§¶•')
+UPRIGHT = set('–—')        # a slanted dash is the same dash moved, and both would end at the cell's edge
 def slant(y): return 2 if y <= 4 else (1 if y <= 8 else 0)
 
 def faces():
@@ -244,7 +258,7 @@ def faces():
     for name, src, sl in (('Regular', reg, 0), ('Bold', bold, 0), ('Italic', it, 1), ('BoldItalic', bi, 1)):
         g = compose(src)
         g = {k: v for k, v in g.items() if len(k) == 1}
-        if sl: g = {k: (v if k in FIXED else italic(v, slant)) for k, v in g.items()}
+        if sl: g = {k: (v if k in FIXED or k in UPRIGHT else italic(v, slant)) for k, v in g.items()}
         g.update(BOX)
         out[name] = g
     return out

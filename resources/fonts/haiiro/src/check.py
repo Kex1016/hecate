@@ -5,19 +5,23 @@
 
 Rebuilds into a temporary directory and compares every table of every file, leaving out the
 timestamps and the checksum made from them. Then fills each outline of the committed TTF files
-pixel by pixel and compares that with the drawing. Exits 1 on a difference.
+pixel by pixel and compares that with the drawing. Last it looks at the drawings themselves: no
+two characters share one unless they are listed here, a mark is never cut by the slant, letters
+that differ only in their mark differ by two pixels or more, and the files allow embedding.
+Exits 1 on a difference.
 
 Needs fontTools and brotli.
 """
 
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
 
 from build import FAMILY, PX, STYLES, build_all
-from glyphs import faces, W, H
+from glyphs import faces, mark_rows, FIXED, UPRIGHT, W, H
 
 COMMITTED = Path(__file__).resolve().parent.parent
 
@@ -55,6 +59,55 @@ def raster(glyph, glyf):
     return cell
 
 
+# Characters that may share a drawing: the comma and the low quote, the two D with a stroke, the
+# two spaces, and the cross, which is the letter x in the regular face.
+MAY_SHARE = [set(",‚"), set("ÐĐ"), set(" \u00a0"), set("x✗")]
+
+
+def drawings(drawn):
+    """Faults in the drawings themselves, as lines of text."""
+    bad = []
+    for face, glyphs in drawn.items():
+        shared = {}
+        for char, bits in glyphs.items():
+            if not 0x2500 <= ord(char) <= 0x259F:
+                shared.setdefault(str(bits), set()).add(char)
+        for chars in shared.values():
+            if len(chars) > 1 and not any(chars <= ok for ok in MAY_SHARE):
+                bad.append(f"{face}: {' '.join(sorted(chars))} share one drawing")
+        by_base = {}
+        for char in glyphs:
+            parts = unicodedata.normalize("NFD", char)
+            if len(parts) > 1:
+                by_base.setdefault(parts[0], []).append(char)
+        for chars in by_base.values():
+            for i, a in enumerate(chars):
+                for b in chars[i + 1:]:
+                    apart = sum(x != y for ra, rb in zip(glyphs[a], glyphs[b]) for x, y in zip(ra, rb))
+                    if apart < 2:
+                        bad.append(f"{face}: {a} and {b} differ by {apart} pixel")
+    for slanted, upright in (("Italic", "Regular"), ("BoldItalic", "Bold")):
+        for char, bits in drawn[upright].items():
+            rows = mark_rows(bits)
+            if not rows or char in FIXED or char in UPRIGHT:
+                continue
+            lean = drawn[slanted][char]
+            moves = set()
+            for y in rows:
+                was = [x for x in range(W) if bits[y][x]]
+                now = [x for x in range(W) if lean[y][x]]
+                moves.add(now[0] - was[0] if len(now) == len(was) and now else None)
+                if len(now) != len(was) or any(n - w != now[0] - was[0] for n, w in zip(now, was)):
+                    moves.add(None)
+            if None in moves or len(moves) != 1:
+                bad.append(f"{slanted}: the mark of {char} is cut or bent by the slant")
+    for face in drawn:
+        for path in (COMMITTED / f"{FAMILY}-{face}.ttf", COMMITTED / "web" / f"{FAMILY}-{face}.woff2"):
+            if TTFont(path)["OS/2"].fsType != 0:
+                bad.append(f"{path.name}: fsType is not 0, so the file forbids embedding")
+    return bad
+
+
 def main():
     bad = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -83,6 +136,7 @@ def main():
             if raster(glyph, glyf) != bits or advance != W * PX or bearing != left:
                 bad.append(f"{face}: U+{ord(char):04X} does not match its drawing")
         print(f"{face}: {len(cmap)} characters")
+    bad += drawings(drawn)
     for line in bad:
         print(line, file=sys.stderr)
     sys.exit(1 if bad else 0)
