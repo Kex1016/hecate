@@ -197,6 +197,10 @@ pub fn io_problem(e: &io::Error) -> Option<Problem> {
 
 /// libarchive's error, as the engine's.
 pub(crate) fn lib_error(path: &Path, e: LibError) -> Error {
+    if e.code == ffi::ARCHIVE_WARN {
+        // this entry only: not a failed read, which ends the whole task
+        return Error::Other(format!("{} is damaged: {}", path.display(), e.message));
+    }
     let m = e.message.as_str();
     let what = if m.contains("Passphrase required") || m.contains("needs passphrase") {
         NEEDS_PASSWORD

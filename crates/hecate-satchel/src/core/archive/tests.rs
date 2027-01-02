@@ -1095,6 +1095,59 @@ fn implied_folders_are_limited_too() {
     build(&small, WriteFormat::Tar, filter::GZIP, None, &entries[..5]);
     assert_eq!(list(&a, inside(&small, "")).unwrap().len(), 5);
 }
+
+/// A stored 7z with one byte of its first file turned over.
+fn damaged_7z(tmp: &Path, size: usize) -> PathBuf {
+    let archive = tmp.join(format!("damaged-{size}.7z"));
+    let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+    build_with(
+        &archive,
+        WriteFormat::SevenZip,
+        filter::NONE,
+        vec!["7zip:compression=store".into()],
+        None,
+        &[file("bad.bin", &data), file("good.txt", b"still fine")],
+    );
+    let mut bytes = fs::read(&archive).unwrap();
+    bytes[32 + size / 2] ^= 0xff;
+    fs::write(&archive, bytes).unwrap();
+    archive
+}
+
+#[test]
+fn a_damaged_7z_is_never_passed_off_as_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = backend(tmp.path());
+    for size in [11_600, 5_800_000] {
+        let archive = damaged_7z(tmp.path(), size);
+        let dest = tmp.path().join(format!("out-{size}"));
+        fs::create_dir(&dest).unwrap();
+        let job = Extract::new(
+            a.clone(),
+            Loc::Local(archive.clone()),
+            Selection::All,
+            dest.clone(),
+        );
+        let f = run(Box::new(job), never);
+        assert!(f.fatal.is_none(), "{:?}", f.fatal);
+        assert_eq!(f.failed.len(), 1, "{size}: {:?}", f.failed);
+        let said = f.failed[0].to_string();
+        assert!(said.contains("bad.bin") && said.contains("CRC"), "{said}");
+        assert!(!dest.join("bad.bin").exists(), "a cut file is not left behind");
+        assert_eq!(fs::read(dest.join("good.txt")).unwrap(), b"still fine");
+
+        assert!(read_all(&a, &inside(&archive, "bad.bin")).is_err());
+
+        // a change would give the damaged file a good checksum: the archive stays as it is
+        let before = fs::read(&archive).unwrap();
+        let paths = vec![PathBuf::from("good.txt")];
+        let job = Change::new(a.clone(), Loc::Local(archive.clone()), Edit::Delete { paths });
+        let f = run(Box::new(job), never);
+        assert!(f.fatal.is_some());
+        assert_eq!(fs::read(&archive).unwrap(), before);
+    }
+}
+
 #[test]
 fn extract_here_is_smart() {
     let tmp = tempfile::tempdir().unwrap();
