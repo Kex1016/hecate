@@ -585,6 +585,9 @@ tab_line = "two"             # or "always", or "never"
 status_line = "needed"       # or "always"
 new_tab = "same"             # or "home"
 command_marks = true
+suggestions = "typing"       # or "asked", or "never"
+suggestion_details = true
+suggestion_enter = "chosen"  # or "run"
 scrollback = 10000           # lines kept for each tab, up to 1000000
 toast = true
 toast_after = 10             # seconds
@@ -596,6 +599,16 @@ bell = "mark"                # or "sound", or "nothing"
 paste_lines = "run"          # or "ask", or "paste"
 one_process = true           # all windows in one process; false: each in its own
 ```
+
+The three `suggestion` keys are for the list of suggestions while a nushell command is typed
+([shell.md](shell.md#suggestions)):
+
+- `suggestions`: `"typing"` opens the list as you type, `"asked"` only with Tab or Ctrl+Space, and `"never"`
+  leaves nushell its own menu. `"never"` is for new tabs: a tab that is already open has given that menu up,
+  so it acts as with `"asked"`.
+- `suggestion_details`: whether the details beside the list are open at first. Ctrl+Space shows or folds them.
+- `suggestion_enter`: with `"chosen"`, Enter takes the row once you moved in the list, and runs the line as
+  typed before that. With `"run"` it always runs the line.
 
 ## Notes
 
