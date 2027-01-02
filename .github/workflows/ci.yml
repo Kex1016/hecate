@@ -51,6 +51,15 @@ jobs:
             /usr/local/share/boost /usr/local/share/powershell /usr/share/swift
           sudo docker image prune --all --force || true
           df -h /
+      # A release build of the shell and its tests takes several GB for each compiler. Too many of
+      # them at once starve the runner, and GitHub then ends the job without a log.
+      - name: Add swap
+        run: |
+          sudo fallocate -l 16G /swap-builds
+          sudo chmod 600 /swap-builds
+          sudo mkswap /swap-builds
+          sudo swapon /swap-builds
+          free -h
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -69,6 +78,8 @@ jobs:
             # Collect garbage mid-build when the disk runs low.
             min-free = 2147483648
             max-free = 8589934592
+            # Two derivations at a time, not one per core: each build uses every core itself.
+            max-jobs = 2
       - name: Record the store
         run: .github/cache/attic.sh snapshot "$RUNNER_TEMP/store-before"
       - name: List the checks
@@ -85,6 +96,9 @@ jobs:
       - name: Build, clippy, fmt and tests
         run: |
           mapfile -t checks < "$RUNNER_TEMP/checks"
+          # What is left of the memory, to compare when a runner is lost again.
+          (while sleep 60; do free -m | awk '/^Mem/ { m = $7 } /^Swap/ { print "memory: " m " MB available, " $3 " MB swapped" }'; done) &
+          trap 'kill $!' EXIT
           nix build -L --keep-going --no-link "${checks[@]/#/.#checks.x86_64-linux.}"
       - name: Push to the cache
         # Also after a failed build: whatever did build is still worth keeping.
