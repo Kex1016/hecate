@@ -29,7 +29,7 @@ use file::Files;
 pub const PAGE: Page = Page {
     id: "terminal",
     group: Group::Shell,
-    keywords: "seance kitty console tty scrollback paste clipboard bell cursor tab",
+    keywords: "seance kitty console tty scrollback paste clipboard bell cursor tab suggestions completion",
     note: "saved to ~/.config/hecate-seance/config.toml · open tabs follow at once",
     body: Body::Slot(SlotId::Terminal),
     hidden: false,
@@ -115,6 +115,31 @@ const COMMAND_MARKS: Row = row(
     Kind::OnOff,
     "true",
 );
+const SUGGESTIONS: Row = row(
+    "suggestions",
+    "suggest commands",
+    "in nu · never is for new tabs; open ones then list when asked",
+    Kind::Pick(&[
+        ("typing", "as you type"),
+        ("asked", "when asked"),
+        ("never", "never"),
+    ]),
+    "typing",
+);
+const SUGGESTION_DETAILS: Row = row(
+    "suggestion_details",
+    "details beside the list",
+    "open at first · ctrl space in the list shows or folds them",
+    Kind::OnOff,
+    "true",
+);
+const SUGGESTION_ENTER: Row = row(
+    "suggestion_enter",
+    "enter takes a row",
+    "until you move in the list, it runs the line as typed",
+    Kind::Pick(&[("chosen", "once you moved"), ("run", "never")]),
+    "chosen",
+);
 const SCROLLBACK: Row = row(
     "scrollback",
     "lines kept",
@@ -180,9 +205,10 @@ const PASTE_LINES: Row = row(
 const LOOK: &[Row] = &[TEXT_SIZE, CURSOR, TAB_LINE, STATUS_LINE];
 const SHELL: &[Row] = &[NEW_TAB, COMMAND_MARKS];
 const KEPT: &[Row] = &[SCROLLBACK, TOAST, TOAST_AFTER];
+const SUGGEST: &[Row] = &[SUGGESTIONS, SUGGESTION_DETAILS, SUGGESTION_ENTER];
 const INSIDE: &[Row] = &[READ, WRITE, NOTIFICATIONS, PICTURES, BELL];
 const PASTE: &[Row] = &[PASTE_LINES];
-const ALL: [&[Row]; 5] = [LOOK, SHELL, KEPT, INSIDE, PASTE];
+const ALL: [&[Row]; 6] = [LOOK, SHELL, KEPT, SUGGEST, INSIDE, PASTE];
 
 const SECONDS: [u64; 9] = [5, 10, 15, 20, 30, 60, 120, 300, 600];
 
@@ -431,15 +457,16 @@ fn config_home() -> PathBuf {
 }
 
 /// The rows for the search: Seance's keys, and what the page only shows.
-const ENTRIES: [(&str, &str, &str); 18] = {
-    const SECTIONS: [&str; 5] = [
+const ENTRIES: [(&str, &str, &str); 21] = {
+    const SECTIONS: [&str; 6] = [
         "look",
         "shell",
         "scrollback",
+        "suggestions",
         "what a program inside may do",
         "paste",
     ];
-    let mut out = [("", "", ""); 18];
+    let mut out = [("", "", ""); 21];
     let mut at = 0;
     let mut i = 0;
     while i < ALL.len() {
@@ -506,7 +533,9 @@ impl Slot for State {
         left.push(section("scrollback"));
         left.extend(rows(KEPT));
 
-        let mut right = vec![section("what a program inside may do")];
+        let mut right = vec![section("suggestions")];
+        right.extend(rows(SUGGEST));
+        right.push(section("what a program inside may do"));
         right.extend(rows(INSIDE));
         right.push(section("paste"));
         right.extend(rows(PASTE));
