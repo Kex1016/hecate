@@ -164,6 +164,21 @@ impl State {
         })
     }
 
+    /// Is the keyboard on a layer surface with the `no_input_method` rule, or on a popup of one?
+    pub(super) fn keyboard_on_no_input_method_layer(&self) -> bool {
+        let Some(focus) = self.hecate.seat.get_keyboard().and_then(|k| k.current_focus()) else {
+            return false;
+        };
+        self.hecate.wm.outputs().any(|o| {
+            layer_map_for_output(o)
+                .layer_for_surface(&focus, WindowSurfaceType::ALL)
+                .is_some_and(|l| {
+                    crate::render::layer_rules_for(&self.hecate.config, l.namespace()).no_input_method
+                        == Some(true)
+                })
+        })
+    }
+
     fn layer_rule_no_focus(&self, layer: &LayerSurface) -> bool {
         crate::render::layer_rules_for(&self.hecate.config, layer.namespace())
             .no_keyboard_focus

@@ -510,7 +510,6 @@ impl SessionLockHandler for State {
         self.hecate.session_lock_owner = None;
         self.hecate.wm.unlock();
         self.focus_topmost();
-        self.resume_input_method();
         // What is under the pointer gets it back, without waiting for it to move.
         let pos = self.hecate.seat.get_pointer().unwrap().current_location();
         self.warp_pointer(pos);

@@ -50,34 +50,51 @@ impl InputMethodHandler for State {
 }
 
 impl State {
-    /// Nothing but the lock screen gets the keys while the session is locked: what is typed there
-    /// is a password. smithay grants an input method its keyboard grab without asking hecate,
-    /// so `handle_key` calls this before each key.
-    pub(crate) fn end_keyboard_grabs_under_lock(&mut self) {
-        self.pause_input_method();
-        if self.hecate.seat.get_keyboard().unwrap().is_grabbed() {
-            self.end_grabs(None);
+    /// Who gets the next key: nothing but the lock screen while the session is locked, and not
+    /// the input method in a `no_input_method` layer. What is typed there is a password. smithay
+    /// grants an input method its keyboard grab without asking hecate, so `handle_key` calls
+    /// this before each key.
+    pub(crate) fn check_keyboard_grab(&mut self) {
+        if self.hecate.wm.is_locked() {
+            self.pause_input_method();
+            if self.hecate.seat.get_keyboard().unwrap().is_grabbed() {
+                self.end_grabs(None);
+            }
+        } else if self.input_method_has_keys() && self.keyboard_on_no_input_method_layer() {
+            self.pause_input_method();
+        } else if self.hecate.paused_input_method.is_some() && !self.keyboard_on_no_input_method_layer() {
+            self.resume_input_method();
         }
+    }
+
+    /// The input method's keyboard grab, if that is the one active.
+    fn input_method_grab(&self) -> Option<InputMethodKeyboardGrab> {
+        let keyboard = self.hecate.seat.get_keyboard()?;
+        keyboard.with_grab(|_, g| g.downcast_ref::<InputMethodKeyboardGrab>().cloned())?
+    }
+
+    pub(super) fn input_method_has_keys(&self) -> bool {
+        self.input_method_grab().is_some()
     }
 
     /// Take the keyboard grab off the input method until
     /// [`resume_input_method`](Self::resume_input_method).
     pub(super) fn pause_input_method(&mut self) {
-        let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        let grab = keyboard.with_grab(|_, g| g.downcast_ref::<InputMethodKeyboardGrab>().cloned());
-        if let Some(Some(grab)) = grab {
+        if let Some(grab) = self.input_method_grab() {
             self.hecate.paused_input_method = Some(grab);
-            keyboard.unset_grab(self);
+            self.hecate.seat.get_keyboard().unwrap().unset_grab(self);
         }
     }
 
-    /// After the unlock an input method that still has its grab gets the keys again.
-    pub(super) fn resume_input_method(&mut self) {
-        let Some(grab) = self.hecate.paused_input_method.take() else {
-            return;
-        };
+    /// An input method that still has its grab gets the keys again. Not over a menu's grab: then
+    /// it stays paused until that ends.
+    fn resume_input_method(&mut self) {
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
-        if self.hecate.seat.input_method().keyboard_grabbed() && !keyboard.is_grabbed() {
+        if !self.hecate.seat.input_method().keyboard_grabbed() {
+            self.hecate.paused_input_method = None;
+        } else if !keyboard.is_grabbed()
+            && let Some(grab) = self.hecate.paused_input_method.take()
+        {
             keyboard.set_grab(self, grab, SERIAL_COUNTER.next_serial());
         }
     }
