@@ -744,6 +744,94 @@ mod tests {
         assert_eq!(quote("it's"), r"'it'\''s'");
     }
 
+    /// The wrapper's variable counts for [`launch`] itself. It is the process's, so the test runs
+    /// itself once more with it set.
+    #[test]
+    fn a_launched_app_gets_the_path_the_wrapper_kept() {
+        const NAME: &str = "panels::launcher::apps::tests::a_launched_app_gets_the_path_the_wrapper_kept";
+        const OUT: &str = "HECATE_TEST_LAUNCH_OUT";
+        if let Some(out) = std::env::var_os(OUT) {
+            let script = "echo \"$PATH\" > \"$1\"";
+            let sh = find("sh").unwrap().display().to_string();
+            let out = PathBuf::from(out).display().to_string();
+            let pid = launch(
+                &[sh, "-c".into(), script.into(), "sh".into(), out.clone()],
+                "sh",
+                None,
+            );
+            assert!(pid.is_some());
+            for _ in 0..500 {
+                if std::fs::read_to_string(&out).is_ok_and(|s| s.ends_with('\n')) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("it never ran");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let again = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(OUT, &out)
+            .env(USER_PATH, "/the/users/own")
+            .env_remove("XDG_RUNTIME_DIR")
+            .output()
+            .unwrap();
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "/the/users/own\n");
+    }
+
+    /// The shell's own tools aren't on the user's `PATH`, so they don't start as apps do.
+    #[test]
+    fn no_tool_of_the_shells_is_started_as_an_app() {
+        const TOOLS: &[&str] = &[
+            "notify-send",
+            "wl-copy",
+            "wl-paste",
+            "grim",
+            "magick",
+            "swappy",
+            "gio",
+            "jq",
+            "curl",
+            "fd",
+            "trans",
+            "qalc",
+            "pactl",
+            "paplay",
+            "ddcutil",
+            "wtype",
+            "ydotool",
+            "nmcli",
+            "wlsunset",
+            "hecate-ocr",
+            "hecate-memento",
+        ];
+        let mut files = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut seen = 0;
+        while let Some(at) = files.pop() {
+            if at.is_dir() {
+                files.extend(std::fs::read_dir(at).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            let text = std::fs::read_to_string(&at).unwrap_or_default();
+            for start in ["spawn(&[", "spawn_named(&[", "launch(&["] {
+                for call in text.split(start).skip(1) {
+                    let Some(name) = call
+                        .trim_start()
+                        .strip_prefix('"')
+                        .and_then(|c| c.split('"').next())
+                    else {
+                        continue;
+                    };
+                    seen += 1;
+                    assert!(!TOOLS.contains(&name), "{}: {name} needs sh_args", at.display());
+                }
+            }
+        }
+        assert!(seen > 5, "the calls look different now");
+    }
+
     #[test]
     fn launches_get_their_own_scope() {
         let dir = std::env::temp_dir().join(format!("launcher-scope-{}", std::process::id()));
