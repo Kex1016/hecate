@@ -412,7 +412,8 @@ fn a_hold_ends_when_the_list_no_longer_hears_the_pad() {
     heard.allow(1, "r1".into(), t0 + kit::HOLD);
     assert_eq!(heard.allowed, ["r1"], "A stayed down for the second");
 
-    let ends: [(&str, fn(&mut Notify, &Ctx, Instant)); 3] = [
+    type End = fn(&mut Notify, &Ctx, Instant);
+    let ends: [(&str, End); 3] = [
         ("gamepad mode ended", |n, ctx, _| {
             let _ = n.update(Message::Gamepad(Arc::default()), ctx);
         }),
@@ -497,7 +498,8 @@ fn another_apps_question_gets_one_answer_for_a_full_hold() {
 #[test]
 fn a_hold_answers_only_the_question_that_was_there() {
     let t0 = Instant::now();
-    let changes: [(&str, fn(&mut Notification)); 4] = [
+    type Change = fn(&mut Notification);
+    let changes: [(&str, Change); 4] = [
         ("summary", |q| q.summary = "Share your files?".into()),
         ("body", |q| q.body = "all of them".into()),
         ("action", |q| q.actions = vec![action("share")]),
