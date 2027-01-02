@@ -257,6 +257,7 @@ impl From<RowBody> for Suggestion {
         let kind = match (row.kind.as_deref(), row.r#type.as_deref()) {
             (Some("command"), Some("keyword")) => Kind::Keyword,
             (Some("command"), Some("alias")) => Kind::Alias,
+            (Some("command"), Some("external")) => Kind::Program,
             (Some("command"), _) => Kind::Command,
             (Some("flag"), _) => Kind::Flag,
             (Some("file"), _) => Kind::File,

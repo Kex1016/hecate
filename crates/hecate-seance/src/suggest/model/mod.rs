@@ -17,7 +17,7 @@
 mod history;
 mod rank;
 mod state;
-mod words;
+pub(super) mod words;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

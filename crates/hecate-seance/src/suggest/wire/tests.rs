@@ -107,6 +107,13 @@ fn a_bad_row_costs_only_itself() {
 }
 
 #[test]
+fn a_program_is_told_from_a_command() {
+    let row = |r#type: &str| serde_json::json!({"value": "sops", "span": {"start": 0, "end": 2}, "kind": "command", "type": r#type});
+    let body = serde_json::json!({"number": 1, "rows": [row("external"), row("custom")]});
+    assert_eq!(kinds(&list(&body)), [Kind::Program, Kind::Command]);
+}
+
+#[test]
 fn what_is_too_long_is_refused_or_cut() {
     let long = vec![b' '; MOST_BODY + 1];
     for path in [LINE, LIST, RAN] {

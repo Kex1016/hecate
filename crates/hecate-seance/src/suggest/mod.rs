@@ -243,6 +243,8 @@ pub enum Kind {
     /// A command that is part of the language.
     Keyword,
     Alias,
+    /// A program on the `PATH`.
+    Program,
     Flag,
     File,
     Folder,
@@ -254,6 +256,8 @@ pub enum Kind {
     Branch,
     Tag,
     Remote,
+    /// Of a Makefile.
+    Target,
     /// The rest of a line that ran before.
     History,
     /// Anything else.
@@ -279,12 +283,18 @@ pub struct Suggestion {
     pub signature: Option<Box<Signature>>,
     /// Of a [`Kind::History`]: the last time it ran.
     pub ran: Option<Box<Ran>>,
+    /// What else its source knows, a word for each and what it says, in the order they are drawn:
+    /// `size`, `3.1 kB`. At most [`Suggestion::FACTS`] are. A value that may be a secret is never one.
+    pub facts: Vec<(Words, Words)>,
 }
 
 impl Suggestion {
     /// The longest label, and the longest sentence.
     pub const LABEL: usize = 200;
     pub const ABOUT: usize = 400;
+    /// The most facts, and the longest word for one and what it says.
+    pub const FACTS: usize = 6;
+    pub const FACT: (usize, usize) = (12, 200);
 
     pub fn new(text: &str, kind: Kind, replaces: Range<usize>) -> Suggestion {
         Suggestion {
@@ -296,11 +306,22 @@ impl Suggestion {
             space: false,
             signature: None,
             ran: None,
+            facts: vec![],
         }
     }
 
     pub fn about(mut self, text: &str) -> Suggestion {
         self.about = Words::new(text, Self::ABOUT);
+        self
+    }
+
+    /// One more fact, unless there are enough.
+    pub fn fact(mut self, word: &str, says: &str) -> Suggestion {
+        if self.facts.len() < Self::FACTS {
+            let (word_, says_) = Self::FACT;
+            self.facts
+                .push((Words::new(word, word_), Words::new(says, says_)));
+        }
         self
     }
 }
@@ -449,6 +470,8 @@ pub struct Parameter {
 pub struct Popover {
     /// The number of this list: a new one whenever a row comes, goes or moves. See [`RowId`].
     pub list: u64,
+    /// The line it is for. Like the folder in it and the rows, it is private: none of it goes to a log.
+    pub told: Told,
     /// Where in the line the list stands: under this byte.
     pub under: usize,
     pub rows: Vec<Row>,
