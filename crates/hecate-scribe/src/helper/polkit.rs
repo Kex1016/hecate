@@ -48,7 +48,9 @@ pub fn message(path: &str) -> String {
             '\n' => "\\n".to_owned(),
             '\t' => "\\t".to_owned(),
             '\r' => "\\r".to_owned(),
-            '\u{201c}' | '\u{201d}' | '$' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+            '\u{201c}' | '\u{201d}' | '$' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            // nothing to see at all
+            | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}' => {
                 format!("\\u{{{:x}}}", c as u32)
             }
             c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
@@ -96,6 +98,10 @@ mod tests {
         assert!(!m.contains("Scribe"), "any program can ask: {m}");
         let m = message("/etc/x\nScribe wants to save /home/me/notes\u{202e}.sh");
         assert!(!m.contains(['\n', '\u{202e}']), "{m}");
+        // two names that differ in something nobody sees don't read the same
+        for c in ['\u{200b}', '\u{200e}', '\u{61c}', '\u{2060}', '\u{feff}'] {
+            assert!(!message(&format!("/etc/x{c}")).contains(c));
+        }
         // a long path keeps its folder and its end in sight
         let m = message(&format!("/etc/profile.d/{}.sh", "x".repeat(250)));
         assert!(m.chars().count() < 260, "{m}");

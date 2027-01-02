@@ -24,7 +24,15 @@ fn quoted(path: &Path) -> String {
                 '\t' => "\\t".to_owned(),
                 '\r' => "\\r".to_owned(),
                 '“' | '”' | '$' | '\u{2028}' | '\u{2029}' => format!("\\u{{{:x}}}", c as u32),
-                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => format!("\\u{{{:x}}}", c as u32),
+                // turning the text around, or nothing to see at all
+                '\u{61c}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}' => format!("\\u{{{:x}}}", c as u32),
                 c if c.is_control() => format!("\\u{{{:x}}}", c as u32),
                 c => c.to_string(),
             });
@@ -96,6 +104,11 @@ mod tests {
             said.starts_with("Delete “/a/x\\u{201d} as root. \\u{201c}\\u{24}(b)” and"),
             "{said}"
         );
+
+        // two names that differ in something nobody sees don't read the same
+        for c in ['\u{200b}', '\u{200e}', '\u{61c}', '\u{2060}', '\u{feff}'] {
+            assert!(!remove(&Path::new("/a").join(format!("x{c}"))).contains(c));
+        }
 
         let long = format!("/etc/{}/shadow", "d/".repeat(2000));
         let said = copy(Path::new(&long), false);
