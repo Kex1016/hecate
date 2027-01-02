@@ -39,12 +39,20 @@ def shift(g, dx):
     return out
 
 def italic(g, steps):
+    """Slant: each row moves right by steps(y). A stroke that would leave the cell keeps its
+    width and moves one pixel less, where the gap before it leaves room for that; otherwise it
+    is cut at the edge."""
     out = [[0]*W for _ in range(H)]
     for y in range(H):
         dx = steps(y)
-        for x in range(W):
-            if g[y][x]:
-                nx = min(W-1, max(0, x+dx)); out[y][nx] = 1
+        rs = runs(g[y])
+        for i, (s, e) in enumerate(rs):
+            d = dx
+            if e + d > W - 1:
+                gap = s - rs[i-1][1] - 1 if i else s
+                if gap >= 2 and e + d - 1 <= W - 1: d -= 1
+            for x in range(s, e + 1):
+                out[y][min(W-1, x + d)] = 1
     return out
 
 def runs(row):
