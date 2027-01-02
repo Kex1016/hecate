@@ -2,6 +2,7 @@
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use zbus::export::ordered_stream;
 use zbus::message::Type;
 use zbus::names::InterfaceName;
 use zbus::zvariant::{OwnedObjectPath, Value};
@@ -9,7 +10,7 @@ use zbus::{Connection, MatchRule, MessageStream};
 
 use super::value::{Props, owned};
 
-/// One `PropertiesChanged`, whoever sent it.
+/// One `PropertiesChanged`.
 #[derive(Debug, Clone)]
 pub struct PropChange {
     pub path: OwnedObjectPath,
@@ -24,6 +25,8 @@ pub struct PropChange {
 /// The interfaces are there for `dbus-daemon`: taking a rule off, it doesn't compare
 /// `path_namespace`, so of two rules that differ in nothing else it may drop the wrong one, and a
 /// service that stopped would silence another. (`dbus-broker` compares it.)
+///
+/// It takes anybody's word. [`properties_changed_from`] takes the daemon's alone.
 pub async fn properties_changed(
     conn: &Connection,
     namespace: &'static str,
@@ -40,6 +43,25 @@ pub async fn properties_changed(
     Ok(stream
         .filter_map(|m| async move { prop_change(&m.ok()?) })
         .boxed())
+}
+
+/// [`properties_changed`], of `sender` only.
+pub async fn properties_changed_from(
+    conn: &Connection,
+    sender: &'static str,
+    namespace: &'static str,
+    interfaces: &'static str,
+) -> zbus::Result<BoxStream<'static, PropChange>> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(sender)?
+        .interface("org.freedesktop.DBus.Properties")?
+        .member("PropertiesChanged")?
+        .path_namespace(namespace)?
+        .arg0ns(interfaces)?
+        .build();
+    let stream = from_owner(conn, sender, rule, 256).await?;
+    Ok(stream.filter_map(|m| async move { prop_change(&m) }).boxed())
 }
 
 /// One `PropertiesChanged` message, read.
@@ -72,8 +94,59 @@ pub async fn all_signals(
         .sender(sender)?
         .path_namespace(namespace)?
         .build();
-    let stream = MessageStream::for_match_rule(rule, conn, Some(1024)).await?;
-    Ok(stream.filter_map(|m| async move { m.ok() }).boxed())
+    from_owner(conn, sender, rule, 1024).await
+}
+
+/// What `rule` matches, kept to what the owner of `name` sent.
+///
+/// A rule's `.sender(name)` alone does not do that: the bus hands a signal addressed to one
+/// connection over without asking its rules, and zbus gives a stream every message the connection
+/// gets, whichever rule brought it, comparing all of the rule but a well-known sender. So the
+/// sender is compared here with the name's owner, whose changes come in the same order as the
+/// signals.
+async fn from_owner(
+    conn: &Connection,
+    name: &'static str,
+    rule: MatchRule<'static>,
+    queue: usize,
+) -> zbus::Result<BoxStream<'static, zbus::Message>> {
+    const BUS: &str = "org.freedesktop.DBus";
+    let owners = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(BUS)?
+        .interface(BUS)?
+        .member("NameOwnerChanged")?
+        .arg(0, name)?
+        .build();
+    let owners = MessageStream::for_match_rule(owners, conn, Some(64)).await?;
+    let messages = MessageStream::for_match_rule(rule, conn, Some(queue)).await?;
+    // asked after both are listened to: a change meanwhile comes through `owners`
+    let mut owner = zbus::fdo::DBusProxy::new(conn)
+        .await?
+        .get_name_owner(name.try_into()?)
+        .await
+        .ok()
+        .map(|o| o.to_string());
+    let both = ordered_stream::OrderedStreamExt::into_stream(ordered_stream::join(owners, messages));
+    Ok(both
+        .filter_map(move |m| {
+            let m = m.ok().filter(|m| {
+                let header = m.header();
+                let sender = header.sender().map(|s| s.as_str());
+                if sender != Some(BUS) {
+                    return sender.is_some() && sender == owner.as_deref();
+                }
+                if header.member().is_some_and(|n| n == "NameOwnerChanged")
+                    && let Ok((of, _, new)) = m.body().deserialize::<(&str, &str, &str)>()
+                    && of == name
+                {
+                    owner = (!new.is_empty()).then(|| new.to_owned());
+                }
+                false
+            });
+            futures::future::ready(m)
+        })
+        .boxed())
 }
 
 /// Every signal `member` of `iface` under `namespace`, as (path, message).
@@ -91,6 +164,24 @@ pub async fn signals(
         .build();
     let stream = MessageStream::for_match_rule(rule, conn, Some(256)).await?;
     Ok(stream.filter_map(|m| async move { m.ok() }).boxed())
+}
+
+/// [`signals`], of `sender` only.
+pub async fn signals_from(
+    conn: &Connection,
+    sender: &'static str,
+    namespace: &'static str,
+    iface: &'static str,
+    member: &'static str,
+) -> zbus::Result<BoxStream<'static, zbus::Message>> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(sender)?
+        .interface(iface)?
+        .member(member)?
+        .path_namespace(namespace)?
+        .build();
+    from_owner(conn, sender, rule, 256).await
 }
 
 /// `GetAll` on one object.
@@ -236,5 +327,98 @@ mod tests {
             change.expect("still listening").unwrap().path.as_str(),
             "/test/Two/thing"
         );
+    }
+
+    fn level(iface: &str, to: i32) -> (&str, HashMap<&str, Value<'static>>, Vec<&'static str>) {
+        (iface, HashMap::from([("Level", Value::from(to))]), Vec::new())
+    }
+
+    async fn next(stream: &mut BoxStream<'static, PropChange>) -> Option<i64> {
+        use crate::services::value::PropsExt;
+        tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .ok()??
+            .changed
+            .i64("Level")
+    }
+
+    /// Another program of the user can send any signal it likes, to everyone or straight to the
+    /// shell, which no match rule keeps out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_daemon_can_say_what_changed() {
+        let Some(bus) = testing::bus() else { return };
+        const NAME: &str = "test.Pinned";
+        const PROPS: &str = "org.freedesktop.DBus.Properties";
+        let (listener, other) = (testing::client(bus).await, testing::client(bus).await);
+        let daemon = testing::peer(bus, &[NAME]).await;
+        let mut changes = properties_changed_from(&listener, NAME, "/test/Pinned", "test.Pinned")
+            .await
+            .unwrap();
+        let mut signals = signals_from(&listener, NAME, "/test/Pinned", "test.Pinned", "Moved")
+            .await
+            .unwrap();
+        let mut all = all_signals(&listener, NAME, "/test/Pinned").await.unwrap();
+        // an unpinned rule on the same connection has the bus deliver everybody's
+        let _everyone = properties_changed(&listener, "/test/Pinned", "test.Pinned")
+            .await
+            .unwrap();
+        let me = listener.unique_name().unwrap().to_string();
+        for to in [None, Some(me.as_str())] {
+            other
+                .emit_signal(to, "/test/Pinned", PROPS, "PropertiesChanged", &level(NAME, 1))
+                .await
+                .unwrap();
+            other
+                .emit_signal(to, "/test/Pinned", NAME, "Moved", &(1i32,))
+                .await
+                .unwrap();
+        }
+        // the bus has both by now: a call on that connection is answered after them
+        assert!(has_owner(&other, NAME).await);
+        daemon
+            .emit_signal(
+                None::<&str>,
+                "/test/Pinned",
+                PROPS,
+                "PropertiesChanged",
+                &level(NAME, 2),
+            )
+            .await
+            .unwrap();
+        daemon
+            .emit_signal(None::<&str>, "/test/Pinned", NAME, "Moved", &(2i32,))
+            .await
+            .unwrap();
+        let moved = |m: zbus::Message| m.body().deserialize::<i32>().unwrap();
+        assert_eq!(next(&mut changes).await, Some(2));
+        assert_eq!(moved(signals.next().await.unwrap()), 2);
+        assert_eq!(prop_change(&all.next().await.unwrap()).unwrap().iface, NAME);
+        assert_eq!(moved(all.next().await.unwrap()), 2);
+
+        // the daemon restarts: its next process is the one to believe
+        daemon.release_name(NAME).await.unwrap();
+        let again = testing::peer(bus, &[NAME]).await;
+        daemon
+            .emit_signal(
+                None::<&str>,
+                "/test/Pinned",
+                PROPS,
+                "PropertiesChanged",
+                &level(NAME, 3),
+            )
+            .await
+            .unwrap();
+        assert!(!has_owner(&daemon, "test.Nobody").await);
+        again
+            .emit_signal(
+                None::<&str>,
+                "/test/Pinned",
+                PROPS,
+                "PropertiesChanged",
+                &level(NAME, 4),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next(&mut changes).await, Some(4));
     }
 }
