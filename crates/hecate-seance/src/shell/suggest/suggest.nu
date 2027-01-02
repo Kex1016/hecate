@@ -183,8 +183,9 @@ do --env {
         if $own != null { $own } else if $user.hints { $rest }
     }
 
+    # Before the user's own: nushell runs no more of them after one that fails, and the next waits for a slow one.
     $env.config.hooks.pre_execution = (
-        $env.config.hooks.pre_execution? | default [] | append {||
+        $env.config.hooks.pre_execution? | default [] | prepend {||
             try {
                 stop-lookups
                 let path = $"ran?(date now | into int)"
@@ -200,7 +201,7 @@ do --env {
     # Ctrl c gives a new prompt and runs nothing. None may be drawn while a job runs (see the end), and what one
     # has begun to send still arrives when it is stopped.
     $env.config.hooks.pre_prompt = (
-        $env.config.hooks.pre_prompt? | default [] | append {|| stop-lookups; is-late | ignore }
+        $env.config.hooks.pre_prompt? | default [] | prepend {|| stop-lookups; is-late | ignore }
     )
 
     # Seance's list takes the place of nushell's. F20 makes nushell tell its line once more.

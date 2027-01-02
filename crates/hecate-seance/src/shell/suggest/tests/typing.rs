@@ -222,6 +222,31 @@ fn what_ran_is_told_by_nushells_own_rule_for_its_history() {
 }
 
 #[test]
+fn a_run_is_told_though_a_hook_of_the_users_fails_or_is_slow() {
+    let config = "$env.config.hooks.pre_execution = [{|| sleep 1sec; error make {msg: 'broken'} }]
+$env.config.hooks.pre_prompt = [{|| 'x' | save -a prompts; error make {msg: 'broken'} }]";
+    for shell in &shells() {
+        let setup = Setup {
+            config,
+            ..Setup::default()
+        };
+        let tab = Tab::ready(shell, setup);
+        tab.types("echo one");
+        let begin = Instant::now();
+        tab.term.send(ENTER);
+        until("the run", || tab.ear.ran().pop());
+        assert!(
+            begin.elapsed() < Duration::from_millis(900),
+            "after the slow hook"
+        );
+        tab.told("");
+        // the user's own hooks still run
+        tab.shows("broken");
+        assert_eq!(std::fs::read_to_string(tab.here().join("prompts")).unwrap(), "xx");
+    }
+}
+
+#[test]
 fn the_history_comes_once_the_newest_last() {
     let hello = |tab: &Tab| {
         until("hello", || {
