@@ -271,6 +271,12 @@ impl Line {
         self.shadow(SHADOW_TITLE)
     }
 
+    /// The face it is set in.
+    #[cfg(test)]
+    pub(crate) fn font(&self) -> Font {
+        self.font
+    }
+
     /// The text as written on screen (capitals for the capital roles).
     pub fn shown(&self) -> String {
         if self.role.caps() {
