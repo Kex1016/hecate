@@ -10,7 +10,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use haiiro_iced::iced;
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::{
+    self, Key,
+    key::{Named, Physical},
+};
 use iced::{Element, Subscription, Task};
 use serde_json::json;
 
@@ -112,6 +115,8 @@ struct Ask {
     /// Whether the keys are on that button rather than on "keep".
     yes: bool,
     arm: Arm,
+    /// New for each question ([`common::drawn`]).
+    id: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +144,8 @@ pub enum Msg {
     Toggle(Item, bool),
     Step(Item, i32),
     Press(Item),
+    /// The question is on screen.
+    Drawn,
     Yes,
     No,
 }
@@ -158,6 +165,7 @@ pub struct State {
     /// The chosen app, by [`App::key`].
     app: Option<String>,
     ask: Option<Ask>,
+    asked: u64,
     /// What went wrong with the last thing done.
     error: Option<String>,
 }
@@ -422,6 +430,7 @@ impl State {
     ) {
         let mut arm = Arm::default();
         arm.start();
+        self.asked += 1;
         self.ask = Some(Ask {
             title,
             body,
@@ -430,6 +439,7 @@ impl State {
             doing,
             yes: false,
             arm,
+            id: self.asked,
         });
     }
 
@@ -506,6 +516,11 @@ impl State {
         run(act);
     }
 
+    /// The screen is being locked: what was asked before it is not answered after it.
+    pub(super) fn locked(&mut self) {
+        self.ask = None;
+    }
+
     /// The answer "yes".
     fn answer(&mut self) -> Task<Msg> {
         let Some(ask) = self.ask.take() else {
@@ -525,18 +540,30 @@ impl State {
         Task::none()
     }
 
-    /// A key while a question is up: nothing else gets one.
-    fn answer_key(&mut self, key: &Key) -> Task<Msg> {
+    /// A key while a question is up: nothing else gets one. `stroke`: which key it is, and whether it
+    /// was held already.
+    fn answer_key(&mut self, key: &Key, (physical, held): (Physical, bool)) -> Task<Msg> {
         let Some(ask) = &mut self.ask else {
             return Task::none();
         };
+        let answers = matches!(
+            key.as_ref(),
+            Key::Named(Named::Enter | Named::Space) | Key::Character("f" | "h" | "l")
+        );
+        let may = ask.arm.answer(key, &physical, held, answers);
+        // the window keeps the holds
+        ask.arm.release(&physical);
         match key.as_ref() {
             Key::Named(Named::Escape) => self.ask = None,
             Key::Named(Named::ArrowLeft) | Key::Character("h") => ask.yes = false,
             Key::Named(Named::ArrowRight) | Key::Character("l") => ask.yes = true,
             Key::Named(Named::Tab) => ask.yes = !ask.yes,
-            Key::Named(Named::Enter | Named::Space) if !ask.yes => self.ask = None,
-            Key::Named(Named::Enter | Named::Space) | Key::Character("f") if ask.arm.ready() => {
+            Key::Named(Named::Enter | Named::Space) if !ask.yes => {
+                if may.no {
+                    self.ask = None;
+                }
+            }
+            Key::Named(Named::Enter | Named::Space) | Key::Character("f") if may.yes => {
                 return self.answer();
             }
             _ => {}
@@ -753,11 +780,6 @@ impl Slot for State {
         }
     }
 
-    fn once(&self, key: &Key) -> bool {
-        matches!(key.as_ref(), Key::Named(Named::Enter | Named::Space))
-            || matches!(key.as_ref(), Key::Character(c) if ["f", "x", "m", "s"].iter().any(|k| c.eq_ignore_ascii_case(k)))
-    }
-
     fn shown(&mut self, _: &mut Settings, _: &Ctx) -> Task<Msg> {
         self.ask = None;
         self.error = None;
@@ -817,8 +839,16 @@ impl Slot for State {
             Msg::Clips(s) => self.clips = Some(s.entries.len()),
             _ if self.ask.is_some() => match msg {
                 Msg::No => self.ask = None,
+                Msg::Drawn => {
+                    if let Some(ask) = &mut self.ask {
+                        ask.arm.drawn();
+                    }
+                }
                 // a click answers too, after the same wait
-                Msg::Yes if self.ask.as_ref().is_some_and(|a| a.arm.may_click()) => {
+                Msg::Yes
+                    if !settings.held.presses_buttons()
+                        && self.ask.as_ref().is_some_and(|a| a.arm.may_click()) =>
+                {
                     return self.answer();
                 }
                 _ => {}
@@ -856,7 +886,7 @@ impl Slot for State {
                 self.cursor = Cursor::Item(item);
                 self.ask_clear(item);
             }
-            Msg::Yes | Msg::No => {}
+            Msg::Drawn | Msg::Yes | Msg::No => {}
         }
         Task::none()
     }
@@ -877,7 +907,7 @@ impl Slot for State {
             return Keyed::Done(Task::none());
         }
         if self.ask.is_some() {
-            return Keyed::Done(self.answer_key(key));
+            return Keyed::Done(self.answer_key(key, settings.stroke));
         }
         if matches!(key.as_ref(), Key::Character("/")) {
             return Keyed::Pass;

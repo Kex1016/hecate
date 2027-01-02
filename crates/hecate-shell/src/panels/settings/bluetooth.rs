@@ -293,9 +293,6 @@ impl Ley {
             return haiiro_iced::shell::narration("No Bluetooth adapter on this machine.", false);
         };
         let mut col = Column::new().spacing(4.).width(Length::Fill);
-        let onoff = |on: bool, key: char| {
-            haiiro_iced::segmented(["off", "on"], usize::from(on), move |_| LeyMsg::Act(key))
-        };
         let head = row![
             text(Role::Body, "power").ink(Ink::Subtle),
             onoff(a.powered, 'o'),
@@ -453,8 +450,21 @@ impl Ley {
     }
 }
 
+/// A switch whose `key` turns it over: the word it already says does nothing.
+fn onoff<'a>(on: bool, key: char) -> Element<'a, LeyMsg> {
+    haiiro_iced::segmented(["off", "on"], usize::from(on), move |to| {
+        if to == usize::from(on) {
+            LeyMsg::Nothing
+        } else {
+            LeyMsg::Act(key)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use haiiro_iced::iced::{Event, Point, mouse};
+
     use super::*;
 
     #[test]
@@ -509,5 +519,28 @@ mod tests {
                 (Group::Nearby, "JBL Flip 6")
             ]
         );
+    }
+
+    /// "visible to others" clicked on the word it already says must not turn it over.
+    #[test]
+    fn a_click_on_the_word_that_is_lit_changes_nothing() {
+        let click = |on: bool, word: usize| {
+            let mut ui = haiiro_iced::testing::Ui::new(onoff(on, 'v'));
+            let at = Point::new(CH * if word == 0 { 2.5 } else { 7.5 }, 8.);
+            let said = ui.send_at(
+                mouse::Cursor::Available(at),
+                &[
+                    Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+            );
+            assert!(!said.is_empty(), "{on} {word}: the click missed");
+            said.iter().any(|m| matches!(m, LeyMsg::Act('v')))
+        };
+        assert!(!click(false, 0));
+        assert!(click(false, 1));
+        assert!(click(true, 0));
+        assert!(!click(true, 1));
     }
 }
