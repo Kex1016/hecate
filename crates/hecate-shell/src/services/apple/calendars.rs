@@ -208,9 +208,24 @@ pub fn contacts_path() -> PathBuf {
         .join("contacts/contacts.json")
 }
 
+/// dav.py ends by itself well before this; a run that doesn't is ended.
+const LIMIT: Duration = Duration::from_secs(15 * 60);
+
 /// Runs dav.py: `input` goes on stdin as one JSON line, every JSON line it prints to
 /// `on_line`. Returns the exit code and the last stderr line.
 pub async fn run_script(
+    paths: &Paths,
+    args: &[&str],
+    input: Option<&Value>,
+    on_line: impl FnMut(Value),
+) -> (i32, String) {
+    // dropping the run ends the script
+    tokio::time::timeout(LIMIT, run_to_end(paths, args, input, on_line))
+        .await
+        .unwrap_or_else(|_| (-1, "The calendar sync took too long and was stopped.".into()))
+}
+
+async fn run_to_end(
     paths: &Paths,
     args: &[&str],
     input: Option<&Value>,

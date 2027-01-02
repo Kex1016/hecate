@@ -372,7 +372,7 @@ async fn serve(
     let (tx, mut events) = mpsc::unbounded_channel();
     let _place = Place::take(shared, tx);
     let mut owner = dbus::owner_changes(&conn, logind).await?;
-    let mut sleeps = dbus::signals(&conn, PATH, MANAGER, "PrepareForSleep").await?;
+    let mut sleeps = dbus::signals_from(&conn, logind, PATH, MANAGER, "PrepareForSleep").await?;
     let upower = Handle::<UPower>::get();
     let mut power = upower.changes().boxed();
     let mut lid_present = false;

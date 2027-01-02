@@ -71,3 +71,28 @@ fn next_is_never_the_one_showing() {
     }
     assert!(pick_next(&[], "/a", 1).is_none());
 }
+
+/// The blobs are the default: nobody should be woken every five seconds for an album.
+#[test]
+fn nothing_is_polled_where_no_album_can_be_the_wallpaper() {
+    let mut s = State::default();
+    let mut c = Config::default();
+    configure(&mut s, &c, "me@icloud.com");
+    assert!(!polls(&s));
+    c.background.mode = "wallpaper".into();
+    configure(&mut s, &c, "me@icloud.com");
+    assert!(polls(&s));
+    let signing_in = State {
+        sign_in_pending: true,
+        ..State::default()
+    };
+    assert!(polls(&signing_in));
+}
+
+#[test]
+fn a_picture_from_the_album_is_converted_within_limits() {
+    let line = SYNC.lines().find(|l| l.contains("magick")).unwrap();
+    for part in ["timeout ", "-limit memory", "-limit map", "-limit disk"] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+}

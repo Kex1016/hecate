@@ -37,12 +37,17 @@ struct FakePlayer {
     log: Arc<Log>,
     status: String,
     title: String,
+    /// Takes `PlayPause` and never answers it, or anything after it.
+    stuck: bool,
 }
 
 #[interface(name = "org.mpris.MediaPlayer2.Player")]
 impl FakePlayer {
-    fn play_pause(&mut self) {
+    async fn play_pause(&mut self) {
         self.log.0.lock().unwrap().push("PlayPause".into());
+        if self.stuck {
+            std::future::pending::<()>().await;
+        }
     }
     fn next(&self) {
         self.log.0.lock().unwrap().push("Next".into());
@@ -117,6 +122,12 @@ async fn fake(
     log: Arc<Log>,
 ) -> zbus::Connection {
     let conn = testing::client(bus).await;
+    export(&conn, identity, status, log, false).await;
+    conn.request_name(name).await.unwrap();
+    conn
+}
+
+async fn export(conn: &zbus::Connection, identity: &str, status: &str, log: Arc<Log>, stuck: bool) {
     conn.object_server()
         .at(
             PATH,
@@ -133,12 +144,11 @@ async fn fake(
                 log,
                 status: status.into(),
                 title: "Song".into(),
+                stuck,
             },
         )
         .await
         .unwrap();
-    conn.request_name(name).await.unwrap();
-    conn
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -248,8 +258,116 @@ async fn follows_players_on_the_bus() {
             .await
             .is_some()
     );
+
+    // A player that hangs on a command holds up neither the others nor the rest of the shell.
+    let stuck_log = Arc::new(Log::default());
+    let stuck = testing::client(bus).await;
+    export(&stuck, "Stuck", "Playing", stuck_log.clone(), true).await;
+    stuck.request_name("org.mpris.MediaPlayer2.aaa").await.unwrap();
+    assert!(
+        h.wait_for(t, |s| s
+            .players
+            .iter()
+            .any(|p| p.identity == "Stuck" && p.can_toggle()))
+            .await
+            .is_some()
+    );
+    mpv_log.0.lock().unwrap().clear();
+    h.send(Command::PlayPause(Some("org.mpris.MediaPlayer2.aaa".into())));
+    h.send(Command::PauseAll);
+    let paused = async {
+        while *mpv_log.0.lock().unwrap() != ["Pause"] {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let paused = tokio::time::timeout(Duration::from_secs(2), paused).await;
+    // each of these is two owner changes, more than a stream that nobody reads holds
+    for _ in 0..80 {
+        drop(testing::client(bus).await);
+    }
+    let shared = crate::services::hub::bus::session().await.unwrap();
+    let answered = tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::services::dbus::has_owner(&shared, "org.mpris.MediaPlayer2.mpv"),
+    )
+    .await;
+    assert_eq!(answered, Ok(true), "the shell's session connection still answers");
+    assert!(paused.is_ok(), "the player behind it was paused");
+    assert_eq!(*stuck_log.0.lock().unwrap(), ["PlayPause"]);
+    // its hanging call would keep a dropped one open
+    stuck.close().await.unwrap();
+
+    // A player that takes its name before it has anything there is asked again.
+    let late = testing::client(bus).await;
+    // it says that there is nothing, rather than nothing
+    let _ = late.object_server();
+    late.request_name("org.mpris.MediaPlayer2.late").await.unwrap();
+    assert!(
+        h.wait_for(t, |s| s.player("org.mpris.MediaPlayer2.late").is_some())
+            .await
+            .is_some()
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    export(&late, "Late", "Playing", Arc::new(Log::default()), false).await;
+    assert!(
+        h.wait_for(t, |s| {
+            s.players
+                .iter()
+                .any(|p| p.identity == "Late" && p.track.title == "Song")
+        })
+        .await
+        .is_some(),
+        "read once it was there"
+    );
+    drop(late);
+
     drop(mpv);
     assert!(h.wait_for(t, |s| s.players.is_empty()).await.is_some());
+}
+
+/// Live streams give lengths and positions at the end of the range, and a rate can be anything.
+#[test]
+fn a_player_cannot_overflow_its_position() {
+    let mut p = Player {
+        playback: Playback::Playing,
+        position: i64::MAX,
+        position_time: 0,
+        rate: 1e300,
+        ..Default::default()
+    };
+    assert_eq!(p.position_at(10_000), i64::MAX);
+    p.position = 0;
+    assert_eq!(p.position_at(i64::MAX), i64::MAX);
+
+    let mut props = Props::new();
+    props.insert("Volume".into(), OwnedValue::from(f64::NAN));
+    props.insert("Rate".into(), OwnedValue::from(f64::INFINITY));
+    let mut p = Player {
+        rate: 1.0,
+        ..Default::default()
+    };
+    merge(&mut p, &props, 0);
+    assert_eq!((p.volume, p.rate), (None, 1.0));
+}
+
+#[test]
+fn a_players_texts_are_cut() {
+    let long = "x".repeat(100_000);
+    let mut m = HashMap::new();
+    for k in ["xesam:title", "xesam:artist", "xesam:album"] {
+        m.insert(k, Value::from(long.as_str()));
+    }
+    let mut props = Props::new();
+    props.insert("Metadata".into(), OwnedValue::try_from(Value::from(m)).unwrap());
+    props.insert(
+        "Identity".into(),
+        OwnedValue::try_from(Value::from(long.as_str())).unwrap(),
+    );
+    let mut p = Player::default();
+    merge(&mut p, &props, 0);
+    for text in [&p.identity, &p.track.title, &p.track.artist, &p.track.album] {
+        assert!(!text.is_empty() && text.len() <= 2000, "{}", text.len());
+    }
 }
 
 #[test]

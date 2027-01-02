@@ -33,6 +33,8 @@ use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
 use crate::panels::gamepad::bus::Bus;
+use crate::panels::gamepad::shut;
+use crate::panels::launcher::apps;
 use crate::services::gamepad::{self, Mode};
 use crate::services::games::art::{self, Art, ArtKind};
 use crate::services::games::{self as games, Game, GameId, Launch};
@@ -316,7 +318,8 @@ impl PadHome {
             }
             TileState::Idle | TileState::Failed => {
                 let argv = launch::argv(&game);
-                let pid = launch::spawn(&argv, &game.title);
+                let name = argv.first().map_or("game", |p| p.rsplit('/').next().unwrap_or(p));
+                let pid = apps::launch(&argv, name, None);
                 if pid.is_none() {
                     self.toast(format!("couldn't run {}", argv.first().map_or("", |s| s)));
                     return Task::none();
@@ -339,9 +342,10 @@ impl PadHome {
         };
         if let Launch::Steam { appid } = game.launch {
             // in its own scope too: this may be what starts Steam
-            let _ = launch::spawn(
+            let _ = apps::launch(
                 &["steam".into(), format!("steam://gameproperties/{appid}")],
                 "steam",
+                None,
             );
         }
         Task::none()
@@ -366,7 +370,7 @@ impl PadHome {
                 Some((_, call)) => {
                     let mut argv = vec!["hecate-shell".to_owned(), "msg".into()];
                     argv.extend(call.iter().map(|s| (*s).to_owned()));
-                    crate::panels::launcher::apps::spawn(&argv);
+                    apps::spawn(&argv);
                     self.set_open(false)
                 }
                 None => self.play(ctx),
@@ -488,6 +492,9 @@ impl PadHome {
     }
 
     fn request(&mut self, r: Request, ctx: &Ctx) -> Task<Message> {
+        if shut(ctx) && r != Request::Close {
+            return Task::none();
+        }
         match r {
             Request::Open => self.set_open(true),
             Request::Close => self.set_open(false),
@@ -511,7 +518,7 @@ impl PadHome {
         }
         match (was, state.mode) {
             (Mode::Pad, Mode::Pad) => Task::none(),
-            (_, Mode::Pad) if !shell_busy(ctx) && !ctx.locking => self.set_open(true),
+            (_, Mode::Pad) if !shell_busy(ctx) && !shut(ctx) => self.set_open(true),
             (Mode::Pad, _) => self.set_open(false),
             _ => Task::none(),
         }
@@ -601,7 +608,8 @@ impl Panel for PadHome {
             }
             Message::Gamepad(state) => self.gamepad(&state, ctx),
             Message::Pad(ev) => {
-                if !self.open {
+                // one already on its way as the lock came up is not played
+                if !self.open || shut(ctx) {
                     return Task::none();
                 }
                 let cmds = self.pad.input(kit_input(ev.input), Instant::now());
@@ -628,6 +636,9 @@ impl Panel for PadHome {
                 Task::none()
             }
             Message::PadTick(now) => {
+                if shut(ctx) {
+                    return Task::none();
+                }
                 let cmds = self.pad.tick(now);
                 self.cmds(cmds, ctx)
             }
@@ -666,7 +677,7 @@ impl Panel for PadHome {
             crate::services::watch::<gamepad::Gamepad>(ctx).map(Message::Gamepad),
         ];
         // never under the lock or the polkit dialog (N18 #2)
-        if self.open && !ctx.locking && !gamepad::blocked() {
+        if self.open && !shut(ctx) {
             subs.push(gamepad::events().map(Message::Pad));
         }
         // the library is loaded while the home is up or a launch is being watched
@@ -698,8 +709,8 @@ impl Panel for PadHome {
         if !pressed {
             return Task::none();
         }
-        // under the lock the home only closes (N18 #2)
-        if ctx.locking {
+        // under the lock or a question the home only closes (N18 #2)
+        if shut(ctx) {
             return match name {
                 "padHome" | "padHomeClose" | "padHomeB" => self.set_open(false),
                 _ => Task::none(),

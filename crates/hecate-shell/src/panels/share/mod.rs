@@ -31,7 +31,7 @@ use crate::core::arm::Arm;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::panels::common;
-use crate::panels::portal::question::{plain, true_id};
+use crate::panels::portal::question::{cut, plain, true_id};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Category {
@@ -90,7 +90,7 @@ impl Ask {
             multiple: b("multiple", false),
             cursor: s("cursor"),
             persist: q.get("persist").and_then(Value::as_u64).unwrap_or(0),
-            again: s("again"),
+            again: cut(&s("again"), 120),
             preselect: q
                 .get("preselect")
                 .and_then(Value::as_array)
@@ -208,8 +208,8 @@ pub fn window_choices(ctx: &Ctx) -> Vec<Choice> {
     windows
         .into_iter()
         .map(|w| {
-            let app = w.app_id.clone().unwrap_or_default();
-            let title = w.title.clone().unwrap_or_default();
+            let app = plain(w.app_id.as_deref().unwrap_or_default());
+            let title = plain(w.title.as_deref().unwrap_or_default());
             Choice {
                 key: format!("w:{}", w.id),
                 short: if title.is_empty() {
@@ -336,6 +336,19 @@ impl Share {
         self.again = false;
         self.seen = false;
         self.arm.start();
+    }
+
+    /// Nothing is drawn under the lock: a question that was up is looked at afresh once it is back,
+    /// and one that is over has no window left to pixelate out.
+    fn under_the_lock(&mut self, ctx: &Ctx) {
+        if ctx.locking || ctx.compositor.session_locked {
+            self.arm.start();
+            self.seen = false;
+            if !self.open() {
+                self.mapped = false;
+                self.previews.clear();
+            }
+        }
     }
 
     /// Answer and close.
@@ -597,8 +610,8 @@ impl Panel for Share {
         "share"
     }
 
-    fn surfaces(&self, _: &Ctx) -> Vec<Surface> {
-        if !self.mapped {
+    fn surfaces(&self, ctx: &Ctx) -> Vec<Surface> {
+        if !self.mapped || ctx.locking {
             return vec![];
         }
         let keyboard = if self.open() {
@@ -630,14 +643,18 @@ impl Panel for Share {
         .into()
     }
 
-    fn update(&mut self, message: Message, _: &Ctx) -> Task<Message> {
+    fn update(&mut self, message: Message, ctx: &Ctx) -> Task<Message> {
         if !self.open() && !matches!(message, Message::Closed) {
             return Task::none();
         }
         let was = self.selected.clone();
         match message {
             Message::Seen(seen) => self.seen = seen,
-            Message::Drawn => self.arm.drawn(),
+            // said once for each window it comes up in, so it was not in sight before
+            Message::Drawn => {
+                self.arm.start();
+                self.arm.drawn();
+            }
             // The share button, when several are chosen.
             Message::Key(Key::Named(Named::Enter)) if !self.arm.may_click() => {}
             Message::Key(key) => self.key(key),
@@ -645,8 +662,10 @@ impl Panel for Share {
                 self.arm.press(&physical, repeat);
             }
             Message::Press(key, physical, repeat) => {
-                let may = self.arm.press(&physical, repeat);
-                if may || !matches!(key.as_ref(), Key::Named(Named::Enter)) {
+                let enter = matches!(key.as_ref(), Key::Named(Named::Enter));
+                let may = self.arm.answer(&key, &physical, repeat, enter);
+                // "remember" makes the answer last, so it waits like one
+                if may.yes || !(enter || matches!(key.as_ref(), Key::Character("r"))) {
                     self.key(key);
                 }
             }
@@ -676,6 +695,7 @@ impl Panel for Share {
                 }
             }
         }
+        self.under_the_lock(ctx);
         if std::mem::take(&mut self.held_back) {
             return common::more(MIDDLE);
         }
@@ -685,7 +705,8 @@ impl Panel for Share {
         Task::none()
     }
 
-    fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
+    fn event(&mut self, event: &Event, ctx: &Ctx) -> Task<Message> {
+        self.under_the_lock(ctx);
         if let Event::Enabled(false) = event {
             // The core ends the question itself when a panel goes off.
             self.ask = None;

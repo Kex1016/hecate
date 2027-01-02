@@ -133,7 +133,11 @@ impl Store {
     /// Set a dotted key like Config.qml's `setNestedValue` and write the file. A string that
     /// reads as `true`, `false` or a number is stored as that value.
     pub fn set(&mut self, key: &str, value: Value) -> anyhow::Result<()> {
-        let value = coerce(value);
+        self.set_exact(key, coerce(value))
+    }
+
+    /// [`Store::set`] for a caller that knows the type: a string stays one, whatever it reads as.
+    pub fn set_exact(&mut self, key: &str, value: Value) -> anyhow::Result<()> {
         let keys: Vec<&str> = key.split('.').collect();
         if keys.iter().any(|k| k.is_empty()) {
             anyhow::bail!("bad key {key:?}");
@@ -175,7 +179,9 @@ impl Store {
     }
 }
 
-fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Write a file whole: a new one beside it, renamed over it. A link is written through and stays one,
+/// and the file keeps its mode. A read-only file is refused.
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     static NEXT: AtomicU64 = AtomicU64::new(0);

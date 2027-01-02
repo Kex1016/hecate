@@ -418,6 +418,7 @@ impl State {
         let raw_code = keycode.raw();
         let inhibited = self.shortcuts_inhibited();
         let locked = self.hecate.wm.is_locked();
+        self.check_keyboard_grab();
         // What is typed on the lock screen or into an exclusive-keyboard layer surface (the
         // polkit dialog) is a password: `hecate msg keys` gets nothing for it.
         // A key pressed then stays private until its release, which can come after the unlock
@@ -471,11 +472,12 @@ impl State {
             && !inhibited
             && shortcuts.is_some_and(|s| !s.is_empty());
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
+        let report_wanted = !private && self.ipc_has_key_stream();
         let mut key_report: Option<hecate_ipc::KeyEvent> = None;
         let mut modifier_key = false;
         let (result, mods_changed) = keyboard.input_intercept(self, keycode, state, |st, mods, handle| {
             let modifiers = Modifiers::from_xkb(mods);
-            {
+            if report_wanted {
                 let sym = handle
                     .raw_latin_sym_or_raw_current_sym()
                     .unwrap_or_else(|| handle.modified_sym());
@@ -548,12 +550,6 @@ impl State {
                 }
                 // Release of a key whose press fired a bind.
                 if was_suppressed {
-                    let release = binds
-                        .iter()
-                        .find(|b| b.combo.trigger == Trigger::Keysym(sym) && b.value.on_release.is_some());
-                    if let Some(b) = release {
-                        return FilterResult::Intercept(KeyResult::Bind(b.value.clone(), false));
-                    }
                     return FilterResult::Intercept(KeyResult::Swallow);
                 }
                 return FilterResult::Forward;
@@ -600,7 +596,7 @@ impl State {
                 return FilterResult::Intercept(KeyResult::Menu(sym, digit(), modifiers));
             }
 
-            for b in &binds {
+            for b in binds.iter() {
                 if b.combo.trigger != Trigger::Keysym(sym) {
                     continue;
                 }
@@ -687,7 +683,7 @@ impl State {
             }
         };
 
-        if let Some(mut report) = key_report.filter(|_| !private) {
+        if let Some(mut report) = key_report {
             if let Some(KeyResult::Bind(value, _)) = &result {
                 report.fired = value
                     .action
@@ -713,6 +709,12 @@ impl State {
             Some(KeyResult::Bind(value, is_press)) => {
                 if is_press {
                     self.hecate.suppressed_keys.push(raw_code);
+                    // Remember the release action here: other binds on the same key have theirs,
+                    // and a transparent bind's release goes to the client.
+                    self.hecate.bind_holds.retain(|(k, _)| *k != raw_code);
+                    if let Some(a) = value.on_release.clone() {
+                        self.hecate.bind_holds.push((raw_code, a));
+                    }
                     if !value.flags.transparent {
                         self.hecate.pending_mod_tap = None;
                     }
@@ -729,12 +731,6 @@ impl State {
                         self.note_press(kb.current_focus().as_ref(), serial);
                         kb.input_forward(self, keycode, state, serial, time, mods_changed);
                         self.hecate.suppressed_keys.retain(|k| *k != raw_code);
-                        // Its release goes to the client too, so remember the release action
-                        // here: the suppressed-key path above never sees it.
-                        if let Some(a) = value.on_release.clone() {
-                            self.hecate.transparent_holds.retain(|(k, _)| *k != raw_code);
-                            self.hecate.transparent_holds.push((raw_code, a));
-                        }
                     }
                 } else {
                     self.hecate.suppressed_keys.retain(|k| *k != raw_code);
@@ -808,15 +804,9 @@ impl State {
             None => {}
         }
 
-        // Release of a transparent hold-style bind's key (forwarded to the client as well).
-        if !pressed
-            && let Some(pos) = self
-                .hecate
-                .transparent_holds
-                .iter()
-                .position(|(k, _)| *k == raw_code)
-        {
-            let (_, action) = self.hecate.transparent_holds.remove(pos);
+        // Release of a hold-style bind's key.
+        if !pressed && let Some(pos) = self.hecate.bind_holds.iter().position(|(k, _)| *k == raw_code) {
+            let (_, action) = self.hecate.bind_holds.remove(pos);
             self.do_action(action, None);
         }
 
@@ -1152,10 +1142,7 @@ impl State {
         if let Some(w) = &under.window
             && self.focused_window().as_ref() != Some(w)
         {
-            let raise = self.hecate.config.focus.raise_on_focus;
-            self.hecate.config.focus.raise_on_focus = false;
-            self.focus_window(w);
-            self.hecate.config.focus.raise_on_focus = raise;
+            self.focus_window_raising(w, false);
         }
     }
 
@@ -1271,10 +1258,7 @@ impl State {
 
             if let Some(action) = bind {
                 self.hecate.suppressed_buttons.push(button);
-                match action {
-                    Action::Move | Action::Resize => self.do_action(action, under.window.clone()),
-                    other => self.do_action(other, under.window.clone()),
-                }
+                self.do_action(action, under.window.clone());
                 return;
             }
 

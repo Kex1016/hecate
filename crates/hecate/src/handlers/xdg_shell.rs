@@ -447,7 +447,8 @@ impl State {
 
     /// End every keyboard and pointer grab and dismiss the popups of the grabs' roots, so the
     /// keyboard can move: a popup grab ignores `set_focus`. `keep` spares a grab whose root
-    /// belongs to that client (an exclusive layer surface's own menu).
+    /// belongs to that client (an exclusive layer surface's own menu). An input method's grab
+    /// lets the focus move, so it stays.
     pub(crate) fn end_grabs(&mut self, keep: Option<&smithay::reexports::wayland_server::Client>) {
         use smithay::reexports::wayland_server::Resource;
         let keyboard = self.hecate.seat.get_keyboard().unwrap();
@@ -456,7 +457,9 @@ impl State {
             keep.is_some_and(|c| root.client().as_ref() == Some(c))
         };
         let mut roots = Vec::new();
-        if let Some(start) = keyboard.grab_start_data() {
+        if !self.input_method_has_keys()
+            && let Some(start) = keyboard.grab_start_data()
+        {
             if start.focus.as_ref().is_some_and(kept) {
                 return;
             }

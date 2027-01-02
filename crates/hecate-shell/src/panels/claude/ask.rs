@@ -11,15 +11,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use haiiro_iced::held::moves;
 use haiiro_iced::iced;
 use haiiro_iced::shell::code_block;
 use haiiro_iced::text::{Seg, seg};
 use haiiro_iced::tokens::{BAR_HEIGHT, PANEL_WIDTH};
 use haiiro_iced::{Frame, Ink, InkButton, Pixelate, Role, TextInput, Toggle, caption, hint, hr, rich, text};
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::{Column, Row, Space, container, mouse_area, opaque, row, stack};
 use iced::{Alignment, Element, Length, Subscription, Task, event};
 
+use crate::core::arm::Held;
 use crate::core::panel::{Answer, Ctx, Event, Panel};
 use crate::core::surfaces::{KeyboardInteractivity, Layer, On, Surface, SurfaceKey};
 use crate::ipc::Checked;
@@ -70,14 +72,16 @@ pub enum Message {
     Ask(Arc<ask::State>),
     Captured(Box<Capture>),
     Input(String),
-    Send,
     Run,
     Copy,
     Stop,
     Continue,
     Chip(&'static str),
     Choose(usize),
-    Key(Key, Modifiers, bool),
+    /// A key went down: key, modifiers, captured, physical key, repeat.
+    Key(Key, Modifiers, bool, Physical, bool),
+    /// A key went up.
+    KeyUp(Physical),
     Launcher(String),
     Close,
     Closed,
@@ -101,6 +105,10 @@ pub struct ClaudeAsk {
     prompt: String,
     /// After an answer: the first key typed starts a new question.
     replace_on_type: bool,
+    /// A held Enter asks or runs once.
+    held: Held,
+    /// [`moves`] at the last key: a hold ends when the keyboard goes elsewhere.
+    moved: u64,
     command_index: usize,
     sent_summary: String,
     last_question: String,
@@ -434,7 +442,8 @@ impl ClaudeAsk {
         self.prompt = new;
     }
 
-    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, ctx: &Ctx) -> Task<Message> {
+    /// `fresh`: pressed anew, not the repeat of a held key.
+    fn key(&mut self, key: Key, mods: Modifiers, captured: bool, fresh: bool, ctx: &Ctx) -> Task<Message> {
         let ctrl = mods.control();
         // The field missed its focus (its surface came up late): it takes the key that
         // slipped past it, and the focus (N16 bug 2).
@@ -447,7 +456,12 @@ impl ClaudeAsk {
         }
         match key {
             Key::Named(Named::Escape) => return self.close(),
+            Key::Named(Named::Enter) if !fresh => {}
             Key::Named(Named::Enter) if ctrl => return self.run_command(ctx),
+            Key::Named(Named::Enter) if !captured && !self.busy() => {
+                let q = self.prompt.clone();
+                return self.ask(&q, ctx);
+            }
             Key::Named(Named::ArrowUp) if ctrl => self.select_command(-1),
             Key::Named(Named::ArrowDown) if ctrl => self.select_command(1),
             _ => {}
@@ -543,14 +557,25 @@ pub fn read_capture(dir: &std::path::Path) -> Capture {
 
 fn keys(event: iced::Event, status: event::Status, _: iced::window::Id) -> Option<Message> {
     match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            // ctrl enter runs even where the question field took the Enter
-            let ctrl_enter = matches!(key, Key::Named(Named::Enter)) && modifiers.control();
-            if status == event::Status::Captured && !ctrl_enter && !matches!(key, Key::Named(Named::Escape)) {
-                None
-            } else {
-                Some(Message::Key(key, modifiers, status == event::Status::Captured))
-            }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            repeat,
+            ..
+        }) => {
+            // ctrl enter runs even where something else took the Enter
+            let taken = status == event::Status::Captured;
+            (!taken || matches!(key, Key::Named(Named::Enter | Named::Escape))).then_some(Message::Key(
+                key,
+                modifiers,
+                taken,
+                physical_key,
+                repeat,
+            ))
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
+            Some(Message::KeyUp(physical_key))
         }
         _ => None,
     }
@@ -723,8 +748,8 @@ impl ClaudeAsk {
             TextInput::new(&self.prompt)
                 .id(FIELD)
                 .show_focus(false)
-                .on_input(Message::Input)
-                .on_submit(Message::Send),
+                // Enter is the panel's own key: the field can't tell it from ctrl enter
+                .on_input(Message::Input),
         ]
         .align_y(Alignment::Center);
         let show_answer = s.phase != Phase::Compose || (!s.available && s.checked);
@@ -813,13 +838,6 @@ impl Panel for ClaudeAsk {
             Message::Ask(s) => return self.on_state(s),
             Message::Captured(c) => return self.captured(*c, ctx),
             Message::Input(t) => self.input(t),
-            Message::Send => {
-                // ctrl enter is the run key, not a question
-                if !self.busy() {
-                    let q = self.prompt.clone();
-                    return self.ask(&q, ctx);
-                }
-            }
             Message::Run => return self.run_command(ctx),
             Message::Copy => {
                 if let Some(c) = self.command() {
@@ -838,7 +856,15 @@ impl Panel for ClaudeAsk {
                 }
             }
             Message::Choose(i) => self.command_index = i,
-            Message::Key(key, mods, captured) => return self.key(key, mods, captured, ctx),
+            Message::Key(key, mods, captured, physical, repeat) => {
+                let moved = moves();
+                if std::mem::replace(&mut self.moved, moved) != moved {
+                    self.held.clear();
+                }
+                let fresh = self.held.press(&physical, repeat);
+                return self.key(key, mods, captured, fresh, ctx);
+            }
+            Message::KeyUp(physical) => self.held.release(&physical),
             Message::Launcher(text) => return self.open_with(Kind::Bare, text, ctx),
             Message::Close => return self.close(),
             Message::Closed => {

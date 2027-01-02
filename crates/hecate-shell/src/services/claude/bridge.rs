@@ -95,6 +95,9 @@ pub struct Request {
     /// Claude Code offered an allow rule to stop asking.
     pub can_always: bool,
     pub always_label: String,
+    /// Where that rule is written down: `session`, `localSettings`, `projectSettings` or
+    /// `userSettings`; empty when the offer doesn't say.
+    pub always_where: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

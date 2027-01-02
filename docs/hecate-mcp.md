@@ -56,12 +56,14 @@ Pass them on the command line, or in the config file:
 - `--allow windows,tint,notify`, or `--allow all`
 - `--read-only`: leaves every changing tool out, whatever else is allowed
 - `--no-screenshots`: turns `screenshot` off
+- `--no-notifications`: turns `list_notifications` off
 
 `~/.config/hecate/mcp.toml` takes the same settings:
 
 ```toml
 allow = ["tint"]        # windows, tint, notify
 screenshots = true
+notifications = true    # reading the history: message previews, one-time codes
 notifications_file = "~/.cache/quickshell/notifications/notifications.json"
 grim = "/run/current-system/sw/bin/grim"
 notify_send = "notify-send"

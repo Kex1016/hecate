@@ -7,6 +7,8 @@
 //! overwrite (R5 #7). Whoever takes a capture removes it when done.
 
 use std::path::{Path, PathBuf};
+use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use haiiro_iced::iced::widget::image;
 
@@ -63,8 +65,22 @@ pub struct Capture {
     pub content: Vec<Rect>,
 }
 
-pub fn path(output: &str) -> String {
-    dir().join(format!("image-{output}.png")).display().to_string()
+/// A new file for a capture of `output`: whoever takes a capture has the file to itself, so
+/// the selector and the screen translator don't write or remove each other's.
+fn path(output: &str) -> String {
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    let n = TAKEN.fetch_add(1, Ordering::Relaxed);
+    let name = format!("image-{}-{n}-{output}.png", std::process::id());
+    dir().join(name).display().to_string()
+}
+
+/// Remove what a shell that ended in the middle of a capture left in `dir`.
+fn sweep(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with("image-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Capture every output at once; a failed one is left out (and said so, as the QML shell).
@@ -86,6 +102,8 @@ async fn one(want: Want) -> Option<Capture> {
         tracing::warn!("capture: {}: {e}", dir().display());
         return None;
     }
+    static SWEPT: Once = Once::new();
+    SWEPT.call_once(|| sweep(&dir()));
     // -l 0: no compression, so writing and reading it back is quick.
     let child = tokio::process::Command::new("grim")
         .args(["-l", "0", "-o", &want.output, &path])
@@ -99,20 +117,22 @@ async fn one(want: Want) -> Option<Capture> {
     let out = child.wait_with_output().await.ok()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).replace('\n', " ");
-        crate::panels::launcher::apps::spawn(&[
-            "notify-send".into(),
-            "-a".into(),
-            "Screen Snip".into(),
-            "-i".into(),
-            "image-x-generic".into(),
-            "Screenshot failed".into(),
-            format!("grim could not capture {}: {err}", want.output),
-        ]);
+        super::actions::notify(
+            "Screenshot failed",
+            &format!("grim could not capture {}: {err}", want.output),
+        );
         let _ = tokio::fs::remove_file(&path).await;
         return None;
     }
     let p = path.clone();
-    tokio::task::spawn_blocking(move || decode(want, p)).await.ok()?
+    let read = tokio::task::spawn_blocking(move || decode(want, p))
+        .await
+        .ok()
+        .flatten();
+    if read.is_none() {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    read
 }
 
 fn decode(want: Want, path: String) -> Option<Capture> {
@@ -178,5 +198,26 @@ mod tests {
         let mode = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn two_captures_of_one_screen_are_two_files() {
+        assert_ne!(path("DP-1"), path("DP-1"));
+    }
+
+    #[test]
+    fn the_sweep_takes_captures_only() {
+        let d = std::env::temp_dir().join(format!("capture-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["image-DP-1.png", "image-7-0-DP-1.png.crop", "other.png"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        sweep(&d);
+        let left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(left, ["other.png"]);
     }
 }

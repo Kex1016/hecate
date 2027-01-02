@@ -1,9 +1,12 @@
-//! xdg_popup grabs never take the keyboard from the lock screen or the polkit dialog (R4 #1).
+//! Grabs (xdg_popup, focus, input method) never take the keyboard from the lock screen or the polkit dialog (R4 #1).
 
 use smithay::backend::input::{InputTime, KeyState};
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2;
 
 use super::client::{ClientId, KeyboardEvent, LayerConfigureProps};
 use super::fixture::Fixture;
@@ -35,10 +38,12 @@ fn lock(f: &mut Fixture) -> ClientId {
 
 /// A second client maps an exclusive-keyboard overlay, the way the polkit dialog does.
 fn polkit(f: &mut Fixture) -> (ClientId, WlSurface) {
+    exclusive_overlay(f, "hecate-shell:polkit")
+}
+
+fn exclusive_overlay(f: &mut Fixture, namespace: &str) -> (ClientId, WlSurface) {
     let id = f.add_client();
-    let layer = f
-        .client(id)
-        .create_layer(None, Layer::Overlay, "hecate-shell:polkit");
+    let layer = f.client(id).create_layer(None, Layer::Overlay, namespace);
     let surface = layer.surface.clone();
     layer.set_configure_props(LayerConfigureProps {
         size: Some((600, 400)),
@@ -182,6 +187,136 @@ fn a_popup_grab_does_not_take_the_keyboard_from_the_polkit_dialog() {
     f.double_roundtrip(polkit);
     assert_eq!(key_events(&mut f, app, &popup), 0);
     assert_eq!(key_events(&mut f, polkit, &dialog), 4);
+}
+
+/// A focus grab (hyprland_focus_grab_v1) under the lock, its keys typed before the end of the same
+/// pass of the event loop, when nothing has put the keyboard back yet.
+#[test]
+fn a_focus_grab_while_locked_does_not_take_the_keyboard_from_the_lock() {
+    let (mut f, app, window) = app();
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    assert!(has_keyboard(&mut f, locker, &lock_surface));
+
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.client(app).send_sync();
+    f.dispatch_mid_pass();
+    type_keys(&mut f, 3);
+    f.double_roundtrip(app);
+    f.double_roundtrip(locker);
+
+    assert!(
+        f.client(app).state.focus_grabs_cleared.contains(&grab),
+        "the app hears that it has no grab"
+    );
+    assert!(!f.hecate().hecate.focus_grab_state.is_active());
+    assert_eq!(key_events(&mut f, app, &window), 0, "no key reaches the app");
+    assert_eq!(
+        key_events(&mut f, locker, &lock_surface),
+        6,
+        "every key reaches the lock"
+    );
+}
+
+/// The lock screen's program is gone and the session stays locked: nobody gets the keys.
+#[test]
+fn a_focus_grab_gets_no_keys_while_locked_without_a_lock_screen() {
+    let (mut f, app, window) = app();
+    let locker = lock(&mut f);
+    f.kill_client(locker);
+    f.double_roundtrip(app);
+    assert!(f.hecate().hecate.wm.is_locked());
+
+    f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    type_keys(&mut f, 3);
+    f.double_roundtrip(app);
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+#[test]
+fn a_focus_grab_active_when_the_session_locks_ends() {
+    let (mut f, app, window) = app();
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    assert!(f.hecate().hecate.focus_grab_state.is_active());
+
+    let locker = lock(&mut f);
+    f.double_roundtrip(app);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    assert_eq!(f.client(app).state.focus_grabs_cleared, vec![grab]);
+    assert!(!f.hecate().hecate.focus_grab_state.is_active());
+    assert!(has_keyboard(&mut f, locker, &lock_surface));
+}
+
+/// Whatever asks for it: while locked, only a lock surface gets the keyboard.
+#[test]
+fn a_window_cannot_be_given_the_keyboard_while_locked() {
+    let (mut f, _app, _window) = app();
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    let window = crate::wm::WindowExt::toplevel_surface(&f.windows()[0])
+        .wl_surface()
+        .clone();
+    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+    f.hecate().set_keyboard_focus(Some(window.clone()), serial);
+    assert_ne!(
+        f.hecate().hecate.seat.get_keyboard().unwrap().current_focus(),
+        Some(window)
+    );
+    assert!(has_keyboard(&mut f, locker, &lock_surface));
+}
+
+#[test]
+fn a_focus_grab_does_not_take_the_keyboard_from_the_polkit_dialog() {
+    let (mut f, app, window) = app();
+    let (polkit, dialog) = polkit(&mut f);
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    f.double_roundtrip(polkit);
+    assert!(f.client(app).state.focus_grabs_cleared.contains(&grab));
+    assert!(
+        has_keyboard(&mut f, polkit, &dialog),
+        "the dialog keeps the keyboard"
+    );
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    f.double_roundtrip(polkit);
+    assert_eq!(key_events(&mut f, app, &window), 0);
+    assert_eq!(key_events(&mut f, polkit, &dialog), 4);
+}
+
+/// A grab from before the dialog ends when the dialog opens: committing it again is refused too.
+#[test]
+fn a_focus_grab_active_when_the_polkit_dialog_maps_ends() {
+    let (mut f, app, window) = app();
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+
+    let (polkit, dialog) = polkit(&mut f);
+    f.double_roundtrip(app);
+    assert_eq!(f.client(app).state.focus_grabs_cleared, vec![grab.clone()]);
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+
+    grab.commit();
+    f.double_roundtrip(app);
+    f.double_roundtrip(polkit);
+    assert!(!f.hecate().hecate.focus_grab_state.is_active());
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+}
+
+/// The client that has the keyboard to itself may still grab, for a menu of its own.
+#[test]
+fn an_exclusive_layers_own_focus_grab_works() {
+    let (mut f, _app, _window) = app();
+    let (polkit, dialog) = polkit(&mut f);
+    f.client(polkit).state.focus_grab(&[&dialog]);
+    f.double_roundtrip(polkit);
+    assert!(f.client(polkit).state.focus_grabs_cleared.is_empty());
+    assert!(f.hecate().hecate.focus_grab_state.is_active());
+    assert!(has_keyboard(&mut f, polkit, &dialog));
 }
 
 #[test]
@@ -651,4 +786,217 @@ fn a_pen_outside_closes_a_menu_and_a_pen_inside_does_not() {
         f.double_roundtrip(bar);
         assert_eq!(f.client(bar).state.popup(&popup).done, closed, "a pen at {at:?}");
     }
+}
+
+/// A pen ends a focus grab the way a click does.
+#[test]
+fn a_pen_outside_ends_a_focus_grab_and_a_pen_inside_does_not() {
+    use smithay::backend::input::{InputEvent, TabletToolTipState};
+    use smithay::input::tablet::TabletSeatTrait;
+    let (mut f, app, window) = app();
+    let (_bar, _surface) = bar(&mut f, KeyboardInteractivity::None);
+    let grab = f.client(app).state.focus_grab(&[&window]);
+    f.double_roundtrip(app);
+    f.hecate().hecate.seat.tablet_seat().add_tool(&pen::tool());
+    for (at, cleared) in [((960., 540.), vec![]), ((100., 10.), vec![grab])] {
+        f.hecate().hecate.pointer_location = at.into();
+        for tip in [TabletToolTipState::Down, TabletToolTipState::Up] {
+            f.hecate()
+                .process_input_event(InputEvent::<pen::Pen>::TabletToolTip { event: pen::Tip(tip) });
+        }
+        f.double_roundtrip(app);
+        assert_eq!(
+            f.client(app).state.focus_grabs_cleared,
+            cleared,
+            "a pen at {at:?}"
+        );
+    }
+}
+
+/// A client registers as the input method.
+fn input_method(f: &mut Fixture) -> (ClientId, ZwpInputMethodV2) {
+    let id = f.add_client();
+    f.double_roundtrip(id);
+    let state = &f.client(id).state;
+    let manager: ZwpInputMethodManagerV2 = state.bind();
+    let seat = state.seats.keys().next().unwrap().clone();
+    let method = manager.get_input_method(&seat, &state.qh, ());
+    f.double_roundtrip(id);
+    (id, method)
+}
+
+fn input_method_grab(
+    f: &mut Fixture,
+    id: ClientId,
+    method: &ZwpInputMethodV2,
+) -> ZwpInputMethodKeyboardGrabV2 {
+    let grab = method.grab_keyboard(&f.client(id).state.qh, ());
+    f.double_roundtrip(id);
+    grab
+}
+
+/// The keys `id` got as the input method since the last call.
+fn input_method_keys(f: &mut Fixture, id: ClientId) -> usize {
+    f.double_roundtrip(id);
+    std::mem::take(&mut f.client(id).state.input_method_keys)
+}
+
+fn unlock(f: &mut Fixture, locker: ClientId) {
+    f.client(locker).unlock_session();
+    f.double_roundtrip(locker);
+    assert!(!f.hecate().hecate.wm.is_locked());
+}
+
+#[test]
+fn an_input_method_grab_while_locked_gets_no_keys_until_the_unlock() {
+    let (mut f, app, window) = app();
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 3);
+    f.double_roundtrip(locker);
+    assert_eq!(
+        input_method_keys(&mut f, im),
+        0,
+        "no key reaches the input method"
+    );
+    assert_eq!(
+        key_events(&mut f, locker, &lock_surface),
+        6,
+        "every key reaches the lock"
+    );
+
+    // Asked for again: no better.
+    let _again = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 1);
+    f.double_roundtrip(locker);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, locker, &lock_surface), 2);
+
+    unlock(&mut f, locker);
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    assert_eq!(input_method_keys(&mut f, im), 4, "it works again");
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+/// An input method that keeps one grab for as long as it runs.
+#[test]
+fn an_input_method_grab_from_before_the_lock_works_again_after_it() {
+    let (mut f, app, window) = app();
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 1);
+    assert_eq!(input_method_keys(&mut f, im), 2);
+
+    let locker = lock(&mut f);
+    let lock_surface = lock_surfaces(&mut f, locker).remove(0);
+    type_keys(&mut f, 3);
+    f.double_roundtrip(locker);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, locker, &lock_surface), 6);
+
+    unlock(&mut f, locker);
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    assert_eq!(input_method_keys(&mut f, im), 4);
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+/// fcitx5 lets go of its grab when the text field loses the keyboard, and takes a new one later.
+#[test]
+fn an_input_method_that_let_go_under_the_lock_is_not_given_the_keys_after_it() {
+    let (mut f, app, window) = app();
+    let (im, method) = input_method(&mut f);
+    let grab = input_method_grab(&mut f, im, &method);
+    let locker = lock(&mut f);
+    grab.release();
+    f.double_roundtrip(im);
+    unlock(&mut f, locker);
+    type_keys(&mut f, 1);
+    f.double_roundtrip(app);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, app, &window), 2, "the window has them");
+
+    let _grab = input_method_grab(&mut f, im, &method);
+    type_keys(&mut f, 1);
+    assert_eq!(input_method_keys(&mut f, im), 2);
+}
+
+/// An app under the rule the shell has for its password dialog.
+fn app_with_the_dialog_rule() -> (Fixture, ClientId, WlSurface) {
+    let mut f = Fixture::with_toml(
+        "[[layer_rules]]\nmatch = { namespace = \"^hecate-shell:polkit$\" }\nno_input_method = true\n",
+    );
+    f.add_output("headless-1", (1920, 1080));
+    let app = f.add_client();
+    let window = f.map_window(app, (400, 300), RED, Some("app"));
+    (f, app, window)
+}
+
+#[test]
+fn an_input_method_gets_no_keys_of_a_no_input_method_layer() {
+    let (mut f, app, window) = app_with_the_dialog_rule();
+    let (polkit, dialog) = polkit(&mut f);
+    let (im, method) = input_method(&mut f);
+    // Asked for again before each key: no better.
+    for _ in 0..2 {
+        let _grab = input_method_grab(&mut f, im, &method);
+        type_keys(&mut f, 2);
+        f.double_roundtrip(polkit);
+        assert_eq!(input_method_keys(&mut f, im), 0);
+        assert_eq!(key_events(&mut f, polkit, &dialog), 4, "the dialog has them all");
+    }
+
+    f.kill_client(polkit);
+    f.double_roundtrip(app);
+    assert!(has_keyboard(&mut f, app, &window));
+    type_keys(&mut f, 2);
+    f.double_roundtrip(app);
+    assert_eq!(
+        input_method_keys(&mut f, im),
+        4,
+        "it works again in the next field"
+    );
+    assert_eq!(key_events(&mut f, app, &window), 0);
+}
+
+/// A lock that comes and goes over the dialog doesn't hand its keys to the input method.
+#[test]
+fn a_no_input_method_layer_keeps_its_keys_after_an_unlock() {
+    let (mut f, _app, _window) = app_with_the_dialog_rule();
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    let (polkit, dialog) = polkit(&mut f);
+    let locker = lock(&mut f);
+    type_keys(&mut f, 1);
+    unlock(&mut f, locker);
+    f.double_roundtrip(polkit);
+    assert!(has_keyboard(&mut f, polkit, &dialog));
+    type_keys(&mut f, 2);
+    f.double_roundtrip(polkit);
+    assert_eq!(input_method_keys(&mut f, im), 0);
+    assert_eq!(key_events(&mut f, polkit, &dialog), 4);
+}
+
+/// The launcher is an exclusive layer too: an input method with one lasting grab types there,
+/// and still in the window after it.
+#[test]
+fn an_input_method_keeps_its_grab_in_other_exclusive_layers() {
+    let (mut f, app, window) = app_with_the_dialog_rule();
+    let (im, method) = input_method(&mut f);
+    let _grab = input_method_grab(&mut f, im, &method);
+    let (launcher, field) = exclusive_overlay(&mut f, "hecate-shell:launcher");
+    assert!(has_keyboard(&mut f, launcher, &field));
+    type_keys(&mut f, 2);
+    assert_eq!(input_method_keys(&mut f, im), 4);
+    f.double_roundtrip(launcher);
+    assert_eq!(key_events(&mut f, launcher, &field), 0);
+
+    f.kill_client(launcher);
+    f.double_roundtrip(app);
+    assert!(has_keyboard(&mut f, app, &window));
+    type_keys(&mut f, 1);
+    assert_eq!(input_method_keys(&mut f, im), 2);
 }

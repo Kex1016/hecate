@@ -124,3 +124,13 @@ fn a_missing_cava_is_not_retried_in_a_tight_loop() {
             .unwrap();
     });
 }
+
+#[test]
+fn the_config_goes_nowhere_others_can_write() {
+    let path = config_path(Some("/run/user/1000".into()), 32);
+    assert_eq!(
+        path,
+        Some(PathBuf::from("/run/user/1000/hecate-shell/cava-32.conf"))
+    );
+    assert_eq!(config_path(None, 32), None);
+}

@@ -3,6 +3,7 @@
 
 import datetime as dt
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -44,6 +45,25 @@ class Recurrence(unittest.TestCase):
     def test_all_day_biweekly(self):
         self.assertEqual(starts("UID:a\nDTSTART;VALUE=DATE:20261102\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR;UNTIL=20261130"),
                          ["2026-11-02T00:00:00", "2026-11-06T00:00:00", "2026-11-16T00:00:00", "2026-11-20T00:00:00", "2026-11-30T00:00:00"])
+
+    def test_a_counted_series_by_the_minute_is_not_walked_from_its_start(self):
+        rule = "UID:a\nDTSTART:00020101T000000Z\nRRULE:FREQ=MINUTELY;COUNT=%d"
+        began = time.monotonic()
+        self.assertEqual(starts(rule % 2000), [])
+        self.assertEqual(len(starts(rule % 2_000_000_000)), ical.MAX_INSTANCES)
+        self.assertEqual(starts("UID:a\nDTSTART:19900101T000000Z\nRRULE:FREQ=MINUTELY;COUNT=0")[0], "2026-10-01T00:00:00+00:00")
+        self.assertLess(time.monotonic() - began, 3)
+
+    def test_a_count_ends_inside_the_window(self):
+        self.assertEqual(starts("UID:a\nDTSTART:20260930T220000Z\nRRULE:FREQ=HOURLY;COUNT=5"),
+                         ["2026-10-01T00:00:00+00:00", "2026-10-01T01:00:00+00:00", "2026-10-01T02:00:00+00:00"])
+
+    def test_an_absurd_event_costs_only_itself(self):
+        good = "UID:good\nDTSTART:20261101T100000Z\nEND:VEVENT\nBEGIN:VEVENT\nUID:bad\n"
+        for bad in ("DTSTART:20261101T110000Z\nDURATION:P999999999W", "DTSTART:20261101T110000Z\nRRULE:FREQ=YEARLY;INTERVAL=99999",
+                    "DTSTART:20261101T110000Z\nRRULE:FREQ=DAILY;INTERVAL=999999999", "DTSTART;VALUE=DATE:00010101",
+                    "DTSTART:20261101T110000Z\nDTEND:99991231T235959Z\nRRULE:FREQ=DAILY"):
+            self.assertIn("2026-11-01T10:00:00+00:00", starts(good + bad), bad)
 
     def test_old_unbounded_series_reaches_the_window(self):
         self.assertEqual(len(starts("UID:a\nDTSTART:20100101T080000Z\nRRULE:FREQ=DAILY")), 123)
@@ -95,6 +115,12 @@ class Alarms(unittest.TestCase):
 
 
 class Text(unittest.TestCase):
+    def test_a_title_stays_one_line(self):
+        _, text = ical.new_event("Lunch\rRRULE:FREQ=DAILY\x00\r\nATTENDEE:x", *WIN, False, "a\rb", "c\rd")
+        event = ical.parse(text)[0].children[0]
+        self.assertEqual((event.get("RRULE"), event.get("ATTENDEE")), (None, None))
+        self.assertEqual(ical.text_value(event.value("SUMMARY")), "Lunch\nRRULE:FREQ=DAILY\nATTENDEE:x")
+
     def test_new_event_round_trip(self):
         uid, text = ical.new_event("lunch, with Anna; " + "x" * 80, dt.datetime(2026, 11, 24, 11, tzinfo=Z),
                                    dt.datetime(2026, 11, 24, 12, tzinfo=Z), False, "Bartók", "a\nb")

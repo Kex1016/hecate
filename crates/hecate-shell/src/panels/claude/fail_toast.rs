@@ -16,7 +16,7 @@ use haiiro_iced::iced;
 use haiiro_iced::shell::code_block;
 use haiiro_iced::text::seg;
 use haiiro_iced::tokens::{BAR_HEIGHT, TOAST_WIDTH};
-use haiiro_iced::{Ink, InkButton, Pixelate, Role, Toast, Urgency, text, toast_stack};
+use haiiro_iced::{Ink, InkButton, Pixelate, Role, Toast, Urgency, caption, text, toast_stack};
 use iced::widget::{Column, container};
 use iced::{Element, Length, Subscription, Task};
 use notify::event::ModifyKind;
@@ -24,6 +24,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use serde_json::Value;
 
 use super::format;
+use super::sessions::TOAST_CELLS;
 use crate::core::panel::{Ctx, Event, Panel};
 use crate::core::surfaces::{Anchor, Layer, LayerSize, LayerSpec, Margin, On, Surface, SurfaceKey};
 use crate::panels::common;
@@ -177,7 +178,8 @@ pub enum Message {
     /// The hook's file changed.
     Changed,
     Ask,
-    Answered(Result<String, String>),
+    /// The answer to the question with this number.
+    Answered(u64, Result<String, String>),
     Dismiss,
     Context,
     Closed,
@@ -186,6 +188,8 @@ pub enum Message {
 #[derive(Debug, Default)]
 pub struct ClaudeFailToast {
     rec: Option<Record>,
+    /// Counts the commands shown: an answer about an older one is dropped.
+    run: u64,
     running: bool,
     answer: String,
     error: String,
@@ -204,6 +208,11 @@ impl ClaudeFailToast {
             .unwrap_or_default()
     }
 
+    /// What "sent" lists, and how many lines of it there is no room for.
+    fn sent_lines(&self) -> (Vec<String>, usize) {
+        format::shown_lines(&self.sent(), usize::MAX, 14, TOAST_CELLS - 2)
+    }
+
     fn reload(&mut self) {
         self.reload_from(&path());
     }
@@ -212,6 +221,7 @@ impl ClaudeFailToast {
         let rec = std::fs::read_to_string(file).ok().and_then(|t| parse(&t));
         // a new failure starts over; the same file saved again does not
         if rec != self.rec {
+            self.run += 1;
             self.answer.clear();
             self.error.clear();
             self.running = false;
@@ -229,7 +239,8 @@ impl ClaudeFailToast {
             h += 24.;
         }
         if self.context {
-            h += self.sent().lines().take(14).count() as f32 * 18. + 12.;
+            let (lines, more) = self.sent_lines();
+            h += lines.len() as f32 * 18. + 12. + if more > 0 { 24. } else { 0. };
         }
         h + 36.
     }
@@ -254,18 +265,12 @@ impl ClaudeFailToast {
             );
         }
         if self.context {
-            let lines = self
-                .sent()
-                .lines()
-                .take(14)
-                .map(|l| {
-                    vec![seg(
-                        format!("# {}", l.chars().take(80).collect::<String>()),
-                        Ink::Muted,
-                    )]
-                })
-                .collect::<Vec<_>>();
-            t = t.push(code_block(lines));
+            let (lines, more) = self.sent_lines();
+            let lines = lines.into_iter().map(|l| vec![seg(format!("# {l}"), Ink::Muted)]);
+            t = t.push(code_block(lines.collect()));
+            if more > 0 {
+                t = t.push(caption(format!("{} sent", format::more_lines(more))).ink(Ink::Muted));
+            }
         }
         if self.answer.is_empty() || !self.error.is_empty() {
             let mut ask = InkButton::new(if self.running { "asking…" } else { "ask claude" }).pine();
@@ -347,10 +352,14 @@ impl Panel for ClaudeFailToast {
                 if self.rec.is_some() && !self.running {
                     self.running = true;
                     self.error.clear();
-                    return Task::perform(runner::run(SYSTEM.to_owned(), self.sent()), Message::Answered);
+                    let run = self.run;
+                    return Task::perform(runner::run(SYSTEM.to_owned(), self.sent()), move |r| {
+                        Message::Answered(run, r)
+                    });
                 }
             }
-            Message::Answered(r) => {
+            Message::Answered(run, _) if run != self.run => {}
+            Message::Answered(_, r) => {
                 self.running = false;
                 match r {
                     Ok(a) => self.answer = a.trim().to_owned(),
@@ -358,6 +367,7 @@ impl Panel for ClaudeFailToast {
                 }
             }
             Message::Dismiss => {
+                self.run += 1;
                 self.rec = None;
                 self.answer.clear();
                 self.error.clear();
@@ -375,7 +385,12 @@ impl Panel for ClaudeFailToast {
     fn event(&mut self, event: &Event, _: &Ctx) -> Task<Message> {
         match event {
             Event::Enabled(true) => self.reload(),
-            Event::Enabled(false) => *self = Self::default(),
+            Event::Enabled(false) => {
+                *self = Self {
+                    run: self.run + 1,
+                    ..Self::default()
+                }
+            }
             _ => {}
         }
         Task::none()

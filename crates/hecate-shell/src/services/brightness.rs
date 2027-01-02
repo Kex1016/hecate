@@ -215,6 +215,12 @@ fn raw(v: f64, max: u32) -> u32 {
     ((v.clamp(0.0, 1.0) * max as f64).floor() as u32).max(1)
 }
 
+/// Whether something else changed it since the shell did. A backlight with few levels is never
+/// quite where it was put, and steps from there would get nowhere.
+fn moved(known: &Monitor, now: &Monitor) -> bool {
+    raw(known.brightness, now.max_raw) != (now.brightness * now.max_raw as f64).round() as u32
+}
+
 async fn write(m: &Monitor, v: f64) -> Result<(), String> {
     let value = raw(v, m.max_raw);
     match &m.kind {
@@ -280,7 +286,15 @@ async fn serve(io: &mut Io<Brightness>) -> Result<(), String> {
             }
             command = io.commands.recv() => {
                 let Some(command) = command else { return Ok(()) };
-                let state = io.state.get();
+                let mut state = io.state.get().as_ref().clone();
+                if matches!(command, Command::Step { .. }) {
+                    // from where it is now: something else may have changed it
+                    for m in backlights().await {
+                        if let Some(x) = state.monitors.iter_mut().find(|x| x.kind == m.kind && moved(x, &m)) {
+                            *x = m;
+                        }
+                    }
+                }
                 let (output, value) = match command {
                     Command::Rescan => {
                         detect = Some(tokio::spawn(ddc_monitors()));

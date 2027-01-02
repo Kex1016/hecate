@@ -75,14 +75,21 @@ pub(super) fn wait_for(child: &mut std::process::Child, deadline: std::time::Dur
     }
 }
 
+/// Where a poster is written, made for this user only. `None` without a folder of the user's own
+/// (`run`): in a shared one somebody else could read it, or have made it first.
+fn poster_dir(run: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir =
+        PathBuf::from(run.filter(|r| !r.is_empty())?).join(format!("hecate-lens-{}", std::process::id()));
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&dir).ok()?;
+    Some(dir)
+}
+
 /// A frame of a video through `ffmpegthumbnailer`, `max` pixels on its long side.
 fn poster(file: &Path, max: u32) -> Option<Rendered> {
     let exe = on_path("ffmpegthumbnailer")?;
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(format!("hecate-lens-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
+    let dir = poster_dir(std::env::var_os("XDG_RUNTIME_DIR"))?;
     let out = dir.join(format!("poster-{:x}.png", {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -182,5 +189,21 @@ fn check(folders: &Folders, path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(GONE.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_poster_goes_to_a_folder_of_the_users_own_or_nowhere() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(poster_dir(None), None);
+        assert_eq!(poster_dir(Some("".into())), None);
+        let run = tempfile::tempdir().unwrap();
+        let dir = poster_dir(Some(run.path().into())).unwrap();
+        assert!(dir.starts_with(run.path()));
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
     }
 }

@@ -820,7 +820,30 @@ pub fn set_config(key: &str, value: Value) {
 
 /// Put text on the Wayland clipboard (`Quickshell.clipboardText = ...`).
 pub fn copy_text(text: &str) {
-    crate::panels::launcher::apps::sh_args("printf '%s' \"$1\" | wl-copy", &[text]);
+    give(std::process::Command::new("wl-copy"), text.to_owned());
+}
+
+/// Runs `cmd` with `text` on its stdin: what is copied may be a secret, and every user can read a
+/// command line. It may be long, or `cmd` slow, so a thread writes it and sees the end.
+fn give(mut cmd: std::process::Command, text: String) {
+    use std::process::Stdio;
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match child {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+            }
+            Err(e) => tracing::warn!("clipboard: {}: {e}", cmd.get_program().display()),
+        }
+    });
 }
 
 /// The login name.
@@ -844,6 +867,28 @@ pub static GAME_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is copied never shows in the process list.
+    #[test]
+    fn copied_text_goes_on_stdin_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (part, out) = (tmp.path().join("part"), tmp.path().join("out"));
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "cat > \"$1\" && mv \"$1\" \"$2\"", "sh"])
+            .arg(&part)
+            .arg(&out);
+        // longer than a command line may be
+        let text = format!("-n hunter2 \\ {}\n", "x".repeat(3_000_000));
+        give(cmd, text.clone());
+        for _ in 0..500 {
+            if out.exists() {
+                assert!(std::fs::read_to_string(&out).unwrap() == text);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("nothing came");
+    }
 
     #[test]
     fn scrolls_only_as_far_as_needed() {

@@ -197,8 +197,8 @@ pub fn parse_time(s: &str) -> Option<i64> {
     if let Some(sign @ ('+' | '-')) = rest.chars().next() {
         let off = rest[1..].replace(':', "");
         if off.len() >= 4 {
-            let oh: i64 = off[0..2].parse().ok()?;
-            let om: i64 = off[2..4].parse().ok()?;
+            let oh: i64 = off.get(0..2)?.parse().ok()?;
+            let om: i64 = off.get(2..4)?.parse().ok()?;
             let secs = oh * 3600 + om * 60;
             t -= if sign == '+' { secs } else { -secs };
         }
@@ -217,6 +217,7 @@ mod tests {
         assert_eq!(parse_time("2026-12-08T09:15:01.123Z"), Some(1_796_721_301));
         assert_eq!(parse_time("2026-12-08T11:15:01+02:00"), Some(1_796_721_301));
         assert_eq!(parse_time("nope"), None);
+        assert_eq!(parse_time("2026-12-08T09:15:01+1é2"), None);
     }
 
     #[test]

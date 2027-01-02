@@ -160,6 +160,22 @@ fn read_only_unless_allowed() {
     assert!(tools.call("screenshot", &json!({})).unwrap()["isError"] == true);
 }
 
+/// The notification history has a switch of its own (CB29).
+#[test]
+fn the_notification_history_can_be_left_out() {
+    let fake = FakeHecate::start("no-notifications", compositor);
+    let on = fake.tools(Config::default());
+    assert!(names(&on).contains(&"list_notifications".to_string()));
+    let off = fake.tools(Config {
+        notifications: false,
+        ..Config::default()
+    });
+    assert!(!names(&off).contains(&"list_notifications".to_string()));
+    let r = off.call("list_notifications", &json!({})).unwrap();
+    assert_eq!(r["isError"], true);
+    assert!(text(&r).contains("notifications = false"), "{}", text(&r));
+}
+
 #[test]
 fn list_windows_filters_and_reads_tints() {
     let fake = FakeHecate::start("windows", compositor);

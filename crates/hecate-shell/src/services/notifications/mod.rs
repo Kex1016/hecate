@@ -24,7 +24,7 @@ use zbus::interface;
 use zbus::message::Header;
 use zbus::names::BusName;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedValue, Structure, Value};
+use zbus::zvariant::{OwnedValue, Value};
 
 use rules::{Hush, OnLock, Rules};
 pub use store::{Action, CloseReason, Notification, ReplyLine, Seen, Urgency};
@@ -32,6 +32,7 @@ use store::{Incoming, Kept, Outgoing, REPLY, Store};
 
 use super::hub::{Handle, Io, Publisher, Service, Status};
 use super::recorder::Recorder;
+use super::value::{self, Lean, LeanProps, Picture};
 
 pub const BUS_NAME: &str = "org.freedesktop.Notifications";
 pub const PATH: &str = "/org/freedesktop/Notifications";
@@ -46,6 +47,8 @@ const LABEL: usize = 80;
 /// it means something else.
 const WORD: usize = 4096;
 const ACTIONS: usize = 8;
+/// The longest side a picture is kept at.
+const PICTURE: u32 = 1024;
 
 /// Two sounds are at least this far apart.
 const BETWEEN_SOUNDS: Duration = Duration::from_millis(500);
@@ -344,7 +347,8 @@ impl Shared {
             let mut store = lock(&self.store);
             let images = own_images(&store.list, &self.images);
             let kept = store.kept.clone();
-            let out = f(&mut store);
+            let mut out = f(&mut store);
+            out.extend(store.drop_spent());
             lock(&self.undelivered).retain(|id| store.get(*id).is_some_and(|n| n.popup));
             self.publish(&store);
             if persist {
@@ -613,17 +617,18 @@ impl Server {
         summary: String,
         body: String,
         actions: Vec<String>,
-        hints: HashMap<String, OwnedValue>,
+        mut hints: LeanProps,
         expire_timeout: i32,
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> u32 {
-        let mut incoming = incoming(app_name, replaces_id, app_icon, summary, body, actions, &hints);
+        let plain = value::plain(&hints);
+        let mut incoming = incoming(app_name, replaces_id, app_icon, summary, body, actions, &plain);
         incoming.expire_timeout = expire_timeout;
-        let pixels = image_data(&hints);
+        let picture = picture(&mut hints);
         incoming.sender = header.sender().map(|s| s.to_string()).unwrap_or_default();
         let now = now_ms();
-        let mut id = 0;
+        let (mut id, mut serial) = (0, 0);
         // a bar that moves is written down when it is done, not on every step
         let step = lock(&self.shared.store).is_step(&incoming);
         // "recording saved" comes before the panel says that the recording is over
@@ -633,17 +638,21 @@ impl Server {
             .change(&emitter, !step, |s| {
                 s.recorded = recorded;
                 id = s.notify(incoming, now);
+                serial = s.get(id).map_or(0, |n| n.serial);
                 vec![]
             })
             .await;
         self.shared.ring();
-        if let Some((w, h, rgba)) = pixels {
+        if let Some(picture) = picture {
             // Saved as a file so it outlives the app and the history can show it.
             let path = store::images_dir().join(format!("{id}-{now}.png"));
             let saved = {
                 let path = path.clone();
                 super::hub::runtime()
-                    .spawn_blocking(move || store::write_png(&path, w, h, &rgba))
+                    .spawn_blocking(move || match pixels(&picture) {
+                        Some((w, h, rgba)) => store::write_png(&path, w, h, &rgba),
+                        None => Err(std::io::ErrorKind::InvalidData.into()),
+                    })
                     .await
             };
             match saved {
@@ -652,7 +661,8 @@ impl Server {
                     let mut used = false;
                     self.shared
                         .change(&emitter, !step, |s| {
-                            if let Some(n) = s.list.iter_mut().find(|n| n.id == id) {
+                            // not on what replaced it meanwhile
+                            if let Some(n) = s.list.iter_mut().find(|n| n.id == id && n.serial == serial) {
                                 n.image = image;
                                 used = true;
                             }
@@ -818,46 +828,27 @@ pub(crate) fn progress_value(v: &Value<'_>) -> Option<u8> {
     Some(n.clamp(0, 100) as u8)
 }
 
-/// The `image-data` hint (or its older names) as RGBA8.
-fn image_data(hints: &HashMap<String, OwnedValue>) -> Option<(u32, u32, Vec<u8>)> {
-    let v = ["image-data", "image_data", "icon_data"]
+/// The `image-data` hint (or its older names).
+fn picture(hints: &mut LeanProps) -> Option<Box<Picture>> {
+    ["image-data", "image_data", "icon_data"]
         .iter()
-        .find_map(|k| hints.get(*k))?;
-    let Value::Structure(s) = &**v else {
-        return None;
-    };
-    pixels(s)
+        .find_map(|k| match hints.remove(*k) {
+            Some(Lean::Picture(p)) => Some(p),
+            _ => None,
+        })
 }
 
-fn pixels(s: &Structure<'_>) -> Option<(u32, u32, Vec<u8>)> {
-    let f = s.fields();
-    if f.len() != 7 {
-        return None;
+/// A picture as RGBA8, no larger than [`PICTURE`].
+fn pixels((w, h, stride, alpha, bits, channels, data): &Picture) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h, rgba) = store::to_rgba(*w, *h, *stride, *alpha, *bits, *channels, data)?;
+    if w.max(h) <= PICTURE {
+        return Some((w, h, rgba));
     }
-    let int = |v: &Value| match v {
-        Value::I32(n) => Some(*n),
-        _ => None,
-    };
-    let Value::Bool(alpha) = f[3] else { return None };
-    let data: Vec<u8> = match &f[6] {
-        Value::Array(a) => a
-            .iter()
-            .map(|v| match v {
-                Value::U8(b) => Some(*b),
-                _ => None,
-            })
-            .collect::<Option<Vec<u8>>>()?,
-        _ => return None,
-    };
-    store::to_rgba(
-        int(&f[0])?,
-        int(&f[1])?,
-        int(&f[2])?,
-        alpha,
-        int(&f[4])?,
-        int(&f[5])?,
-        &data,
-    )
+    let img = ::image::RgbaImage::from_raw(w, h, rgba)?;
+    let img = ::image::DynamicImage::from(img)
+        .thumbnail(PICTURE, PICTURE)
+        .into_rgba8();
+    Some((img.width(), img.height(), img.into_raw()))
 }
 
 #[cfg(test)]

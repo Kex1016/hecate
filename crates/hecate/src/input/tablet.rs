@@ -184,6 +184,8 @@ impl State {
             TabletToolTipState::Down => {
                 let under = self.contents_under(pos).surface;
                 self.popup_grab_on_touch(under.as_ref().map(|(s, _)| s));
+                let root = under.as_ref().map(|(s, _)| crate::utils::root_surface(s));
+                self.focus_grab_on_press(root.as_ref());
                 self.note_press(under.as_ref().map(|(s, _)| s), serial);
                 t.down(
                     self,

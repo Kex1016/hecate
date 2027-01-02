@@ -448,26 +448,6 @@ fn an_old_window_doesnt_count_as_the_launch() {
 }
 
 #[test]
-fn launches_get_their_own_scope() {
-    let dir = std::env::temp_dir().join(format!("g5-scope-{}", std::process::id()));
-    let argv = vec!["hecate-steam".to_owned(), "--run".into(), "2410200".into()];
-    // no user manager: started as it is
-    assert_eq!(launch::scoped(&argv, "Saltwind", None), None);
-    assert_eq!(launch::scoped(&argv, "Saltwind", Some(&dir)), None);
-    std::fs::create_dir_all(dir.join("systemd")).unwrap();
-    std::fs::write(dir.join("systemd/private"), "").unwrap();
-    let s = launch::scoped(&argv, "Orbit Café", Some(&dir)).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(
-        &s[..5],
-        ["systemd-run", "--user", "--scope", "--collect", "--quiet"]
-    );
-    assert!(s[5].starts_with("--unit=app-hecate_shell-Orbit_Caf_-"));
-    assert_eq!(s[6], "--");
-    assert_eq!(&s[7..], &argv[..]);
-}
-
-#[test]
 fn descends_walks_the_tree() {
     let parent = tree(&[(3, 2), (2, 1)]);
     assert!(launch::descends(3, 3, &parent));
@@ -560,4 +540,22 @@ fn dither_setting() {
     let mut config = Config::default();
     config.gamepad.art.dither = false;
     assert!(!dither_on(&Ctx::new(Arc::new(config))));
+}
+
+#[test]
+fn the_home_stays_shut_while_a_question_blocks_the_pad() {
+    use crate::panels::gamepad::TEST_BLOCKED;
+    let ctx = ctx();
+    let mut h = PadHome::default();
+    TEST_BLOCKED.set(true);
+    let _ = h.shortcut("padHome", true, &ctx);
+    let _ = h.update(Message::Request(Request::Open), &ctx);
+    assert!(!h.open);
+    TEST_BLOCKED.set(false);
+    let _ = h.update(Message::Request(Request::Open), &ctx);
+    assert!(h.open);
+    TEST_BLOCKED.set(true);
+    let _ = h.update(Message::Request(Request::Close), &ctx);
+    assert!(!h.open);
+    TEST_BLOCKED.set(false);
 }

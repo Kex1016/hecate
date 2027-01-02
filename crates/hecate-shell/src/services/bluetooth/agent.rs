@@ -574,9 +574,17 @@ impl Questions {
         Then::Nothing
     }
 
-    /// BlueZ's `Cancel`: the question it asked last is void (for a shown code, the code).
+    /// BlueZ's `Cancel`: the question it asked last is void. It names no device; it cancels what
+    /// it waits for, so a shown code only goes when there is no question.
     pub fn cancel(&mut self, now: Instant) {
-        let last = self.waiting.pop_back().or_else(|| self.active.take());
+        let asked = |p: &Pending| p.reply.is_some();
+        let last = if let Some(i) = self.waiting.iter().rposition(asked) {
+            self.waiting.remove(i)
+        } else if self.active.as_ref().is_some_and(asked) {
+            self.active.take()
+        } else {
+            self.waiting.pop_back().or_else(|| self.active.take())
+        };
         if let Some(p) = last {
             p.send(Answer::Canceled("cancelled by bluetoothd"));
         }
@@ -836,6 +844,24 @@ mod tests {
         assert!(a.try_recv().is_err());
         q.cancel(Instant::now());
         assert!(matches!(a.await.unwrap(), Answer::Canceled(_)));
+        assert!(q.current().is_none());
+    }
+
+    /// BlueZ only cancels what it waits for an answer to, and a shown code is not that.
+    #[tokio::test]
+    async fn cancel_leaves_another_devices_code_alone() {
+        let mut q = Questions::default();
+        let rx = ask(&mut q, Ask::Confirm { passkey: 1 }, true, false);
+        let code = Ask::ShowPasskey {
+            passkey: 2,
+            entered: 0,
+        };
+        q.ask("/d/B".into(), code.clone(), None, cx(true, false), Instant::now());
+        q.cancel(Instant::now());
+        assert!(matches!(rx.await.unwrap(), Answer::Canceled(_)));
+        assert_eq!(q.current().unwrap().ask, code);
+        // with nothing else there, the code is what it means
+        q.cancel(Instant::now());
         assert!(q.current().is_none());
     }
 
