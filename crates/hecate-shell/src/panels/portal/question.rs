@@ -33,12 +33,14 @@ pub fn cut(words: &str, max: usize) -> String {
         .to_owned()
 }
 
-/// Who a web address really goes to: what stands before an `@` in it is no host.
-fn host(uri: &str) -> Option<String> {
-    let (_, rest) = uri.split_once("://")?;
-    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
-    let host = cut(authority.rsplit('@').next().unwrap_or_default(), 64);
-    (!host.is_empty()).then_some(host)
+/// What to call an address, read as a browser reads it: a web address by the site it goes to, any
+/// other by its kind. Nothing when it can't be read, since a guess could name the wrong site.
+fn link(uri: &str) -> Option<String> {
+    let url = url::Url::parse(uri).ok()?;
+    match (url.scheme(), url.host_str()) {
+        ("http" | "https", host) => Some(cut(host?, 64)),
+        (scheme, _) => Some(format!("a {} link", cut(scheme, 24))),
+    }
 }
 
 /// The app id to show under `name`, which the program chose for itself: a sandboxed app can call
@@ -107,8 +109,10 @@ pub struct Chooser {
     pub content_type: String,
     pub filename: String,
     pub uri: String,
-    /// The host in `uri`, or empty.
-    pub host: String,
+    /// What `uri` is called: its site, or its kind. Empty without an address.
+    pub link: String,
+    /// The address can't be read, so nobody can say where it goes.
+    pub unsure: bool,
     pub activation_token: String,
     pub apps: Vec<OpenApp>,
     pub cursor: usize,
@@ -290,11 +294,14 @@ impl Question {
             }),
             "app_chooser" => {
                 let apps = apps(q.get("apps").unwrap_or(&Value::Null));
+                let uri = s(q, "uri");
+                let link = link(&uri);
                 Kind::Chooser(Chooser {
                     content_type: cut(&s(q, "content_type"), 60),
                     filename: cut(&s(q, "filename"), 200),
-                    host: host(&s(q, "uri")).unwrap_or_default(),
-                    uri: cut(&s(q, "uri"), 400),
+                    unsure: !uri.is_empty() && link.is_none(),
+                    link: link.unwrap_or_else(|| if uri.is_empty() { "" } else { "a link" }.into()),
+                    uri: cut(&uri, 400),
                     activation_token: s(q, "activation_token"),
                     apps,
                     cursor: 0,
@@ -353,7 +360,7 @@ impl Question {
         match &self.kind {
             Kind::Access(_) => format!("access: {} asks", self.app.name),
             Kind::Chooser(c) => {
-                let what = [&c.filename, &c.host, &c.uri, &c.content_type]
+                let what = [&c.filename, &c.link, &c.content_type]
                     .into_iter()
                     .find(|w| !w.is_empty())
                     .map_or("", String::as_str);

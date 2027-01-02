@@ -229,13 +229,11 @@ fn chooser<'a>(q: &'a Question, c: &'a Chooser, tallest: f32) -> Parts<'a> {
         .map(|(_, e)| e.to_lowercase())
         .filter(|e| e.len() <= 8)
         .unwrap_or_else(|| c.content_type.clone());
-    // an address says its host first: the long part after or before it is the program's to choose
+    // an address says its site first: the long part after or before it is the program's to choose
     let (what, address) = if !c.filename.is_empty() {
         (&c.filename, "")
-    } else if !c.host.is_empty() {
-        (&c.host, c.uri.as_str())
     } else {
-        (&c.uri, "")
+        (&c.link, c.uri.as_str())
     };
     let line = [
         seg(what.clone(), Ink::Iris),
@@ -245,6 +243,11 @@ fn chooser<'a>(q: &'a Question, c: &'a Chooser, tallest: f32) -> Parts<'a> {
     let mut thing = column![wrapped(Role::Body, line)].spacing(2.);
     if !address.is_empty() {
         thing = thing.push(note(address));
+        if c.unsure {
+            thing = thing.push(note(
+                "This address can't be read, so it isn't sure where it goes.",
+            ));
+        }
     }
     let mut body = column![say("Which program should open this?", Ink::Rose), thing].spacing(12.);
     if c.apps.is_empty() {

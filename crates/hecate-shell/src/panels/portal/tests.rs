@@ -737,7 +737,7 @@ fn a_programs_words_cannot_rearrange_the_dialog() {
                 }
             }
             Kind::Chooser(c) => {
-                all.extend([c.filename, c.uri, c.host, c.content_type]);
+                all.extend([c.filename, c.uri, c.link, c.content_type]);
                 for a in c.apps {
                     all.extend([a.name, a.comment]);
                 }
@@ -785,7 +785,42 @@ fn a_link_is_named_by_its_host() {
         "open: thief.example"
     );
     assert_eq!(title("https://a.example?x@bank.example"), "open: a.example");
-    assert_eq!(title("mailto:me@a.example"), "open: mailto:me@a.example");
+    // as a browser reads them
+    for uri in [
+        "https:/bank.example@evil.example/",
+        "https:\\\\evil.example\\@bank.example",
+        "https:evil.example",
+        "ht\ntps://evil.example/",
+        " HTTPS://u:p@EVIL.example:8443/https://bank.example",
+    ] {
+        assert_eq!(title(uri), "open: evil.example", "{uri}");
+    }
+    assert_eq!(title("https://b\u{e4}nk.example/"), "open: xn--bnk-qla.example");
+    assert_eq!(title("https://[::1]/"), "open: [::1]");
+}
+
+/// Where there is no site, or none that is sure, none is named.
+#[test]
+fn a_link_without_a_sure_host_names_none() {
+    for (uri, title, unsure) in [
+        (
+            "javascript:alert(1)//https://bank.example",
+            "open: a javascript link",
+            false,
+        ),
+        ("mailto:me@a.example", "open: a mailto link", false),
+        ("steam://bank.example/run", "open: a steam link", false),
+        ("https://bank.example:x@/", "open: a link", true),
+        ("https://bank example/", "open: a link", true),
+        ("bank.example", "open: a link", true),
+    ] {
+        let q = json!({"kind": "app_chooser", "uri": uri, "content_type": "x-scheme-handler/x"});
+        let q = question::Question::read("/w/1", &q, &[]).unwrap();
+        assert_eq!(q.title(), title, "{uri}");
+        let Kind::Chooser(c) = &q.kind else { panic!() };
+        assert_eq!(c.unsure, unsure, "{uri}");
+        assert_eq!(c.uri, uri, "the address is shown with it");
+    }
 }
 
 /// A yes went to the marked app; when that one goes, the person looks again.
