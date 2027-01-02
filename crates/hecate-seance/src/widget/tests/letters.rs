@@ -22,10 +22,9 @@ fn picture(mask: &Mask) -> String {
     mask.iter().map(row).collect()
 }
 
-/// What Cantrip still draws in another way than Seance: dashes that can't be told apart, round corners that
-/// aren't round, double and heavy corners with holes and steps in them, and other shades. Seance's are the
-/// ones that are right, so a letter goes off this list when Cantrip has it as Seance does.
-const NOT_IN_CANTRIP_YET: &str = "┄┅┆┇┊┋┏┓┗┛┡┢┩┪┱┲┹┺╃╄╅╆╎╏═╒╓╔╕╖╗╘╙╚╛╜╝╞╠╡╣╤╥╦╧╨╩╪╫╬╭╮╯╰╴╶╸╺╼╾░▒▓";
+/// What Cantrip draws in another way than Seance. Nothing now: the face has Seance's lines, dashes, corners
+/// and shades (`resources/fonts/haiiro/src/box.txt`). A letter that goes on this list needs a reason beside it.
+const NOT_IN_CANTRIP_YET: &str = "";
 
 /// What is drawn here looks as it does in Scribe and the shell, which have it from Cantrip, and it is the
 /// same in each cut.
