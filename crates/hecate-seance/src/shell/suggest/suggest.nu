@@ -79,10 +79,11 @@ do --env {
         let place = (place $before)
         if not $asked {
             # Nothing may be started only because somebody types. nushell's own knowledge needs no program, but the
-            # user's completers do. The one for programs is left out, and the others find none: without PATH there is
-            # no `git` to ask. Only the names of programs need it, and where those stand no completer is asked.
+            # user's completers do. The one for programs is left out, and the others find none, so there is no `git`
+            # to ask. An empty PATH would be worse than a full one: it means the folder that the shell is in. Only the
+            # names of programs need PATH, and where those stand no completer is asked.
             $env.config.completions.external.completer = {|| null }
-            if not (is-name $before $place) { $env.PATH = [] }
+            if not (is-name $before $place) { $env.PATH = [/dev/null] }
         }
         # carapace's words for "it went wrong"
         let found = ($before | commandline complete --detailed | where value not-in [ERR _])

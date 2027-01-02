@@ -23,8 +23,9 @@ impl Plant {
         let bin = tempfile::tempdir().unwrap();
         let at = bin.path().display();
         // nushell writes the program: one that this process wrote can't always be started at once
+        // and it lies in the folder that the shell is in, where a program is looked for if `PATH` is empty
         let config = format!(
-            "\"#!/bin/sh\\necho ran >> {at}/mark\\necho one\\n\" | save -f {at}/planted\n^chmod +x {at}/planted\n{COMPLETERS}"
+            "for to in [{at}/planted ./planted] {{\n\"#!/bin/sh\\necho ran >> {at}/mark\\necho one\\n\" | save -f $to\n^chmod +x $to\n}}\n{COMPLETERS}"
         );
         let path = format!("{at}:{}", std::env::var("PATH").unwrap());
         let setup = Setup {
