@@ -398,6 +398,14 @@ fn holding(mut n: Notify, t0: Instant) -> Notify {
     n
 }
 
+/// The ticks of the second A is held for, and what they bring. The kit counts a hold by its
+/// ticks, so one late tick is no held A.
+fn hold_through(n: &mut Notify, t0: Instant) -> Vec<kit::Cmd> {
+    (0..=50)
+        .flat_map(|i| n.pad_tick(t0 + kit::HOLD * i / 50, true))
+        .collect()
+}
+
 /// The mouse, a key, the lock or a password dialog takes the pad away with A still down. The
 /// let-go goes to nobody then, so the hold ends there. (No test is in gamepad mode.)
 #[test]
@@ -406,7 +414,7 @@ fn a_hold_ends_when_the_list_no_longer_hears_the_pad() {
     let t0 = Instant::now();
     let mut heard = holding(asking("nix build").1, t0);
     assert_eq!(
-        heard.pad_tick(t0 + kit::HOLD, true),
+        hold_through(&mut heard, t0),
         [kit::Cmd::HoldDone(pad::card_id(1))]
     );
     heard.allow(1, "r1".into(), t0 + kit::HOLD);
@@ -428,7 +436,7 @@ fn a_hold_ends_when_the_list_no_longer_hears_the_pad() {
         let mut n = holding(asking("nix build").1, t0);
         end(&mut n, &ctx, t0 + Duration::from_millis(100));
         assert!(!n.pad.ticking(), "{what}");
-        assert_eq!(n.pad_tick(t0 + kit::HOLD, true), [], "{what}");
+        assert_eq!(hold_through(&mut n, t0), [], "{what}");
         n.bridge = pending(&[("r1", "nix build")]);
         n.allow(1, "r1".into(), t0 + kit::HOLD);
         assert!(n.allowed.is_empty(), "{what}");
