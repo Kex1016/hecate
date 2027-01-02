@@ -659,6 +659,17 @@ fn actions_signal_then_discard_unless_resident() {
 }
 
 #[test]
+fn a_long_history_loses_its_oldest() {
+    let saved = |id| Notification {
+        id,
+        ..Default::default()
+    };
+    let s = Store::new((1..=510).map(saved).collect());
+    let ids: Vec<u32> = s.list.iter().map(|n| n.id).collect();
+    assert_eq!(ids, (11..=510).collect::<Vec<_>>());
+}
+
+#[test]
 fn the_file_round_trips_and_ids_start_above_it() {
     let mut s = Store::new(vec![]);
     s.notify(
@@ -1119,6 +1130,35 @@ async fn serves_the_bus() {
         testing::wait_file(&store::kept_path()).await,
         "the switch is kept"
     );
+
+    // A flood leaves the newest 500, and what still waits for an answer.
+    let ask = HashMap::from([("category", Value::from("permission"))]);
+    let ask = c
+        .notify("app", 0, "", "Allow?", "", &["allow", "Allow"], ask, 0)
+        .await
+        .unwrap();
+    let mut last = 0;
+    for i in 0..510 {
+        last = c
+            .notify("loop", 0, "", &format!("step {i}"), "", &[], HashMap::new(), -1)
+            .await
+            .unwrap();
+    }
+    let s = h
+        .wait_for(t, |s| s.list.last().is_some_and(|n| n.id == last))
+        .await
+        .unwrap();
+    assert!(s.list.iter().any(|n| n.id == ask), "the question stays");
+    assert!(
+        !s.list.iter().any(|n| n.id == id),
+        "the one from before the flood goes"
+    );
+    assert_eq!(s.list.iter().filter(|n| n.id != ask).count(), 500);
+    let mut told = false;
+    while let Ok(Some(cl)) = tokio::time::timeout(Duration::from_millis(500), closed.next()).await {
+        told |= cl.args().unwrap().id == id;
+    }
+    assert!(told, "its app hears that it is gone");
 
     // Stopping the service gives the name back.
     drop(h);

@@ -349,6 +349,7 @@ impl Shared {
             let kept = store.kept.clone();
             let mut out = f(&mut store);
             out.extend(store.drop_spent());
+            out.extend(store.drop_old());
             lock(&self.undelivered).retain(|id| store.get(*id).is_some_and(|n| n.popup));
             self.publish(&store);
             if persist {
