@@ -495,6 +495,9 @@ impl SessionLockHandler for State {
         self.end_grabs(None);
         self.clear_focus_grab();
         self.virtual_pointers_let_go();
+        // Their releases don't come through the lock: a remote Super would stay down for the
+        // password.
+        self.remote_let_go(|_| true);
         self.set_keyboard_focus(None, smithay::utils::SERIAL_COUNTER.next_serial());
         // The pointer, a pen and fingers already down still point at the hidden desktop.
         self.lock_pointing_devices();

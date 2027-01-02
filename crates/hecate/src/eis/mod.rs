@@ -61,11 +61,20 @@ pub struct Remote {
     locked: bool,
     /// The outputs the barriers were checked against.
     zones: Vec<barrier::Zone>,
-    /// Emulated keys, buttons and touch slots pressed through to the desktop: only their
-    /// releases go through ([`consent`] drops the presses meant for a consent surface).
-    pub held_keys: Vec<u32>,
-    pub held_buttons: Vec<u32>,
-    pub held_touches: Vec<u32>,
+    /// Emulated keys, buttons and touch slots pressed through to the desktop, with who holds
+    /// them: only their releases go through ([`consent`] drops the presses meant for a consent
+    /// surface).
+    pub held_keys: Vec<(Holder, u32)>,
+    pub held_buttons: Vec<(Holder, u32)>,
+    pub held_touches: Vec<(Holder, u32)>,
+}
+
+/// Who pressed an emulated key, button or finger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holder {
+    pub session: u64,
+    /// The EI connection; None for `Notify*` input on the session's own socket.
+    pub link: Option<u64>,
 }
 
 impl Remote {
@@ -75,6 +84,12 @@ impl Remote {
 
     pub fn session_mut(&mut self, id: u64) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Whether `holder` is still connected.
+    fn is_there(&self, holder: Holder) -> bool {
+        self.session(holder.session)
+            .is_some_and(|s| holder.link.is_none_or(|id| s.links.iter().any(|l| l.id == id)))
     }
 
     /// A RemoteDesktop session is open: the release chord ends them.
@@ -309,16 +324,16 @@ impl State {
         }
     }
 
-    /// The last RemoteDesktop session ended: what its apps still held down is let go, so no
-    /// key, button or finger stays pressed after them.
-    fn remote_let_go(&mut self) {
+    /// Let go of what the holders `whose` picks still have down: a session or a connection that
+    /// ended, or all of them when the session locks.
+    pub(crate) fn remote_let_go(&mut self, whose: impl Fn(Holder) -> bool) {
         let r = &mut self.hecate.remote;
-        if r.held_keys.is_empty() && r.held_buttons.is_empty() && r.held_touches.is_empty() {
-            return;
-        }
-        let keys = std::mem::take(&mut r.held_keys);
-        let buttons = std::mem::take(&mut r.held_buttons);
-        let touches = std::mem::take(&mut r.held_touches);
+        let take = |held: &mut Vec<(Holder, u32)>| -> Vec<u32> {
+            held.extract_if(.., |(h, _)| whose(*h)).map(|(_, x)| x).collect()
+        };
+        let keys = take(&mut r.held_keys);
+        let buttons = take(&mut r.held_buttons);
+        let touches = take(&mut r.held_touches);
         let time = smithay::backend::input::InputTime::now();
         for key in keys {
             self.handle_key(
@@ -340,8 +355,15 @@ impl State {
 
     /// Every loop iteration: follow the lock and the outputs.
     pub fn refresh_remote(&mut self) {
-        if !self.hecate.remote.has_desktop() {
-            self.remote_let_go();
+        let r = &self.hecate.remote;
+        let gone: Vec<Holder> = [&r.held_keys, &r.held_buttons, &r.held_touches]
+            .into_iter()
+            .flatten()
+            .map(|(h, _)| *h)
+            .filter(|h| !r.is_there(*h))
+            .collect();
+        if !gone.is_empty() {
+            self.remote_let_go(|h| gone.contains(&h));
         }
         if self.hecate.remote.sessions.is_empty() {
             self.hecate.remote.locked = self.hecate.wm.is_locked();

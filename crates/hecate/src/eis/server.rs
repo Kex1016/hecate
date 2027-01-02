@@ -18,6 +18,7 @@ use smithay::input::pointer::AxisFrame;
 use smithay::reexports::calloop::{PostAction, RegistrationToken};
 use smithay::utils::{Logical, Point};
 
+use super::Holder;
 use crate::state::State;
 
 /// What a device is for.
@@ -260,7 +261,13 @@ impl State {
             }
             EisRequestSourceEvent::Request(request) => {
                 if matches!(kind, RemoteKind::Desktop { .. }) {
-                    self.link_input(request);
+                    self.link_input(
+                        Holder {
+                            session,
+                            link: Some(id),
+                        },
+                        request,
+                    );
                 }
             }
         }
@@ -317,6 +324,12 @@ impl State {
         caps: BitFlags<DeviceCapability>,
         connection: &Connection,
     ) {
+        // Its old devices go, and with them what they held down: no release comes for it.
+        let by = Holder {
+            session,
+            link: Some(id),
+        };
+        self.remote_let_go(|h| h == by);
         let keymap = if caps.contains(DeviceCapability::Keyboard) {
             self.keymap_text()
                 .and_then(|k| CString::new(k).ok())
@@ -412,7 +425,7 @@ impl State {
     }
 
     /// Input a RemoteDesktop app sends over EI.
-    fn link_input(&mut self, request: EisRequest) {
+    fn link_input(&mut self, by: Holder, request: EisRequest) {
         if self.hecate.wm.is_locked() {
             return;
         }
@@ -428,7 +441,7 @@ impl State {
             }
             EisRequest::Button(b) => {
                 let pressed = b.state == eis::button::ButtonState::Press;
-                self.remote_button(b.button, pressed, time_of(b.time));
+                self.remote_button(by, b.button, pressed, time_of(b.time));
             }
             EisRequest::ScrollDelta(s) => {
                 self.remote_axis(s.dx as f64, s.dy as f64, None, (false, false), time_of(s.time));
@@ -447,10 +460,11 @@ impl State {
             EisRequest::ScrollCancel(s) => self.remote_axis(0., 0., None, (s.x, s.y), time_of(s.time)),
             EisRequest::KeyboardKey(k) => {
                 let pressed = k.state == eis::keyboard::KeyState::Press;
-                self.remote_key(k.key, pressed, time_of(k.time));
+                self.remote_key(by, k.key, pressed, time_of(k.time));
             }
             EisRequest::TouchDown(t) => {
                 self.remote_touch(
+                    by,
                     t.touch_id,
                     Some((t.x as f64, t.y as f64).into()),
                     true,
@@ -459,14 +473,15 @@ impl State {
             }
             EisRequest::TouchMotion(t) => {
                 self.remote_touch(
+                    by,
                     t.touch_id,
                     Some((t.x as f64, t.y as f64).into()),
                     false,
                     time_of(t.time),
                 );
             }
-            EisRequest::TouchUp(t) => self.remote_touch(t.touch_id, None, false, time_of(t.time)),
-            EisRequest::TouchCancel(t) => self.remote_touch(t.touch_id, None, false, time_of(t.time)),
+            EisRequest::TouchUp(t) => self.remote_touch(by, t.touch_id, None, false, time_of(t.time)),
+            EisRequest::TouchCancel(t) => self.remote_touch(by, t.touch_id, None, false, time_of(t.time)),
             _ => {}
         }
     }
@@ -484,6 +499,7 @@ impl State {
         if self.hecate.wm.is_locked() {
             return;
         }
+        let by = Holder { session, link: None };
         let now = InputTime::now();
         let on_output = |state: &State, output: &str, x: f64, y: f64| -> Option<Point<f64, Logical>> {
             let o = state.hecate.wm.outputs().find(|o| o.name() == output)?;
@@ -497,7 +513,9 @@ impl State {
                     self.remote_move_to(p, now);
                 }
             }
-            RemoteInput::Button { button, pressed } if pointer => self.remote_button(button, pressed, now),
+            RemoteInput::Button { button, pressed } if pointer => {
+                self.remote_button(by, button, pressed, now)
+            }
             RemoteInput::Axis { dx, dy, finish } if pointer => {
                 self.remote_axis(dx, dy, None, (finish, finish), now);
             }
@@ -512,19 +530,21 @@ impl State {
                     now,
                 );
             }
-            RemoteInput::Key { key, pressed } if keyboard => self.remote_key(key, pressed, now),
-            RemoteInput::Keysym { keysym, pressed } if keyboard => self.remote_keysym(keysym, pressed, now),
+            RemoteInput::Key { key, pressed } if keyboard => self.remote_key(by, key, pressed, now),
+            RemoteInput::Keysym { keysym, pressed } if keyboard => {
+                self.remote_keysym(by, keysym, pressed, now)
+            }
             RemoteInput::TouchDown { output, slot, x, y } if touch => {
                 if let Some(p) = on_output(self, &output, x, y) {
-                    self.remote_touch(slot, Some(p), true, now);
+                    self.remote_touch(by, slot, Some(p), true, now);
                 }
             }
             RemoteInput::TouchMotion { output, slot, x, y } if touch => {
                 if let Some(p) = on_output(self, &output, x, y) {
-                    self.remote_touch(slot, Some(p), false, now);
+                    self.remote_touch(by, slot, Some(p), false, now);
                 }
             }
-            RemoteInput::TouchUp { slot } if touch => self.remote_touch(slot, None, false, now),
+            RemoteInput::TouchUp { slot } if touch => self.remote_touch(by, slot, None, false, now),
             other => tracing::debug!("remote: session {session}: {other:?} isn't allowed"),
         }
     }
@@ -550,7 +570,7 @@ impl State {
         self.pointer_motion(pos - now, pos - now, time);
     }
 
-    fn remote_button(&mut self, button: u32, pressed: bool, time: InputTime) {
+    fn remote_button(&mut self, by: Holder, button: u32, pressed: bool, time: InputTime) {
         self.remote_activity();
         let held = &mut self.hecate.remote.held_buttons;
         let state = if pressed {
@@ -558,9 +578,9 @@ impl State {
                 tracing::info!("remote: button {button} dropped on a consent dialog");
                 return;
             }
-            self.hecate.remote.held_buttons.push(button);
+            self.hecate.remote.held_buttons.push((by, button));
             ButtonState::Pressed
-        } else if let Some(i) = held.iter().position(|b| *b == button) {
+        } else if let Some(i) = held.iter().position(|b| *b == (by, button)) {
             held.swap_remove(i);
             ButtonState::Released
         } else {
@@ -600,7 +620,7 @@ impl State {
         pointer.frame(self);
     }
 
-    fn remote_key(&mut self, key: u32, pressed: bool, time: InputTime) {
+    fn remote_key(&mut self, by: Holder, key: u32, pressed: bool, time: InputTime) {
         self.remote_activity();
         let state = if pressed {
             KeyState::Pressed
@@ -614,8 +634,8 @@ impl State {
                 tracing::info!("remote: key {key} dropped, a consent dialog has the keyboard");
                 return;
             }
-            self.hecate.remote.held_keys.push(key);
-        } else if let Some(i) = held.iter().position(|k| *k == key) {
+            self.hecate.remote.held_keys.push((by, key));
+        } else if let Some(i) = held.iter().position(|k| *k == (by, key)) {
             held.swap_remove(i);
         } else {
             return;
@@ -626,7 +646,7 @@ impl State {
 
     /// A keysym through the key that types it in the current layout, Shift added for the
     /// second level.
-    fn remote_keysym(&mut self, keysym: u32, pressed: bool, time: InputTime) {
+    fn remote_keysym(&mut self, by: Holder, keysym: u32, pressed: bool, time: InputTime) {
         let Some(kb) = self.hecate.seat.get_keyboard() else {
             return;
         };
@@ -656,24 +676,39 @@ impl State {
         };
         const SHIFT: u32 = 42; // KEY_LEFTSHIFT
         if shift && pressed {
-            self.remote_key(SHIFT, true, time);
+            self.remote_key(by, SHIFT, true, time);
         }
-        self.remote_key(code - 8, pressed, time);
+        self.remote_key(by, code - 8, pressed, time);
         if shift && !pressed {
-            self.remote_key(SHIFT, false, time);
+            self.remote_key(by, SHIFT, false, time);
         }
     }
 
-    fn remote_touch(&mut self, id: u32, pos: Option<Point<f64, Logical>>, down: bool, time: InputTime) {
+    fn remote_touch(
+        &mut self,
+        by: Holder,
+        id: u32,
+        pos: Option<Point<f64, Logical>>,
+        down: bool,
+        time: InputTime,
+    ) {
         self.remote_activity();
-        let held = self.hecate.remote.held_touches.iter().position(|t| *t == id);
+        let held = self
+            .hecate
+            .remote
+            .held_touches
+            .iter()
+            .position(|t| *t == (by, id));
+        // a slot is one finger, whoever holds it
+        let taken = self.hecate.remote.held_touches.iter().any(|(_, t)| *t == id);
         match (pos, down, held) {
+            (Some(_), true, None) if taken => return,
             (Some(p), true, None) => {
                 if self.consent_under(p) {
                     tracing::info!("remote: touch dropped on a consent dialog");
                     return;
                 }
-                self.hecate.remote.held_touches.push(id);
+                self.hecate.remote.held_touches.push((by, id));
             }
             // a touch that never went down here, or a second down on the same slot
             (_, _, None) | (Some(_), true, Some(_)) => return,
