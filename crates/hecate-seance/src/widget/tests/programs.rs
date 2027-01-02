@@ -452,6 +452,26 @@ fn a_guest_lives_beside_the_terminal() {
     assert!(told.recv_timeout(PATIENCE).unwrap() >= 1);
 }
 
+/// Bold and italic are other letters, and the colour stays the one the program asked for.
+#[test]
+fn bold_and_italic_change_the_letter_and_not_its_ink() {
+    let mut t = open(options(
+        r"printf 'a\033[1ma\033[0;3ma\033[1;3ma\033[0;31ma\033[1ma\033[7ma\033[0m|'; sleep 100",
+    ));
+    let frame = t.frame("the letters", |f| f.lines[0].looks[7].glyph != 0);
+    let looks = &frame.lines[0].looks;
+    let glyphs: Vec<u32> = looks[..4].iter().map(|l| l.glyph).collect();
+    for (n, glyph) in glyphs.iter().enumerate() {
+        assert!(*glyph != 0 && !glyphs[..n].contains(glyph), "{glyphs:?}");
+    }
+    let plain = looks[0].ink;
+    assert!(looks[..4].iter().all(|l| l.ink == plain && l.deco.bits == 0));
+    let red = looks[4].ink;
+    assert!(red != plain && looks[5].ink == red);
+    assert_eq!((looks[4].glyph, looks[5].glyph), (glyphs[0], glyphs[1]));
+    assert_eq!((looks[6].back, looks[6].glyph), (Some(red), glyphs[1]));
+}
+
 #[test]
 fn selected_cells_and_links_are_coloured() {
     let mut t = open(options(

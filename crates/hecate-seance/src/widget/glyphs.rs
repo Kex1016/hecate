@@ -31,43 +31,88 @@ pub(super) enum Room {
     Two,
 }
 
+/// Which of Cantrip's four cuts. The other faces have one, and that is never leaned or thickened to look
+/// like more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Cut {
+    #[default]
+    Regular,
+    Bold,
+    Italic,
+    BoldItalic,
+}
+
+impl Cut {
+    pub const ALL: [Cut; 4] = [Cut::Regular, Cut::Bold, Cut::Italic, Cut::BoldItalic];
+
+    pub fn of(bold: bool, italic: bool) -> Cut {
+        match (bold, italic) {
+            (false, false) => Cut::Regular,
+            (true, false) => Cut::Bold,
+            (false, true) => Cut::Italic,
+            (true, true) => Cut::BoldItalic,
+        }
+    }
+}
+
 struct Face {
     font: Arc<cosmic_text::Font>,
     /// Rows above the baseline.
     ascent: i32,
 }
 
-/// Seance's own faces, in order: VGA, then Unifont's two. What they don't have is looked for in
-/// [`Fallback`].
-fn faces() -> &'static [Face] {
-    static FACES: OnceLock<Vec<Face>> = OnceLock::new();
+/// Seance's own faces. What they don't have is looked for in [`Fallback`].
+#[derive(Default)]
+struct Faces {
+    /// Cantrip, in the order of [`Cut::ALL`].
+    cuts: [Option<Face>; 4],
+    /// Unifont's two, in order.
+    rest: Vec<Face>,
+}
+
+fn faces() -> &'static Faces {
+    static FACES: OnceLock<Faces> = OnceLock::new();
     FACES.get_or_init(|| {
-        use cosmic_text::fontdb::{Family, Query, Weight};
+        use cosmic_text::fontdb::{Family, Query, Style, Weight};
         let Ok(mut system) = font_system().write() else {
-            return Vec::new();
+            return Faces::default();
         };
         let system = system.raw();
-        let mut out = Vec::new();
-        for name in [fonts::MONO_FAMILY, fonts::FALLBACK[0], fonts::FALLBACK[1]] {
+        let mut face = |name: &str, cut: Cut| {
+            let weight = match cut {
+                Cut::Bold | Cut::BoldItalic => Weight::BOLD,
+                _ => Weight::NORMAL,
+            };
             let asked = Query {
                 families: &[Family::Name(name)],
+                weight,
+                style: match cut {
+                    Cut::Italic | Cut::BoldItalic => Style::Italic,
+                    _ => Style::Normal,
+                },
                 ..Query::default()
             };
             let font = system
                 .db()
                 .query(&asked)
-                .and_then(|id| system.get_font(id, Weight::NORMAL));
+                .and_then(|id| system.get_font(id, weight));
             let Some(font) = font else {
                 tracing::warn!("no {name}: some letters are drawn as boxes");
-                continue;
+                return None;
             };
             let metrics = font.as_swash().metrics(&[]).scale(16.);
-            out.push(Face {
+            Some(Face {
                 font,
                 ascent: metrics.ascent.round() as i32,
-            });
+            })
+        };
+        Faces {
+            cuts: Cut::ALL.map(|cut| face(fonts::MONO_FAMILY, cut)),
+            rest: fonts::FALLBACK
+                .iter()
+                .filter_map(|name| face(name, Cut::Regular))
+                .collect(),
         }
-        out
     })
 }
 
@@ -75,9 +120,9 @@ pub(super) struct Glyphs {
     /// Instead of the computer's fonts.
     fallback: Option<&'static Fallback>,
     scale: ScaleContext,
-    single: FxHashMap<(char, Room), u32>,
+    single: FxHashMap<(char, Cut, Room), u32>,
     broad: FxHashMap<char, bool>,
-    many: FxHashMap<(Box<str>, Room), u32>,
+    many: FxHashMap<(Box<str>, Cut, Room), u32>,
     masks: Vec<Mask>,
     /// Everything that was put into the four above. A program chooses what that is, and much of it may draw
     /// nothing, so the masks alone don't say how much there is.
@@ -127,13 +172,13 @@ impl Glyphs {
     }
 
     /// The number of a letter's glyph, 0 for one that shows nothing.
-    pub fn letter(&mut self, c: char, room: Room) -> u32 {
-        if let Some(n) = self.single.get(&(c, room)) {
+    pub fn letter(&mut self, c: char, cut: Cut, room: Room) -> u32 {
+        if let Some(n) = self.single.get(&(c, cut, room)) {
             return *n;
         }
-        let mask = self.draw(c, room);
+        let mask = self.draw(c, cut, room);
         let n = self.keep(mask);
-        self.single.insert((c, room), n);
+        self.single.insert((c, cut, room), n);
         self.weight += 1;
         n
     }
@@ -146,15 +191,18 @@ impl Glyphs {
         if let Some(broad) = self.broad.get(&c) {
             return *broad;
         }
-        let broad = self.draw(c, Room::Two).iter().any(|row| row & 0xff != 0);
+        let broad = self
+            .draw(c, Cut::Regular, Room::Two)
+            .iter()
+            .any(|row| row & 0xff != 0);
         self.broad.insert(c, broad);
         self.weight += 1;
         broad
     }
 
     /// The same for a letter with marks on it.
-    pub fn cluster(&mut self, text: &str, room: Room) -> u32 {
-        if let Some(n) = self.many.get(&(Box::from(text), room)) {
+    pub fn cluster(&mut self, text: &str, cut: Cut, room: Room) -> u32 {
+        if let Some(n) = self.many.get(&(Box::from(text), cut, room)) {
             return *n;
         }
         let mut chars = text.chars();
@@ -173,14 +221,14 @@ impl Glyphs {
                 _ => marks.push(c),
             }
         }
-        let mut mask = self.draw(base, room);
+        let mut mask = self.draw(base, cut, room);
         for mark in marks {
-            for (row, over) in mask.iter_mut().zip(self.draw(mark, Room::One)) {
+            for (row, over) in mask.iter_mut().zip(self.draw(mark, cut, Room::One)) {
                 *row |= over;
             }
         }
         let n = self.keep(mask);
-        self.many.insert((text.into(), room), n);
+        self.many.insert((text.into(), cut, room), n);
         self.weight += 1 + text.len() / 16;
         n
     }
@@ -194,24 +242,27 @@ impl Glyphs {
         (self.masks.len() - 1) as u32
     }
 
-    fn draw(&mut self, c: char, room: Room) -> Mask {
+    fn draw(&mut self, c: char, cut: Cut, room: Room) -> Mask {
         if c <= ' ' || c == '\u{a0}' {
             return [0; 16];
         }
+        // lines are the same in every cut, or a bold word in a table would break its frame
         if let Some(bits) = sprites::draw(c) {
             return bits.map(|b| u16::from(b) << 8);
         }
-        faces()
+        let Faces { cuts, rest } = faces();
+        cuts[cut as usize]
             .iter()
+            .chain(rest)
             .find_map(|face| self.face(face, c, room))
             .or_else(|| self.other(c, room))
             .unwrap_or_else(|| missing(room))
     }
 
-    /// A letter as the VGA face has it, if it does.
+    /// A letter as Cantrip has it, if it does.
     #[cfg(test)]
-    pub fn vga(&mut self, c: char) -> Option<Mask> {
-        self.face(faces().first()?, c, Room::One)
+    pub fn cantrip(&mut self, c: char, cut: Cut) -> Option<Mask> {
+        self.face(faces().cuts[cut as usize].as_ref()?, c, Room::One)
     }
 
     fn face(&mut self, face: &Face, c: char, room: Room) -> Option<Mask> {

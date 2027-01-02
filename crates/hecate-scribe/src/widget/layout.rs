@@ -1,5 +1,5 @@
 //! Where a line's characters land on the cell grid: graphemes, tab stops, wide glyphs, and the
-//! rows a long line wraps into. The face is fixed-width (IBM VGA 8x16, Unifont for the rest), so
+//! rows a long line wraps into. The face is fixed-width (Cantrip, Unifont for the rest), so
 //! a position on screen is a count of cells, never a measurement.
 
 use unicode_segmentation::UnicodeSegmentation;

@@ -859,7 +859,7 @@ const ABOUT: [&[Item]; 2] = [
         buttons("updates", &[("check", Ink::C1)], Act::Updater).when(&[When::Cakeos]),
         section("shell"),
         narrator(
-            "You are running hecate's shell, dressed in haiiro: Rosé Pine, the IBM VGA face and square corners. There is no theme page, because there is only one theme.",
+            "You are running hecate's shell, dressed in haiiro: Rosé Pine, the Cantrip face and square corners. There is no theme page, because there is only one theme.",
         ),
     ],
 ];
