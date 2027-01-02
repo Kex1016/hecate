@@ -95,6 +95,9 @@ explain() {
     say
     say "iCloud Drive sign-in failed."
     case "$why" in
+        # First: the address in such a message has numbers and a "code" of its own.
+        *"no such host"* | *"dial tcp"* | *"proxyconnect"* | *"i/o timeout"*)
+            say "Could not reach Apple's servers. Check the network and try again." ;;
         *"incorrect username or password"* | *"-20101"* | *"401"*)
             say "Apple did not accept the Apple ID or password. Use your normal Apple ID password:"
             say "app-specific passwords don't work for iCloud Drive." ;;
@@ -105,7 +108,7 @@ explain() {
         *"2FA"* | *"two-factor"* | *"code"* | *"-21669"* | *"400"*)
             say "Apple did not accept the two-factor code. Codes expire after a few minutes, so sign"
             say "in again and enter the newest one." ;;
-        *"no such host"* | *"dial tcp"* | *"timeout"* | *"connection"*)
+        *"timeout"* | *"connection"*)
             say "Could not reach Apple's servers. Check the network and try again." ;;
         *) ;;
     esac

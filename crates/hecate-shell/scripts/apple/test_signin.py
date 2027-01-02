@@ -31,6 +31,9 @@ class Rc(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         note("calls", [self.path, body])
         out = DONE if body["opt"].get("continue") else ASK
+        if body["opt"].get("result") == "111111":
+            out = {"error": 'srpInit: Get "https://idmsa.apple.com/appleauth/auth/authorize/signin?response_type=code": '
+                            "dial tcp: lookup idmsa.apple.com: no such host", "input": body}
         if body["opt"].get("result") == "000000":
             out = {"error": "validate2FACode failed: -21669", "input": body}
         data = json.dumps(out).encode()
@@ -105,6 +108,11 @@ class SignIn(unittest.TestCase):
         self.assertIn("did not accept the two-factor code", shown)
         self.assertNotIn("hunter2", shown)
         self.assertIn('"delete"', (self.dir / "argv").read_text(), "a sign-in that failed leaves no remote")
+
+    def test_no_network_is_not_called_a_wrong_code(self):
+        shown = self.sign_in("hunter2", "111111", "")
+        self.assertIn("Could not reach Apple's servers", shown)
+        self.assertNotIn("two-factor code. Codes expire", shown)
 
 
 if __name__ == "__main__":
