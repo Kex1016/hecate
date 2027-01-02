@@ -431,8 +431,7 @@ fn record<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32) -> Element<'a, Message> {
 
 // ---- who is looking ------------------------------------------------------------------------------
 
-fn looker_row<'a>(l: &'a Lens, index: usize, who: &Looker) -> Element<'a, Message> {
-    let on = l.section == Section::Who && l.who == index;
+fn looker_row<'a>(index: usize, who: &Looker, on: bool) -> Element<'a, Message> {
     let (dot, ink) = match who.dot {
         Dot::Love => ("■", Ink::Love),
         Dot::Gold => ("■", Ink::Gold),
@@ -486,10 +485,11 @@ fn who<'a>(l: &'a Lens, ctx: &'a Ctx, width: f32, max_height: f32) -> Element<'a
     if all.is_empty() {
         frame = frame.push(haiiro_iced::body("nothing is capturing the screen").ink(Ink::Muted));
     } else {
+        let at = (l.section == Section::Who).then(|| l.who_at(&all));
         let rows = by_id(
             all.iter()
                 .enumerate()
-                .map(|(i, w)| ((&w.name, &w.what), looker_row(l, i, w))),
+                .map(|(i, w)| ((&w.name, &w.what), looker_row(i, w, at == Some(i)))),
         )
         .width(Length::Fill);
         let height = (all.len() as f32 * WHO_ROW).min(max_height);
