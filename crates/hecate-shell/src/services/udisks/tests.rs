@@ -948,6 +948,44 @@ async fn mounts_ejects_and_unlocks() {
     );
     assert!(s.notices.len() <= 8, "the notice list is bounded");
     assert!(s.notices.windows(2).all(|w| w[0].id < w[1].id));
+
+    // 10. A reader keeps its block device when the disc is changed: the next one is mounted too.
+    let fs = |label: &str| FakeFs {
+        path: kingston.clone(),
+        mount_at: at(label),
+        mounted: false,
+        log: log.clone(),
+    };
+    let before = log.lock().unwrap().mounts.len();
+    srv.remove::<FakeFs, _>(kingston.as_str()).await.unwrap();
+    wait(&h, |s| {
+        s.device(&kingston)
+            .is_none_or(|d| !d.can_mount() && !d.is_mounted())
+    })
+    .await;
+    srv.at(kingston.as_str(), fs("second")).await.unwrap();
+    wait(&h, |s| s.device(&kingston).is_some_and(mounted_and_idle)).await;
+    assert_eq!(log.lock().unwrap().mounts.len(), before + 1);
+
+    // 11. udisks2 starts again: the next notice is a new one, or nobody is told.
+    let last = h.state().notices.last().unwrap().id;
+    conn.release_name(DEST).await.unwrap();
+    wait(&h, |s| !s.status.is_ready()).await;
+    srv.remove::<FakeFs, _>(kingston.as_str()).await.unwrap();
+    srv.at(kingston.as_str(), fs("third")).await.unwrap();
+    conn.request_name(DEST).await.unwrap();
+    wait(&h, |s| {
+        s.status.is_ready() && s.device(&kingston).is_some_and(mounted_and_idle)
+    })
+    .await;
+    let s = wait(&h, |s| {
+        s.notices.iter().any(
+            |n| matches!(&n.kind, NoticeKind::Mounted { mount_point, .. } if *mount_point == at("third")),
+        )
+    })
+    .await;
+    assert!(s.notices.last().unwrap().id > last, "{:?}", s.notices);
+    assert!(s.notices.windows(2).all(|w| w[0].id < w[1].id), "{:?}", s.notices);
 }
 
 struct FakeInternalDrive;
