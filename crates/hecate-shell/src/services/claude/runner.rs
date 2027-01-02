@@ -3,6 +3,7 @@
 //! MCP, no hooks, no CLAUDE.md, no session on disk, and not a session for the sessions panel.
 
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -48,7 +49,26 @@ async fn run_inner(system: String, input: String) -> Result<String, String> {
     run_with(bin, system, input).await
 }
 
+/// A question that takes longer is given up, and its process is ended.
+const LIMIT: Duration = Duration::from_secs(120);
+
 async fn run_with(bin: std::path::PathBuf, system: String, input: String) -> Result<String, String> {
+    limited(LIMIT, bin, system, input).await
+}
+
+async fn limited(
+    limit: Duration,
+    bin: std::path::PathBuf,
+    system: String,
+    input: String,
+) -> Result<String, String> {
+    // dropping the run kills the process
+    tokio::time::timeout(limit, feed(bin, system, input))
+        .await
+        .unwrap_or_else(|_| Err("claude took too long".into()))
+}
+
+async fn feed(bin: std::path::PathBuf, system: String, input: String) -> Result<String, String> {
     let dir = ask_dir();
     let _ = std::fs::create_dir_all(&dir);
     let mut cmd = Command::new(bin);
