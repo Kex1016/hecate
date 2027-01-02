@@ -550,6 +550,7 @@ impl State {
         let says = only.is_some() || arguments.as_ref().is_some_and(|a| a.at.is_some());
         (!rows.is_empty() || says).then(|| Popover {
             list: 0,
+            told: told.clone(),
             under,
             rows,
             chosen: self.chosen,
@@ -636,6 +637,9 @@ fn gather(
                 }
                 if there.suggestion.signature.is_none() {
                     there.suggestion.signature = row.signature.clone();
+                }
+                if there.suggestion.facts.is_empty() {
+                    there.suggestion.facts = row.facts.clone();
                 }
                 continue;
             }
