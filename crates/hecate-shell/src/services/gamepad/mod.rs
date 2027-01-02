@@ -30,7 +30,7 @@ pub mod testpad;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -125,22 +125,65 @@ fn carried(
     handle: Handle<Gamepad>,
     rx: broadcast::Receiver<PadEvent>,
 ) -> impl Stream<Item = PadEvent> + Send + 'static {
-    futures::stream::unfold((handle, rx), |(handle, mut rx)| async move {
-        next_event(&mut rx).await.map(|ev| (ev, (handle, rx)))
+    futures::stream::unfold((handle, Listener::new(rx)), |(handle, mut rx)| async move {
+        rx.next().await.map(|ev| (ev, (handle, rx)))
     })
 }
 
-/// The next event of `rx`. A listener that fell behind may have missed a release, so it hears
-/// that A is up first: no hold counts on what it didn't see.
-async fn next_event(rx: &mut broadcast::Receiver<PadEvent>) -> Option<PadEvent> {
-    match rx.recv().await {
-        Ok(ev) => Some(ev),
-        Err(broadcast::error::RecvError::Lagged(_)) => Some(PadEvent {
-            pad: PadId(usize::MAX),
-            input: Input::Released(Button::A),
-            at: Instant::now(),
-        }),
-        Err(broadcast::error::RecvError::Closed) => None,
+/// One subscriber's end, and what it has heard as down. A listener that fell behind may have
+/// missed a release, so it hears all of that let go first: nothing repeats or holds on what it
+/// didn't see.
+struct Listener {
+    rx: broadcast::Receiver<PadEvent>,
+    down: BTreeSet<(PadId, Button)>,
+    off_centre: BTreeSet<(PadId, Axis)>,
+    /// The releases still to be heard after a lag.
+    owed: VecDeque<PadEvent>,
+}
+
+impl Listener {
+    fn new(rx: broadcast::Receiver<PadEvent>) -> Listener {
+        Listener {
+            rx,
+            down: BTreeSet::new(),
+            off_centre: BTreeSet::new(),
+            owed: VecDeque::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Option<PadEvent> {
+        loop {
+            if let Some(ev) = self.owed.pop_front() {
+                return Some(ev);
+            }
+            match self.rx.recv().await {
+                Ok(ev) => {
+                    match ev.input {
+                        Input::Pressed(b) => _ = self.down.insert((ev.pad, b)),
+                        Input::Released(b) => _ = self.down.remove(&(ev.pad, b)),
+                        Input::Axis(a, 0.0) => _ = self.off_centre.remove(&(ev.pad, a)),
+                        Input::Axis(a, _) => _ = self.off_centre.insert((ev.pad, a)),
+                    }
+                    return Some(ev);
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let at = Instant::now();
+                    let buttons = std::mem::take(&mut self.down);
+                    let axes = std::mem::take(&mut self.off_centre);
+                    self.owed.extend(buttons.into_iter().map(|(pad, b)| PadEvent {
+                        pad,
+                        input: Input::Released(b),
+                        at,
+                    }));
+                    self.owed.extend(axes.into_iter().map(|(pad, a)| PadEvent {
+                        pad,
+                        input: Input::Axis(a, 0.0),
+                        at,
+                    }));
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
     }
 }
 
