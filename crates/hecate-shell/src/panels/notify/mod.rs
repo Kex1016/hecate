@@ -486,7 +486,7 @@ impl Notify {
         }
         self.list_open = open;
         let t = self.sync(ctx);
-        self.down = None;
+        self.let_go();
         if !open {
             self.bridge = Arc::default();
             return t;
@@ -494,7 +494,6 @@ impl Notify {
         self.list_mapped = true;
         self.now_ms = now_ms();
         self.send(notifications::Command::MarkAllRead);
-        self.pad.release_all();
         // the surface has no widget tree yet for a focus operation: start on the top card
         let first = pad::listed(self).first().map(|n| pad::card_id(n.id));
         self.pad.set_focus(first);
@@ -558,6 +557,20 @@ impl Notify {
             _ => {}
         }
         (cmds, None)
+    }
+
+    /// What a held button asks for by `now`.
+    fn pad_tick(&mut self, now: Instant, heard: bool) -> Vec<kit::Cmd> {
+        if !heard {
+            self.let_go();
+        }
+        self.pad.tick(now)
+    }
+
+    /// Nothing is held any more: the let-go can no longer be heard.
+    fn let_go(&mut self) {
+        self.pad.release_all();
+        self.down = None;
     }
 
     /// A session's request: its terminal, else the sessions panel.
@@ -1037,7 +1050,7 @@ impl Panel for Notify {
                 };
             }
             Message::PadTick(now) => {
-                let cmds = self.pad.tick(now);
+                let cmds = self.pad_tick(now, pp::heard(ctx));
                 return self.pad_cmds(cmds);
             }
             Message::PadEvent(e) => self.pad.apply(e, Instant::now()),
@@ -1052,6 +1065,9 @@ impl Panel for Notify {
             Message::Gamepad(_) => {
                 // toasts give way to the pad bar in pad mode, and come back after
                 let t = self.sync(ctx);
+                if !pp::heard(ctx) {
+                    self.let_go();
+                }
                 if self.list_open {
                     return Task::batch([t, kit::ensure_focus(&self.pad, Message::PadEvent)]);
                 }

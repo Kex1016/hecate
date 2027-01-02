@@ -390,6 +390,63 @@ fn another_apps_question_is_answered_by_holding_a() {
     assert!(strip(&n).contains("open"), "{}", strip(&n));
 }
 
+/// A card held down on, a while before the second is over: the kit has its ring, the list its press.
+fn holding(mut n: Notify, t0: Instant) -> Notify {
+    let _ = n.pad_input(DOWN, t0);
+    n.pad.apply(kit::Event::Hold(pad::card_id(1)), t0);
+    assert!(n.pad.ticking());
+    n
+}
+
+/// The mouse, a key, the lock or a password dialog takes the pad away with A still down. The
+/// let-go goes to nobody then, so the hold ends there. (No test is in gamepad mode.)
+#[test]
+fn a_hold_ends_when_the_list_no_longer_hears_the_pad() {
+    let ctx = Ctx::new(Default::default());
+    let t0 = Instant::now();
+    let mut heard = holding(asking("nix build").1, t0);
+    assert_eq!(
+        heard.pad_tick(t0 + kit::HOLD, true),
+        [kit::Cmd::HoldDone(pad::card_id(1))]
+    );
+    heard.allow(1, "r1".into(), t0 + kit::HOLD);
+    assert_eq!(heard.allowed, ["r1"], "A stayed down for the second");
+
+    let ends: [(&str, fn(&mut Notify, &Ctx, Instant)); 3] = [
+        ("gamepad mode ended", |n, ctx, _| {
+            let _ = n.update(Message::Gamepad(Arc::default()), ctx);
+        }),
+        ("blocked, and nothing else came", |n, _, now| {
+            assert_eq!(n.pad_tick(now, false), []);
+        }),
+        ("the list closed", |n, ctx, _| {
+            let _ = n.update(Message::CloseList, ctx);
+        }),
+    ];
+    for (what, end) in ends {
+        let mut n = holding(asking("nix build").1, t0);
+        end(&mut n, &ctx, t0 + Duration::from_millis(100));
+        assert!(!n.pad.ticking(), "{what}");
+        assert_eq!(n.pad_tick(t0 + kit::HOLD, true), [], "{what}");
+        n.bridge = pending(&[("r1", "nix build")]);
+        n.allow(1, "r1".into(), t0 + kit::HOLD);
+        assert!(n.allowed.is_empty(), "{what}");
+        assert!(n.pad.is_focused(&pad::card_id(1)), "{what}: the card keeps the focus");
+    }
+}
+
+/// The lock has the pad from the moment it is asked for, before anything else is told.
+#[test]
+fn a_locked_screen_ends_a_hold() {
+    let mut ctx = Ctx::new(Default::default());
+    ctx.locking = true;
+    let t0 = Instant::now();
+    let mut n = holding(asking("nix build").1, t0);
+    let _ = n.update(Message::PadTick(t0 + Duration::from_millis(100)), &ctx);
+    assert!(!n.pad.ticking());
+    assert!(n.down.is_none());
+}
+
 #[test]
 fn a_no_is_never_the_gold_button() {
     assert!(refuses("Deny") && refuses("no") && !refuses("look") && !refuses("allow"));
