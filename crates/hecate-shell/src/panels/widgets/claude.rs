@@ -12,8 +12,10 @@ use serde_json::Value;
 use super::sources::{self, Repo, Updates};
 use super::state::state_dir;
 use super::time::Ms;
+use crate::core::arm::Arm;
 use crate::services::claude::{bridge, runner, usage};
 use crate::services::notifications::Notification;
+use crate::services::updates::text::visible;
 
 pub const BRIEF_SYSTEM: &str = "You write a short brief for someone's desktop: two or three plain sentences, no markdown, no greeting, no lists. Mention only what the facts below say; invent nothing. Plain words, calm tone.";
 pub const DIGEST_SYSTEM: &str = "You triage desktop notifications for one person. Each input line is `number|app|title|start of text`. Reply with only the lines that need a human soon (a person asking something, a failure, a deadline), as `number: five words on why`. Nothing else. If none matter, reply with exactly `none`.";
@@ -224,6 +226,37 @@ pub fn parse_notes(result: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The request the sessions widget answers: the first waiting session's.
+pub fn waiting_request(b: &bridge::State) -> Option<&bridge::Request> {
+    let first = b
+        .sessions
+        .iter()
+        .find(|s| s.state == "waiting" && s.error.is_empty())?;
+    b.requests.iter().find(|r| r.session_id == first.id)
+}
+
+/// The wait of a question on the desk: no click answers it until it has been drawn for a moment.
+#[derive(Default)]
+pub struct Wait {
+    arm: Arm,
+    /// Counts the questions: what the widget says it has drawn.
+    pub asked: u64,
+}
+
+impl Wait {
+    /// Another question, or the same one somewhere else.
+    fn again(&mut self) {
+        self.arm.start();
+        self.asked += 1;
+    }
+
+    fn drawn(&mut self, asked: u64) {
+        if asked == self.asked {
+            self.arm.drawn();
+        }
+    }
+}
+
 /// Every setting with a boolean, number or string value, by dotted key.
 pub fn flatten(v: &Value) -> std::collections::BTreeMap<String, Value> {
     fn walk(v: &Value, prefix: &str, out: &mut std::collections::BTreeMap<String, Value>) {
@@ -310,6 +343,9 @@ pub fn parse_proposal(
     if !same {
         return Err("claude proposed the wrong kind of value".into());
     }
+    if v.as_str().is_some_and(|s| !s.chars().all(visible)) {
+        return Err("that value has characters that can't be shown".into());
+    }
     Ok((key.to_owned(), v))
 }
 
@@ -369,6 +405,10 @@ pub async fn clip_read(entry: crate::services::clipboard::EntryInfo) -> Option<C
 pub struct State {
     pub brief: Brief,
     pub digest: Run,
+    /// The notifications the digest was asked about, in the order they were sent.
+    pub digest_ids: Vec<u32>,
+    /// Those of them that matter, and why. By id, because the list goes on changing.
+    pub picks: Vec<(u32, String)>,
     /// Notification ids cleared from the digest.
     pub cleared: Vec<u32>,
     pub notes: Run,
@@ -382,14 +422,19 @@ pub struct State {
     pub flat: std::collections::BTreeMap<String, Value>,
     pub prompt: String,
     pub proposal: Option<Proposal>,
+    pub proposal_wait: Wait,
     pub problem: String,
     pub applied: String,
     pub context: std::collections::HashSet<&'static str>,
     pub bridge: Option<Arc<bridge::State>>,
+    pub request_wait: Wait,
     pub usage: Option<Arc<usage::State>>,
     /// When the screen last locked (the idle service's lock time passing), ms.
     pub locked_at: Ms,
     pub locked: bool,
+    /// Answers given, for the tests.
+    #[cfg(test)]
+    answered: Vec<bridge::Command>,
 }
 
 pub fn which_key(w: Which) -> &'static str {
@@ -424,7 +469,8 @@ pub enum Msg {
     Generate(Vec<String>),
     Scheduled(bool),
     Ran(Which, Result<String, String>),
-    Digest(String),
+    /// The lines to send and the notifications they are about.
+    Digest(String, Vec<u32>),
     ClearRest(Vec<u32>),
     Notes(String),
     ClipEntry(Option<Clip>),
@@ -435,6 +481,10 @@ pub enum Msg {
     Apply,
     No,
     Answer(String, String, bool),
+    /// The sessions widget drew this question.
+    RequestDrawn(u64),
+    /// The settings widget drew this proposal.
+    ProposalDrawn(u64),
     Terminal(String, String),
     Tick,
 }
@@ -468,7 +518,18 @@ impl State {
                 let run = std::mem::take(&mut self.brief.run);
                 self.brief = Brief { run, ..b };
             }
-            Msg::Bridge(s) => self.bridge = Some(s),
+            Msg::Bridge(s) => {
+                // a session more or less moves the buttons
+                let asks = |b: &bridge::State| {
+                    waiting_request(b).map(|r| (r.id.clone(), r.session_id.clone(), b.sessions.len()))
+                };
+                if self.bridge.as_deref().and_then(asks) != asks(&s) {
+                    self.request_wait.again();
+                }
+                self.bridge = Some(s);
+            }
+            Msg::RequestDrawn(asked) => self.request_wait.drawn(asked),
+            Msg::ProposalDrawn(asked) => self.proposal_wait.drawn(asked),
             Msg::Usage(s) => self.usage = Some(s),
             Msg::Locked(l) => {
                 if l && !self.locked {
@@ -504,25 +565,36 @@ impl State {
                     }
                     self.brief.run.finish(r);
                 }
-                Which::Digest => self.digest.finish(r),
+                Which::Digest => {
+                    self.digest.finish(r);
+                    self.picks = parse_picks(&self.digest.result, self.digest_ids.len())
+                        .into_iter()
+                        .map(|(n, why)| (self.digest_ids[n - 1], why))
+                        .collect();
+                }
                 Which::Notes => self.notes.finish(r),
                 Which::Clip => self.clip.finish(r),
                 Which::Settings => {
                     self.settings.finish(r.clone());
                     match r {
                         Ok(answer) => match parse_proposal(&answer, &self.flat) {
-                            Ok((key, value)) => self.proposal = Some(Proposal { key, value }),
+                            Ok((key, value)) => {
+                                self.proposal = Some(Proposal { key, value });
+                                self.proposal_wait.again();
+                            }
                             Err(why) => self.problem = why,
                         },
                         Err(e) => self.problem = e,
                     }
                 }
             },
-            Msg::Digest(input) => {
+            Msg::Digest(input, ids) => {
                 if self.digest.running || input.is_empty() {
                     return Task::none();
                 }
                 self.digest.start();
+                self.digest_ids = ids;
+                self.picks.clear();
                 return run_task(Which::Digest, DIGEST_SYSTEM.into(), input);
             }
             Msg::ClearRest(ids) => self.cleared.extend(ids),
@@ -564,6 +636,7 @@ impl State {
                     format!("settings:\n{list}\n\nrequest: {text}"),
                 );
             }
+            Msg::Apply if !self.proposal_wait.arm.may_click() => {}
             Msg::Apply => {
                 if let Some(p) = self.proposal.take() {
                     self.applied = format!("{} is now {}", p.key, p.value);
@@ -577,14 +650,16 @@ impl State {
                 self.prompt.clear();
             }
             Msg::Answer(session, request, allow) => {
+                #[cfg(not(test))]
                 use crate::services::{Handle, claude::Bridge};
-                // only a request that is still pending for that session is answered
-                let pending = self.bridge.as_ref().is_some_and(|b| {
-                    b.requests
-                        .iter()
-                        .any(|r| r.id == request && r.session_id == session)
-                });
-                if pending {
+                // only the request the widget shows, still pending for that session, and only once
+                // it can have been read
+                let shown = self
+                    .bridge
+                    .as_deref()
+                    .and_then(waiting_request)
+                    .is_some_and(|r| r.id == request && r.session_id == session);
+                if shown && self.request_wait.arm.may_click() {
                     let cmd = if allow {
                         bridge::Command::Allow(request)
                     } else {
@@ -594,6 +669,9 @@ impl State {
                             stop: false,
                         }
                     };
+                    #[cfg(test)]
+                    self.answered.push(cmd);
+                    #[cfg(not(test))]
                     Handle::<Bridge>::get().send(cmd);
                 }
             }

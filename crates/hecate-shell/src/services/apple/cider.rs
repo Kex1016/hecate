@@ -13,9 +13,11 @@
 //!
 //! Not ported: the library listing (the launcher's `?` cards).
 
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command as Process;
 
 use crate::config::Config;
@@ -398,18 +400,46 @@ struct Client {
     token: String,
 }
 
+/// What curl reads on stdin: every user can read a command line, and this has the token.
+fn curl_input(c: &Client, method: &str, path: &str, body: Option<&Value>) -> String {
+    let token = format!("apptoken: {}", c.token);
+    let body = body.map(Value::to_string);
+    let url = format!("{}{path}", c.base);
+    let mut lines = vec![
+        ("silent", None),
+        ("max-time", Some("3")),
+        ("request", Some(method)),
+        ("write-out", Some("\n%{http_code}")),
+        ("url", Some(url.as_str())),
+    ];
+    if !c.token.is_empty() {
+        lines.push(("header", Some(&token)));
+    }
+    if let Some(b) = &body {
+        lines.push(("header", Some("Content-Type: application/json")));
+        lines.push(("data", Some(b)));
+    }
+    crate::panels::settings::calendars::curl_config(&lines)
+}
+
 /// `(http status, body)`; status 0 when nothing answered.
 async fn request(c: &Client, method: &str, path: &str, body: Option<&Value>) -> (u16, Option<Value>) {
-    let mut cmd = Process::new("curl");
-    cmd.args(["-s", "--max-time", "3", "-X", method, "-w", "\n%{http_code}"]);
-    if !c.token.is_empty() {
-        cmd.args(["-H", &format!("apptoken: {}", c.token)]);
-    }
-    if let Some(b) = body {
-        cmd.args(["-H", "Content-Type: application/json", "--data", &b.to_string()]);
-    }
-    cmd.arg(format!("{}{path}", c.base));
-    let Ok(out) = cmd.output().await else {
+    let config = curl_input(c, method, path, body);
+    let run = async {
+        let mut child = Process::new("curl")
+            .args(["-K", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let mut stdin = child.stdin.take()?;
+        stdin.write_all(config.as_bytes()).await.ok()?;
+        drop(stdin);
+        child.wait_with_output().await.ok()
+    };
+    let Some(out) = run.await else {
         return (0, None);
     };
     let text = String::from_utf8_lossy(&out.stdout).into_owned();

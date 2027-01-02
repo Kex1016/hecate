@@ -197,3 +197,15 @@ fn commit_subjects() {
     assert_eq!(subject("fix(a(b)): c"), "fix(a(b)): c");
     assert_eq!(subject("no colon here"), "no colon here");
 }
+
+#[test]
+fn a_time_with_an_odd_zone_is_no_time() {
+    for odd in [
+        "2026-01-05T10:00\u{2212}05:00",
+        "2026-01-05T10:00+é",
+        "2026-01-05T10:00+1é",
+        "2026-00-05T10:00Z",
+    ] {
+        assert_eq!(parse_iso(odd), None, "{odd}");
+    }
+}
